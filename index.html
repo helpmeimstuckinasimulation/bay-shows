@@ -53,7 +53,21 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v16 — index.html embedded app
+// BAY SHOWS PWA  v17
+//
+// Changes vs v16:
+//   - Genre + subgenre + region filter chips removed from main layout;
+//     moved into the More Filters panel (MoreFiltersPanel).
+//   - classifyDJ(): now also honors server-set event.dj === true, so
+//     Eventbrite DJ events (Crybaby, Monarch, etc.) are correctly
+//     classified. Also respects known EB DJ source strings as a
+//     fallback.
+//   - EditModal: added Live / DJ type toggle that writes a local
+//     djOverride without sending a server edit.
+//   - Page switcher: "SHOWS" title is now a tap-toggle between
+//     SHOWS and CLUB. CLUB page forces showDJ=true and hides
+//     non-DJ events. Event count in subtitle reflects only the
+//     current page. Active page stored in component state (session).
 // ─────────────────────────────────────────────────────────────────
 
 const {
@@ -61,33 +75,32 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-// v2.15: bay_shows_merged is served by an Apps Script Web App (doGet).
-// Deploy the script as a Web App (Execute as: Me, Access: Anyone) and paste the URL below.
-// No OAuth required to load events — sign-in is only for prefs/tags cloud sync.
-const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';  // ← paste Apps Script Web App URL here after deploying
+const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v1';
 const TAGS_KEY     = 'bay-events-tags-v9';
 const SNAP_KEY     = 'bay-events-snap-v9';
 const MANUAL_KEY   = 'bay-events-manual-v9';
 const PREFS_KEY    = 'bay-prefs-v18';
-const HIDDEN_KEY   = 'bay-hidden-v1';   // { [eventId]: epochMs }
-const TICKETS_KEY  = 'bay-tickets-v1';  // { [eventId]: epochMs }
-const DJ_OVERRIDE_KEY = 'bay-dj-override-v1'; // { [eventId]: 'live'|'dj' }
-const OVERRIDES_KEY   = 'bay-overrides-v1';  // { adds:[...], edits:[...], cancels:[...] }
+const HIDDEN_KEY   = 'bay-hidden-v1';
+const TICKETS_KEY  = 'bay-tickets-v1';
+const DJ_OVERRIDE_KEY = 'bay-dj-override-v1';
+const OVERRIDES_KEY   = 'bay-overrides-v1';
 const TTL_MS       = 6 * 60 * 60 * 1000;
 
 const GOOG_CLIENT_ID  = '1030489561991-kbu11qmn3o58ahu69d27f3g09qhai1ns.apps.googleusercontent.com';
 const GOOG_SCOPE      = 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email';
-// v2.18: Community event submission endpoint.
-// After deploying the Apps Script as a Web App (Execute as: Me, Access: Anyone),
-// paste the deployment URL below. This is the SAME script as WEB_APP_URL — same
-// deployment, same URL. The script handles both doGet() (event feed) and doPost()
-// (community submissions).
-const COMMUNITY_ENDPOINT = WEB_APP_URL;  // same Web App handles both GET and POST
+const COMMUNITY_ENDPOINT = WEB_APP_URL;
 const GDRIVE_AUTH_KEY = 'bay-gdrive-token-v1';
 const GOOG_PREFS_FILE = 'bay_shows_prefs.json';
 const GOOG_TAGS_FILE  = 'bay_shows_tags.json';
 const GDRIVE_FILEID_KEY = 'bay-gdrive-fileid-v1';
+
+// Known EB organizer source strings that are primarily DJ/club events.
+// Used as a fallback in classifyDJ() when event.dj is not set.
+const EB_DJ_SOURCES = new Set([
+  'crybaby','monarch','1015folsom','publicworks','halcyon','audio',
+  'torch','trapsoul','15utah',
+]);
 
 const _driveFileIds = (() => {
   try { return JSON.parse(localStorage.getItem(GDRIVE_FILEID_KEY) || '{}'); } catch { return {}; }
@@ -103,8 +116,6 @@ const getStoredToken = () => {
   return t;
 };
 
-// Get a valid token: use stored if fresh, try Worker refresh if we have prior
-// auth evidence, otherwise optionally open the full auth tab.
 const getOrRefreshToken = async (openTabFallback = false) => {
   const stored = getStoredToken();
   if (stored) return stored.access_token;
@@ -116,11 +127,10 @@ const getOrRefreshToken = async (openTabFallback = false) => {
   return null;
 };
 
-const GDRIVE_USER_KEY = 'bay-gdrive-user-v1';   // { email } — survives token expiry
+const GDRIVE_USER_KEY = 'bay-gdrive-user-v1';
 const WORKER_BASE     = 'https://bay-shows-auth.dranahan.workers.dev';
 const AUTH_URL        = 'https://helpmeimstuckinasimulation.github.io/bay-shows/auth.html';
 
-// Ask the Cloudflare Worker to mint a new access token via its server-side refresh token.
 const refreshViaWorker = async () => {
   const resp = await fetch(`${WORKER_BASE}/refresh`, { credentials: 'include' });
   if (!resp.ok) throw new Error(`refresh_failed:${resp.status}`);
@@ -133,7 +143,6 @@ const refreshViaWorker = async () => {
   return data.access_token;
 };
 
-// Proactive refresh: schedule silent renewal 5 min before expiry.
 let _refreshTimer = null;
 const scheduleTokenRefresh = () => {
   if (_refreshTimer) clearTimeout(_refreshTimer);
@@ -160,7 +169,6 @@ const openAuthTab = () => new Promise((resolve, reject) => {
     reject(new Error('Sign-in timed out'));
   }, TIMEOUT_MS);
 
-  // Primary: receive token via postMessage from auth.html
   const onMessage = (event) => {
     if (event.origin !== 'https://helpmeimstuckinasimulation.github.io') return;
     if (!event.data || event.data.type !== 'BAY_SHOWS_AUTH') return;
@@ -177,7 +185,6 @@ const openAuthTab = () => new Promise((resolve, reject) => {
   };
   window.addEventListener('message', onMessage);
 
-  // Secondary: BroadcastChannel (same-origin, works when opener ref is unavailable)
   let bc = null;
   try {
     bc = new BroadcastChannel('bay_shows_auth');
@@ -196,7 +203,6 @@ const openAuthTab = () => new Promise((resolve, reject) => {
     };
   } catch(e) { bc = null; }
 
-  // Tertiary: poll localStorage for browsers where the above cross-context
   const poll = setInterval(() => {
     if (settled) { clearInterval(poll); return; }
     const t = lsGet(GDRIVE_AUTH_KEY, null);
@@ -289,11 +295,9 @@ const lsGet = (key, fallback = null) => {
 const lsSet = (key, val) => { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} };
 
 // ── Overrides helpers ────────────────────────────────────────────
-// Load the overrides store, initialising from legacy MANUAL_KEY adds if needed.
 function loadOverrides() {
   const stored = lsGet(OVERRIDES_KEY, null);
   if (stored && typeof stored === 'object') return stored;
-  // First run: migrate any existing manual events into overrides.adds
   const legacy = lsGet(MANUAL_KEY, []);
   const migrated = {
     adds:    legacy.map(e => ({ ...e, submittedAt: e.da || Date.now() })),
@@ -306,16 +310,13 @@ function loadOverrides() {
 
 function saveOverrides(ov) { lsSet(OVERRIDES_KEY, ov); }
 
-// A local submission is "pending" if built_at predates the submission.
-// builtAt is the ISO string from _meta.built_at; submittedAt is epoch ms.
 function isPending(submittedAt, builtAt) {
   if (!submittedAt) return false;
-  if (!builtAt) return true; // no build timestamp yet → treat as pending
+  if (!builtAt) return true;
   return submittedAt > new Date(builtAt).getTime();
 }
 
 // ── submitToServer ────────────────────────────────────────────────
-// Wraps the no-cors Apps Script POST for add / edit / cancel.
 async function submitToServer(tok, payload) {
   await fetch(COMMUNITY_ENDPOINT, {
     method:  'POST',
@@ -403,19 +404,26 @@ const fmtSg = (sg) => {
 };
 
 // ── DJ classification ────────────────────────────────────────────
-// All 19hz events are treated as DJ/club by default.
-// Manual override (per-event 'mark live' / 'mark DJ') always wins.
+// Priority order:
+//   1. Local djOverrides (per-event manual override — always wins)
+//   2. Server-set event.dj === true  (backend correctly sets this for EB DJ events)
+//   3. Known EB DJ source strings (fallback for events where dj field may be missing)
+//   4. event.s === '19hz' (original heuristic for 19hz-sourced events)
 function classifyDJ(event, djOverrides) {
   const override = djOverrides && djOverrides[event.id];
   if (override === 'live') return false;
-  if (override === 'dj') return true;
+  if (override === 'dj')   return true;
+  // Honor server-set DJ flag
+  if (event.dj === true) return true;
+  // Fallback: known DJ-centric EB source strings
+  if (event.s && EB_DJ_SOURCES.has(event.s)) return true;
+  // Original heuristic
   return event.s === '19hz';
 }
 
 // ── Time / end-time inference ─────────────────────────────────────
 const pad = n => String(n).padStart(2, '0');
 
-// Parse "HH:MM" or "H:MM" → minutes since midnight, or null
 function parseTimeStr(t) {
   if (!t) return null;
   const s = String(t).trim().toLowerCase();
@@ -530,11 +538,6 @@ function midpointMins(event) {
 }
 
 // ── Data fetch ────────────────────────────────────────────────────
-// ── Data fetch ────────────────────────────────────────────────────
-// v2.15: events are served by an Apps Script Web App (doGet) which reads
-// bay_shows_merged and returns it with CORS headers. No OAuth required —
-// the Web App runs as the script owner and is publicly accessible.
-// Google sign-in is only for prefs/tags cloud sync.
 async function fetchEvents() {
   const cached = lsGet(CACHE_KEY);
   if (cached && cached.ts && Date.now() - cached.ts < TTL_MS && Array.isArray(cached.events)) {
@@ -596,15 +599,12 @@ function nextDayKey(currentDay, dayKeys) {
   return idx >= 0 && idx < dayKeys.length - 1 ? dayKeys[idx + 1] : null;
 }
 function nextWeekKey(currentDay, dayKeys) {
-  // Next Monday on or after (currentDay + 1)
   const [y, m, d] = currentDay.split('-').map(Number);
   const cur = new Date(y, m - 1, d);
   let target = new Date(cur);
   target.setDate(target.getDate() + 1);
-  // Advance to next Monday
   while (target.getDay() !== 1) target.setDate(target.getDate() + 1);
   const targetStr = `${target.getFullYear()}-${pad(target.getMonth()+1)}-${pad(target.getDate())}`;
-  // Find the first dayKey >= targetStr
   return dayKeys.find(k => k >= targetStr) || null;
 }
 function nextMonthKey(currentDay, dayKeys) {
@@ -625,9 +625,6 @@ const S = {
   title: { fontSize: '16px', fontWeight: 700, letterSpacing: '0.08em', color: 'var(--text)', flex: 1 },
   subtitle: { fontSize: '10px', color: 'var(--text3)', letterSpacing: '0.06em' },
   refreshBtn: { fontSize: '11px', color: 'var(--text2)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '4px 8px', flexShrink: 0 },
-  filters: { overflowX: 'auto', padding: '8px 16px', borderBottom: '1px solid var(--border2)', display: 'flex', gap: '6px', flexShrink: 0, background: 'var(--bg)', scrollbarWidth: 'none' },
-  filterChip: active => ({ fontSize: '10px', padding: '3px 8px', borderRadius: '20px', border: `1px solid ${active ? 'var(--accent)' : 'var(--border)'}`, color: active ? 'var(--bg)' : 'var(--text2)', background: active ? 'var(--accent)' : 'transparent', cursor: 'pointer', whiteSpace: 'nowrap', letterSpacing: '0.05em', transition: 'all 0.12s' }),
-  genreChip: (color, active) => ({ fontSize: '10px', padding: '3px 8px', borderRadius: '20px', border: `1px solid ${active ? color : 'var(--border)'}`, color: active ? 'var(--bg)' : color, background: active ? color : 'transparent', cursor: 'pointer', whiteSpace: 'nowrap', letterSpacing: '0.04em', transition: 'all 0.12s' }),
   scroll: { flex: 1, overflowY: 'auto', paddingBottom: 'calc(16px + var(--safe-bottom))' },
   dayGroup: { padding: '0' },
   dayHeader: { padding: '8px 16px 5px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.12em', color: 'var(--text3)', textTransform: 'uppercase', position: 'sticky', top: 0, background: 'var(--bg)', zIndex: 5, borderBottom: '1px solid var(--border2)' },
@@ -681,42 +678,23 @@ const ANIM_STYLE = `
   .filter-scroll::-webkit-scrollbar { display: none; }
   ::placeholder { color: var(--text3); }
   .more-panel { animation: slideDown 0.15s ease; }
-
+  .page-tab { transition: all 0.12s; }
+  .page-tab:hover { opacity: 0.85; }
 `;
 
 // ── CancelledCard ─────────────────────────────────────────────────
-// Compact read-only row for cancelled events.
 function CancelledCard({ event }) {
   const artists = artistArray(event.a);
   return React.createElement("div", {
-    style: {
-      ...S.card,
-      background: 'transparent',
-      opacity: 0.6,
-      cursor: 'default',
-    }
+    style: { ...S.card, background: 'transparent', opacity: 0.6, cursor: 'default' }
   },
     React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-      // Strikethrough artist names
-      React.createElement("span", {
-        style: { fontSize: '13px', color: 'var(--text3)', textDecoration: 'line-through', flex: 1 }
-      },
+      React.createElement("span", { style: { fontSize: '13px', color: 'var(--text3)', textDecoration: 'line-through', flex: 1 } },
         artists.length > 0 ? artists.join(' · ') : event.v
       ),
-      // Cancelled badge
-      React.createElement("span", {
-        style: { fontSize: '9px', padding: '1px 5px', borderRadius: '2px',
-                 background: 'var(--red)22', color: 'var(--red)',
-                 border: '1px solid var(--red)44', letterSpacing: '0.05em', flexShrink: 0 }
-      }, "Cancelled"),
-      // Pending badge
-      event._cancelPending && React.createElement("span", {
-        style: { fontSize: '9px', padding: '1px 5px', borderRadius: '2px',
-                 background: '#f59e0b22', color: '#f59e0b',
-                 border: '1px solid #f59e0b44', letterSpacing: '0.05em', flexShrink: 0 }
-      }, "Pending")
+      React.createElement("span", { style: { fontSize: '9px', padding: '1px 5px', borderRadius: '2px', background: 'var(--red)22', color: 'var(--red)', border: '1px solid var(--red)44', letterSpacing: '0.05em', flexShrink: 0 } }, "Cancelled"),
+      event._cancelPending && React.createElement("span", { style: { fontSize: '9px', padding: '1px 5px', borderRadius: '2px', background: '#f59e0b22', color: '#f59e0b', border: '1px solid #f59e0b44', letterSpacing: '0.05em', flexShrink: 0 } }, "Pending")
     ),
-    // Venue + date condensed row
     React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)' } },
       [event.v, event.d ? dateLabel(event.d) : null].filter(Boolean).join(' · ')
     )
@@ -724,9 +702,10 @@ function CancelledCard({ event }) {
 }
 
 // ── EditModal ─────────────────────────────────────────────────────
-// Slide-up sheet to edit an existing event. Pre-populated with event fields.
-// Only changed fields are sent to submitEdit.
-function EditModal({ event, onSubmitEdit, onSubmitCancel, onClose }) {
+// v17: Added Live/DJ type toggle. The toggle writes a local djOverride
+// immediately (via onToggleDJ) without sending a server edit, since
+// DJ classification is a client-side concern.
+function EditModal({ event, onSubmitEdit, onSubmitCancel, onToggleDJ, onClose }) {
   const toStr = v => {
     if (v === null || v === undefined) return '';
     if (Array.isArray(v)) return v.join(', ');
@@ -749,22 +728,27 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onClose }) {
   const [form, setForm] = useState({ ...orig });
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [submitMsg, setSubmitMsg] = useState('');
+  // Local DJ type toggle — does NOT go to server, applies immediately via onToggleDJ
+  const [localDJType, setLocalDJType] = useState(event._isDJ ? 'dj' : 'live');
 
   const set = k => e => setForm(f => ({ ...f, [k]: e.target.value }));
 
-  // Escape key closes
   useEffect(() => {
     const h = e => { if (e.key === 'Escape') onClose(); };
     document.addEventListener('keydown', h);
     return () => document.removeEventListener('keydown', h);
   }, []);
 
+  const handleDJToggle = (val) => {
+    setLocalDJType(val);
+    onToggleDJ && onToggleDJ(event.id, val);
+  };
+
   const handleSave = async () => {
-    // Build diff: only fields that changed from original
     const changed = {};
-    if (form.a.trim()    !== orig.a)      changed.a      = form.a.trim().split(',').map(s => s.trim()).filter(Boolean);
-    if (form.v.trim()    !== orig.v)      changed.v      = form.v.trim();
-    if (form.d.trim()    !== orig.d)      changed.d      = form.d.trim();
+    if (form.a.trim()    !== orig.a)        changed.a      = form.a.trim().split(',').map(s => s.trim()).filter(Boolean);
+    if (form.v.trim()    !== orig.v)        changed.v      = form.v.trim();
+    if (form.d.trim()    !== orig.d)        changed.d      = form.d.trim();
     if (form.tDoors.trim() !== orig.tDoors) changed.t_doors = form.tDoors.trim();
     if (form.tShow.trim()  !== orig.tShow)  changed.t_show  = form.tShow.trim();
     if (form.tEnd.trim()   !== orig.tEnd)   changed.te      = form.tEnd.trim();
@@ -791,16 +775,39 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onClose }) {
       React.createElement("input", { style: S.input, value: form[key], onChange: set(key), placeholder: placeholder || '' })
     );
 
+  // Small toggle button pair
+  const TypeToggle = () =>
+    React.createElement("div", { style: S.inputGroup },
+      React.createElement("label", { style: S.label }, "Event type"),
+      React.createElement("div", { style: { display: 'flex', gap: '0', borderRadius: 'var(--radius)', border: '1px solid var(--border)', overflow: 'hidden', width: 'fit-content' } },
+        ['live', 'dj'].map(val =>
+          React.createElement("button", {
+            key: val,
+            style: {
+              fontSize: '11px', padding: '5px 14px', letterSpacing: '0.06em',
+              background: localDJType === val ? (val === 'dj' ? '#5b6cff' : 'var(--green)') : 'transparent',
+              color: localDJType === val ? '#000' : 'var(--text2)',
+              borderRight: val === 'live' ? '1px solid var(--border)' : 'none',
+              fontWeight: localDJType === val ? 700 : 400,
+            },
+            onClick: () => handleDJToggle(val)
+          }, val === 'dj' ? 'DJ / Club' : 'Live Music')
+        )
+      ),
+      React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', marginTop: '4px' } },
+        "Local override — takes effect immediately, does not require a rebuild."
+      )
+    );
+
   return React.createElement("div", { style: S.modal, onClick: onClose },
     React.createElement("div", { style: { ...S.modalInner, maxHeight: '90vh', overflowY: 'auto' }, onClick: e => e.stopPropagation() },
-
-      // Header
       React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' } },
         React.createElement("div", { style: S.modalTitle }, "Edit Event"),
         React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose }, "×")
       ),
 
-      // Artist names
+      React.createElement(TypeToggle),
+
       React.createElement("div", { style: S.inputGroup },
         React.createElement("label", { style: S.label },
           "Artists",
@@ -809,16 +816,13 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onClose }) {
         React.createElement("input", { style: S.input, value: form.a, onChange: set('a'), placeholder: "Headliner, Support Act" })
       ),
 
-      // Venue (free-text for edits)
       field("Venue", "v", "Venue name"),
 
-      // Date
       React.createElement("div", { style: S.inputGroup },
         React.createElement("label", { style: S.label }, "Date"),
         React.createElement("input", { type: 'date', style: S.input, value: form.d, onChange: set('d') })
       ),
 
-      // Times — three fields in a row
       React.createElement("div", { style: S.inputGroup },
         React.createElement("label", { style: S.label }, "Times"),
         React.createElement("div", { style: { display: 'flex', gap: '6px' } },
@@ -837,7 +841,6 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onClose }) {
         )
       ),
 
-      // Genre
       React.createElement("div", { style: S.inputGroup },
         React.createElement("label", { style: S.label }, "Genre"),
         React.createElement("select", { style: S.input, value: form.g, onChange: set('g') },
@@ -846,7 +849,6 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onClose }) {
         )
       ),
 
-      // Price + Ages
       React.createElement("div", { style: { display: 'flex', gap: '8px' } },
         React.createElement("div", { style: { ...S.inputGroup, flex: 1 } },
           React.createElement("label", { style: S.label }, "Price"),
@@ -863,27 +865,20 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onClose }) {
         )
       ),
 
-      // Link
       field("Link / Tickets URL", "lk", "https://…"),
 
-      // Notes
       React.createElement("div", { style: S.inputGroup },
         React.createElement("label", { style: S.label }, "Notes"),
         React.createElement("textarea", { style: { ...S.input, height: '52px', resize: 'vertical' }, value: form.n, onChange: set('n') })
       ),
 
-      submitMsg && React.createElement("div", {
-        style: { fontSize: '11px', color: 'var(--green)', margin: '6px 0', textAlign: 'center' }
-      }, submitMsg),
+      submitMsg && React.createElement("div", { style: { fontSize: '11px', color: 'var(--green)', margin: '6px 0', textAlign: 'center' } }, submitMsg),
 
       !submitMsg && React.createElement(React.Fragment, null,
         React.createElement("button", { style: S.btnPrimary, onClick: handleSave }, "Save Changes"),
         React.createElement("button", { style: S.btnSecondary, onClick: onClose }, "Cancel"),
 
-        // Destructive cancel section
-        React.createElement("div", {
-          style: { borderTop: '1px solid var(--border2)', marginTop: '16px', paddingTop: '12px' }
-        },
+        React.createElement("div", { style: { borderTop: '1px solid var(--border2)', marginTop: '16px', paddingTop: '12px' } },
           !confirmCancel
             ? React.createElement("button", {
                 style: { ...S.btnSecondary, color: 'var(--red)', borderColor: 'var(--red)44', marginTop: 0 },
@@ -911,10 +906,6 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onClose }) {
 }
 
 // ── EventLinks ────────────────────────────────────────────────────
-// Renders a priority-ordered link row from ev.links (structured) with
-// fallback to flat ev.lk for backward compat.
-// Priority: ticket > venue > promoter, then resale as deprioritised secondary.
-// Null-guards all slot accesses.
 function EventLinks({ event }) {
   const lks = event.links || {};
   const ticket   = lks.ticket   || null;
@@ -922,7 +913,6 @@ function EventLinks({ event }) {
   const promoter = lks.promoter || null;
   const resale   = lks.resale   || null;
 
-  // Determine primary label: ticket domains get 'tickets ↗', venue gets 'info ↗', promoter gets 'info ↗'
   const isTicketDomain = url => url && /ticketmaster|axs\.com|eventbrite|seatgeek|dice\.fm|tixr|eventim|ticketweb|showclix|holdmyticket|universe\.com|etix/i.test(url);
 
   const links = [];
@@ -930,12 +920,10 @@ function EventLinks({ event }) {
   if (venue && !ticket) links.push({ href: venue, label: 'info ↗', style: S.actionBtn });
   if (promoter && !ticket && !venue) links.push({ href: promoter, label: 'info ↗', style: S.actionBtn });
 
-  // Fallback: if no links object populated, use flat lk
   if (!links.length && event.lk) {
     links.push({ href: event.lk, label: isTicketDomain(event.lk) ? 'tickets ↗' : 'info ↗', style: S.actionBtn });
   }
 
-  // Resale always secondary if present
   const resaleNode = resale
     ? React.createElement('a', { key: 'resale', href: resale, target: '_blank', rel: 'noopener', style: S.resaleBtn, title: 'Secondary market' }, 'resale ↗')
     : null;
@@ -958,13 +946,10 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, onToggleTag, onT
   const isDJ = event._isDJ;
 
   if (isHidden) return null;
-
-  // Cancelled events get a condensed non-interactive row
   if (event._cancelled) return React.createElement(CancelledCard, { event });
 
   const artists = artistArray(event.a);
 
-  // Compute genre badges once for use in row 1
   const GENRE_KEYS_SET = new Set(Object.keys(GENRES).filter(k => k !== 'other'));
   const genreBadges = (Array.isArray(event.g) ? event.g : [event.g])
     .filter(gRaw => {
@@ -976,7 +961,6 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, onToggleTag, onT
     .filter((item, idx, arr) => arr.findIndex(x => x.key === item.key) === idx);
   const sgText = fmtSg(event.sg);
 
-  // Venue + time string for row 2 left
   const venueTimeParts = (() => {
     const { startMins, endMins, doorsMins, showMins, endExplicit, hasTime } = eventTimings(event);
     const parts = [];
@@ -986,12 +970,10 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, onToggleTag, onT
       parts.push((doorsMins !== null && showMins !== null && doorsMins !== showMins)
         ? `show ${minsToDisplay(showMins)}`
         : minsToDisplay(startMins));
-    // Estimated end: ~Xpm; explicit end: ends Xpm
     parts.push(endExplicit ? `ends ${minsToDisplay(endMins)}` : `~${minsToDisplay(endMins)}`);
     return parts;
   })();
 
-  // Inline badge style — smaller than artist name, vertically centered
   const inlineBadge = (color) => ({
     display: 'inline-block', fontSize: '8px', padding: '1px 4px',
     borderRadius: '2px', background: color + '22', color: color,
@@ -1003,9 +985,7 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, onToggleTag, onT
     className: 'card-hover',
     style: { ...S.card, position: 'relative' }
   },
-    // Row 1: artist names + inline genre badges (left) | price + age (right)
     React.createElement("div", { style: { display: 'flex', alignItems: 'flex-start', gap: '8px' } },
-      // Left: artists + all inline badges on same wrapping line
       React.createElement("div", { style: { ...S.artistName, flex: 1, display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px', rowGap: '3px' } },
         artists.length === 0
           ? React.createElement("span", { style: S.artistLink, onClick: () => onVenueClick && onVenueClick(event.v) }, event.v)
@@ -1018,12 +998,10 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, onToggleTag, onT
                 }, artist)
               )
             ),
-        // Genre + subgenre badges inline
         genreBadges.map((g, gi) =>
           React.createElement("span", { key: `g${gi}`, style: inlineBadge(g.color) }, g.label)
         ),
         sgText && React.createElement("span", { style: inlineBadge('#888899') }, sgText),
-        // Status badges
         newEvent && React.createElement("span", { style: inlineBadge('var(--accent)') }, "NEW"),
         isDJ && React.createElement("span", { style: inlineBadge('#5b6cff') }, "DJ"),
         event.rec && React.createElement("span", { style: inlineBadge('#888855') }, "recurring"),
@@ -1038,7 +1016,6 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, onToggleTag, onT
         }, "✏"),
         (event._editPending || event._cancelPending) && React.createElement("span", { style: inlineBadge('#f59e0b') }, "pending")
       ),
-      // Right: price + age
       React.createElement("div", { style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '3px', flexShrink: 0 } },
         event.p === '0' || event.p === 0 || event.pr === 'free'
           ? React.createElement("span", { style: S.priceBadge }, "FREE")
@@ -1046,9 +1023,7 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, onToggleTag, onT
         (event.age === 'all' || event.age === 'all-ages') && React.createElement("span", { style: S.ageBadge(true) }, "all-ages")
       )
     ),
-    // Row 2: venue + times (left) | action buttons (right)
     React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', justifyContent: 'space-between', marginTop: '2px' }, onClick: e => e.stopPropagation() },
-      // Left: venue + times
       React.createElement("div", { style: { ...S.venueLine, flex: '1 1 auto', flexWrap: 'wrap', minWidth: '120px' } },
         event.v && React.createElement("span", {
           style: S.venueLink,
@@ -1058,7 +1033,6 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, onToggleTag, onT
           '· ', venueTimeParts.join(' · ')
         )
       ),
-      // Right: action buttons
       React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '4px', flex: '0 0 auto', flexWrap: 'wrap', justifyContent: 'flex-end' } },
         React.createElement(EventLinks, { event: event }),
         event.maps_url && React.createElement("a", { href: event.maps_url, target: "_blank", rel: "noopener", style: S.actionBtn }, "map ↗"),
@@ -1076,7 +1050,7 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, onToggleTag, onT
           title: 'Mark as live event',
           onClick: () => onToggleDJ(event.id, 'live')
         }, "mark live"),
-        !isDJ && event.s === '19hz' && React.createElement("button", {
+        !isDJ && (event.s === '19hz' || event.dj === true || EB_DJ_SOURCES.has(event.s || '')) && React.createElement("button", {
           style: { ...S.actionBtn, fontSize: '9px', color: 'var(--text3)' },
           title: 'Mark as DJ/club event',
           onClick: () => onToggleDJ(event.id, 'dj')
@@ -1087,7 +1061,7 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, onToggleTag, onT
   );
 }
 
-// ── Artist Panel (slide-up sheet) ─────────────────────────────────
+// ── Artist Panel ─────────────────────────────────────────────────
 function ArtistPanel({ artistName, events, artistLinks, tags, tickets, onToggleTag, onToggleTicket, onHide, onVenueClick, onBack, onClose }) {
   const artistEvents = events.filter(e =>
     artistArray(e.a).some(a => a.toLowerCase() === artistName.toLowerCase())
@@ -1118,7 +1092,6 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, onToggleT
         ),
         React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose }, "×")
       ),
-      // Genre + subgenre badges
       (() => {
         const GENRE_KEYS_SET = new Set(Object.keys(GENRES).filter(k => k !== 'other'));
         const src = artistEvents[0] || {};
@@ -1133,9 +1106,7 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, onToggleT
           sgText && React.createElement("span", { style: { ...S.tag('#888899'), fontSize: '9px' } }, sgText)
         );
       })(),
-      // Artist links — MB-derived + discovery fallbacks
       React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '8px' } },
-        // MB-derived links: only shown when the URL is actually populated
         ...[
           { key: 'spotify',     label: 'Spotify',     color: '#1db954' },
           { key: 'bandcamp',    label: 'Bandcamp',    color: '#4a8fbb' },
@@ -1153,7 +1124,6 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, onToggleT
             style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: `1px solid ${color}44`, color, background: `${color}11`, textDecoration: 'none' }
           }, label + ' ↗')
         ),
-        // Discovery links: always shown as fallbacks
         React.createElement("a", {
           href: mbLinks.musicbrainz || `https://musicbrainz.org/search?query=${encodeURIComponent(artistName)}&type=artist`,
           target: '_blank', rel: 'noopener',
@@ -1165,7 +1135,6 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, onToggleT
           style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid #d5100744', color: '#d51007', background: '#d5100711', textDecoration: 'none' }
         }, "Last.fm ↗")
       ),
-      // Upcoming shows
       artistEvents.length > 0 && React.createElement("div", null,
         React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', letterSpacing: '0.1em', marginBottom: '8px' } },
           `UPCOMING SHOWS (${artistEvents.length})`),
@@ -1173,7 +1142,6 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, onToggleT
           const tagged = tags && tags[e.id];
           const hasTicket = tickets && tickets[e.id];
           return React.createElement("div", { key: e.id, style: { borderTop: '1px solid var(--border2)', padding: '7px 0', fontSize: '11px', color: 'var(--text2)' } },
-            // Row 1: date/time (left) + action buttons (right), wraps if needed
             React.createElement("div", { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px', flexWrap: 'wrap', marginBottom: '2px' }, onClick: ev => ev.stopPropagation() },
               React.createElement("div", { style: { color: 'var(--text)', fontWeight: 500, flex: '1 1 auto' } },
                 dateLabel(e.d),
@@ -1194,7 +1162,6 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, onToggleT
                 React.createElement("button", { style: S.hideBtn, title: "Hide this event", onClick: () => { onHide && onHide(e.id); } }, "✕")
               )
             ),
-            // Row 2: venue as clickable link
             React.createElement("div", null,
               e.v && React.createElement("span", {
                 style: { color: 'var(--blue)', cursor: 'pointer', borderBottom: '1px dotted var(--blue)44' },
@@ -1226,14 +1193,8 @@ function VenuePanel({ venueName, events, tags, tickets, onToggleTag, onToggleTic
   const mapsHref = (() => {
     if (sample.lat && sample.lng) {
       const label = encodeURIComponent(venueName);
-      if (isIOS) {
-        // maps.apple.com is exclusively handled by Apple Maps on iOS — geo: can be claimed by any map app
-        return `https://maps.apple.com/?ll=${sample.lat},${sample.lng}&q=${label}`;
-      }
-      if (isAndroid) {
-        return `geo:${sample.lat},${sample.lng}?q=${sample.lat},${sample.lng}(${label})`;
-      }
-      // Desktop: Google Maps
+      if (isIOS) return `https://maps.apple.com/?ll=${sample.lat},${sample.lng}&q=${label}`;
+      if (isAndroid) return `geo:${sample.lat},${sample.lng}?q=${sample.lat},${sample.lng}(${label})`;
       return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent((sample.addr ? sample.addr + ', ' : '') + (sample.city || '') + (sample.state ? ', ' + sample.state : ''))}`;
     }
     if (sample.maps_url) return sample.maps_url;
@@ -1267,7 +1228,6 @@ function VenuePanel({ venueName, events, tags, tickets, onToggleTag, onToggleTic
         ),
         React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose }, "×")
       ),
-      // Upcoming shows
       React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', letterSpacing: '0.1em', marginBottom: '8px' } },
         `UPCOMING SHOWS (${venueEvents.length})`),
       venueEvents.map(e => {
@@ -1275,7 +1235,6 @@ function VenuePanel({ venueName, events, tags, tickets, onToggleTag, onToggleTic
         const hasTicket = tickets && tickets[e.id];
         const artists = artistArray(e.a);
         return React.createElement("div", { key: e.id, style: { borderTop: '1px solid var(--border2)', padding: '7px 0', fontSize: '11px', color: 'var(--text2)' } },
-          // Row 1: date/time (left) + action buttons (right), wraps if needed
           React.createElement("div", { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px', flexWrap: 'wrap', marginBottom: '2px' }, onClick: ev => ev.stopPropagation() },
             React.createElement("div", { style: { color: 'var(--text)', fontWeight: 500, flex: '1 1 auto' } },
               dateLabel(e.d),
@@ -1296,7 +1255,6 @@ function VenuePanel({ venueName, events, tags, tickets, onToggleTag, onToggleTic
               React.createElement("button", { style: S.hideBtn, title: "Hide this event", onClick: () => { onHide && onHide(e.id); } }, "✕")
             )
           ),
-          // Row 2: artists as clickable links + genre/subgenre badges inline
           React.createElement("div", { style: { display: 'flex', flexWrap: 'wrap', gap: '4px', alignItems: 'center' } },
             artists.length === 0
               ? React.createElement("span", null, '—')
@@ -1329,6 +1287,8 @@ function VenuePanel({ venueName, events, tags, tickets, onToggleTag, onToggleTic
 }
 
 // ── More Filters Panel ────────────────────────────────────────────
+// v17: Now includes Genre, Subgenre, and Region sections previously
+// shown as chip rows in the main layout.
 function MoreFiltersPanel({ prefs, savePrefs, onClose }) {
   const [local, setLocal] = useState({
     ...prefs,
@@ -1337,12 +1297,35 @@ function MoreFiltersPanel({ prefs, savePrefs, onClose }) {
     recencyMode:   prefs.recencyMode   || 'da',
     recencyWindow: prefs.recencyWindow || null,
     dateRange:     prefs.dateRange     || null,
+    genres:        prefs.genres        || [],
+    subgenres:     prefs.subgenres     || [],
+    regions:       prefs.regions       || [],
   });
   const toggle = k => setLocal(p => ({ ...p, [k]: !p[k] }));
 
   const toggleBucket = b => {
     const cur = local.timeBuckets || [];
     setLocal(p => ({ ...p, timeBuckets: cur.includes(b) ? cur.filter(x => x !== b) : [...cur, b] }));
+  };
+
+  const toggleGenre = g => {
+    const cur = local.genres || [];
+    const wasActive = cur.includes(g);
+    setLocal(p => ({
+      ...p,
+      genres: wasActive ? cur.filter(x => x !== g) : [...cur, g],
+      subgenres: wasActive ? [] : (cur.length === 0 ? (p.subgenres || []) : []),
+    }));
+  };
+
+  const toggleSubgenre = sg => {
+    const cur = local.subgenres || [];
+    setLocal(p => ({ ...p, subgenres: cur.includes(sg) ? cur.filter(s => s !== sg) : [...cur, sg] }));
+  };
+
+  const toggleRegion = r => {
+    const cur = local.regions || [];
+    setLocal(p => ({ ...p, regions: cur.includes(r) ? cur.filter(x => x !== r) : [...cur, r] }));
   };
 
   const minLabel = m => {
@@ -1376,7 +1359,7 @@ function MoreFiltersPanel({ prefs, savePrefs, onClose }) {
         desc && React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', marginTop: '2px' } }, desc)
       ),
       React.createElement("button", {
-        style: { ...S.filterChip(local[field]), flexShrink: 0, fontSize: '11px', padding: '4px 12px' },
+        style: { ...chip(local[field]), flexShrink: 0, fontSize: '11px', padding: '4px 12px' },
         onClick: () => toggle(field)
       }, local[field] ? 'ON' : 'OFF')
     );
@@ -1386,6 +1369,22 @@ function MoreFiltersPanel({ prefs, savePrefs, onClose }) {
     border: `1px solid ${active ? 'var(--accent)' : 'var(--border)'}`,
     color: active ? 'var(--bg)' : 'var(--text2)',
     background: active ? 'var(--accent)' : 'transparent',
+    whiteSpace: 'nowrap', letterSpacing: '0.04em',
+  });
+
+  const genreChip = (color, active) => ({
+    fontSize: '10px', padding: '4px 10px', borderRadius: '20px', cursor: 'pointer',
+    border: `1px solid ${active ? color : 'var(--border)'}`,
+    color: active ? 'var(--bg)' : color,
+    background: active ? color : 'transparent',
+    whiteSpace: 'nowrap', letterSpacing: '0.04em',
+  });
+
+  const sgChip = (color, active) => ({
+    fontSize: '9px', padding: '3px 8px', borderRadius: '20px', cursor: 'pointer',
+    border: `1px solid ${active ? color : 'var(--border2)'}`,
+    color: active ? color : 'var(--text3)',
+    background: active ? color + '22' : 'transparent',
     whiteSpace: 'nowrap', letterSpacing: '0.04em',
   });
 
@@ -1413,15 +1412,69 @@ function MoreFiltersPanel({ prefs, savePrefs, onClose }) {
     if (w === 'custom') { setLocal(p => ({ ...p, dateRange: { from: todayStr(), to: '' } })); return; }
     setLocal(p => ({ ...p, dateRange: w }));
   };
-  const fmtDateLabel = ds => {
-    if (!ds) return '';
-    const [y, m, d] = ds.split('-').map(Number);
-    return new Date(y, m - 1, d).toLocaleDateString([], { month: 'short', day: 'numeric' });
-  };
+
+  // Which genre (if exactly one) to show subgenres for
+  const singleGenre = local.genres && local.genres.length === 1 ? local.genres[0] : null;
+  const availableSubgenres = singleGenre && SUBGENRES_BY_TOP[singleGenre] ? SUBGENRES_BY_TOP[singleGenre] : [];
+  const genreColor = singleGenre && GENRES[singleGenre] ? GENRES[singleGenre].color : '#888899';
 
   return React.createElement("div", { style: S.moreFiltersPanel, onClick: e => e.stopPropagation() },
     // drag handle
     React.createElement("div", { style: { width: '36px', height: '4px', borderRadius: '2px', background: 'var(--border)', margin: '0 auto 14px' } }),
+
+    // ── Genre ──
+    React.createElement(SectionHead, null, "GENRE"),
+    React.createElement("div", { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '6px' } },
+      GENRE_KEYS.map(g =>
+        React.createElement("button", {
+          key: g,
+          style: genreChip(GENRES[g].color, (local.genres || []).includes(g)),
+          onClick: () => toggleGenre(g)
+        }, GENRES[g].label)
+      )
+    ),
+    (local.genres || []).length > 0 && React.createElement("button", {
+      style: { fontSize: '10px', color: 'var(--text3)', textDecoration: 'underline', marginBottom: '4px', display: 'block' },
+      onClick: () => setLocal(p => ({ ...p, genres: [], subgenres: [] }))
+    }, "clear genres"),
+
+    // Subgenre chips — only when exactly one genre is selected
+    availableSubgenres.length > 0 && React.createElement("div", null,
+      React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', letterSpacing: '0.1em', marginBottom: '5px', marginTop: '8px' } }, "SUBGENRE"),
+      React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '6px' } },
+        availableSubgenres.map(sg =>
+          React.createElement("button", {
+            key: sg,
+            style: sgChip(genreColor, (local.subgenres || []).includes(sg)),
+            onClick: () => toggleSubgenre(sg)
+          }, sg)
+        )
+      ),
+      (local.subgenres || []).length > 0 && React.createElement("button", {
+        style: { fontSize: '10px', color: 'var(--text3)', textDecoration: 'underline', marginBottom: '4px', display: 'block' },
+        onClick: () => setLocal(p => ({ ...p, subgenres: [] }))
+      }, "clear subgenres")
+    ),
+
+    React.createElement(Divider, null),
+
+    // ── Region ──
+    React.createElement(SectionHead, null, "REGION"),
+    React.createElement("div", { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '6px' } },
+      Object.entries(REGIONS).map(([k, v]) =>
+        React.createElement("button", {
+          key: k,
+          style: chip((local.regions || []).includes(k)),
+          onClick: () => toggleRegion(k)
+        }, v)
+      )
+    ),
+    (local.regions || []).length > 0 && React.createElement("button", {
+      style: { fontSize: '10px', color: 'var(--text3)', textDecoration: 'underline', marginBottom: '4px', display: 'block' },
+      onClick: () => setLocal(p => ({ ...p, regions: [] }))
+    }, "clear regions"),
+
+    React.createElement(Divider, null),
 
     // ── Date range ──
     React.createElement(SectionHead, null, "DATE RANGE"),
@@ -1459,6 +1512,7 @@ function MoreFiltersPanel({ prefs, savePrefs, onClose }) {
 
     React.createElement(Divider, null),
 
+    // ── Recency ──
     React.createElement(SectionHead, null, "RECENCY"),
     React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px' } },
       ...['da', 'dm'].map((mode, i) => [
@@ -1562,7 +1616,7 @@ function MoreFiltersPanel({ prefs, savePrefs, onClose }) {
     React.createElement(Row, { label: "Has tickets", field: "showTickets", desc: "Events you've marked as purchased" }),
     React.createElement(Row, { label: "Starred (no ticket)", field: "showStarredNoTicket", desc: "Liked but not yet ticketed" }),
     React.createElement(Row, { label: "Show hidden events", field: "showHidden", desc: "Events you've dismissed with ✕" }),
-    React.createElement(Row, { label: "Show DJ / club events", field: "showDJ", desc: "Hidden by default — 19hz DJ nights etc." }),
+    React.createElement(Row, { label: "Show DJ / club events", field: "showDJ", desc: "Shows from 19hz, Crybaby, Monarch, etc." }),
     React.createElement(Row, { label: "Hide recurring events", field: "hideRecurring", desc: "Filters out weekly/monthly club nights" }),
     React.createElement(Row, { label: "Recurring events only", field: "recurringOnly", desc: "Show only regular series" }),
 
@@ -1591,10 +1645,7 @@ function AddModal({ onSave, onClose, driveUser, venueList }) {
   const [submitMsg, setSubmitMsg]   = useState('');
   const set = k => e => setForm(f => ({ ...f, [k]: e.target.value }));
 
-  // Resolved venue: use vOther text when dropdown is set to __other__
   const resolvedVenue = form.v === VENUE_OTHER ? form.vOther.trim() : form.v;
-
-  // Compose time string for the event: prefer tStart, fallback to tDoors
   const resolvedTime = (form.tStart || form.tDoors || '').trim();
 
   const handleSave = async () => {
@@ -1606,13 +1657,8 @@ function AddModal({ onSave, onClose, driveUser, venueList }) {
       t:  resolvedTime,
       te: form.tEnd.trim(),
     };
-    // Strip internal fields not part of the event schema
     delete payload.vOther; delete payload.tDoors; delete payload.tStart; delete payload.tEnd;
 
-    // If user is signed in with Google, try to submit to the shared community sheet.
-    // CORS note: Apps Script Web Apps don't handle OPTIONS preflight, so we use
-    // mode:'no-cors' with Content-Type:'text/plain' to skip it. The response is
-    // opaque (unreadable) but the POST still reaches the server if it doesn't throw.
     if (driveUser && COMMUNITY_ENDPOINT) {
       setSubmitting(true);
       setSubmitMsg('Submitting…');
@@ -1621,13 +1667,11 @@ function AddModal({ onSave, onClose, driveUser, venueList }) {
         if (!tok) throw new Error('no_token');
 
         await submitToServer(tok, { type: 'add', event: payload });
-        // no-cors: if fetch didn't throw, the POST reached the server
         setSubmitMsg('✓ Submitted — will appear after next nightly rebuild');
         const id = `community-${Date.now()}`;
         const newEvent = { ...payload, id, so: 'community', s: 'community', community: true,
                            submittedBy: driveUser.email, da: Date.now(), dm: Date.now(),
                            submittedAt: Date.now() };
-        // Store in overrides.adds
         const ov = loadOverrides();
         ov.adds = [newEvent, ...ov.adds];
         saveOverrides(ov);
@@ -1649,7 +1693,6 @@ function AddModal({ onSave, onClose, driveUser, venueList }) {
       }
     }
 
-    // Not signed in — local only
     const id = `manual-${Date.now()}`;
     onSave({ ...payload, id, so: 'manual', da: Date.now(), dm: Date.now() });
     onClose();
@@ -1670,7 +1713,6 @@ function AddModal({ onSave, onClose, driveUser, venueList }) {
     React.createElement("div", { style: { ...S.modalInner, maxHeight: '90vh', overflowY: 'auto' }, onClick: e => e.stopPropagation() },
       React.createElement("div", { style: S.modalTitle }, "Add Event"),
 
-      // Sign-in notice
       React.createElement("div", {
         style: { fontSize: '10px', color: isSignedIn ? 'var(--green)' : 'var(--text3)',
                  marginBottom: '10px', paddingBottom: '8px', borderBottom: '1px solid var(--border2)' }
@@ -1678,7 +1720,6 @@ function AddModal({ onSave, onClose, driveUser, venueList }) {
         ? `✓ ${driveUser.email} — event will be shared with all users after nightly rebuild`
         : '⚠ Sign in with Google (sync icon) to share events with all users'),
 
-      // Artists
       React.createElement("div", { style: S.inputGroup },
         React.createElement("label", { style: S.label },
           "Artists",
@@ -1690,7 +1731,6 @@ function AddModal({ onSave, onClose, driveUser, venueList }) {
         })
       ),
 
-      // Venue dropdown + Other text field
       React.createElement("div", { style: S.inputGroup },
         React.createElement("label", { style: S.label }, "Venue"),
         React.createElement("select", { style: S.input, value: form.v, onChange: set('v') },
@@ -1705,10 +1745,8 @@ function AddModal({ onSave, onClose, driveUser, venueList }) {
         })
       ),
 
-      // Date
       field("Date", "d", "YYYY-MM-DD"),
 
-      // Times — three fields in a row
       React.createElement("div", { style: S.inputGroup },
         React.createElement("label", { style: S.label }, "Times"),
         React.createElement("div", { style: { display: 'flex', gap: '6px' } },
@@ -1727,7 +1765,6 @@ function AddModal({ onSave, onClose, driveUser, venueList }) {
         )
       ),
 
-      // Genre
       React.createElement("div", { style: S.inputGroup },
         React.createElement("label", { style: S.label }, "Genre"),
         React.createElement("select", { style: S.input, value: form.g, onChange: set('g') },
@@ -1735,7 +1772,6 @@ function AddModal({ onSave, onClose, driveUser, venueList }) {
         )
       ),
 
-      // Price + Ages in a row
       React.createElement("div", { style: { display: 'flex', gap: '8px' } },
         React.createElement("div", { style: { ...S.inputGroup, flex: 1 } },
           React.createElement("label", { style: S.label }, "Price"),
@@ -1752,10 +1788,8 @@ function AddModal({ onSave, onClose, driveUser, venueList }) {
         )
       ),
 
-      // Link
       field("Link / Tickets URL", "lk", "https://…"),
 
-      // Notes
       React.createElement("div", { style: S.inputGroup },
         React.createElement("label", { style: S.label }, "Notes"),
         React.createElement("textarea", { style: { ...S.input, height: '52px', resize: 'vertical' }, value: form.n, onChange: set('n') })
@@ -1787,6 +1821,38 @@ function InstallBanner({ onDismiss }) {
   );
 }
 
+// ── PageSwitcher ──────────────────────────────────────────────────
+// "BAY" + tappable page name. Renders inline in the header title area.
+// Pages: 'shows' | 'club'
+// Tapping the page name cycles to the next page.
+// The current page label renders in accent color with a subtle underline.
+const PAGES = [
+  { id: 'shows', label: 'SHOWS' },
+  { id: 'club',  label: 'CLUB' },
+];
+
+function PageSwitcher({ activePage, onChange }) {
+  const current = PAGES.find(p => p.id === activePage) || PAGES[0];
+  const nextPage = PAGES[(PAGES.findIndex(p => p.id === activePage) + 1) % PAGES.length];
+
+  return React.createElement("div", { style: { display: 'flex', alignItems: 'baseline', gap: '0' } },
+    React.createElement("span", { style: { fontSize: '16px', fontWeight: 700, letterSpacing: '0.08em', color: 'var(--text)' } }, "BAY "),
+    React.createElement("button", {
+      title: `Switch to ${nextPage.label}`,
+      className: 'page-tab',
+      style: {
+        fontSize: '16px', fontWeight: 700, letterSpacing: '0.08em',
+        color: 'var(--accent)',
+        borderBottom: '2px solid var(--accent)',
+        paddingBottom: '1px',
+        lineHeight: 1,
+        cursor: 'pointer',
+      },
+      onClick: () => onChange(nextPage.id)
+    }, current.label)
+  );
+}
+
 // ── Main App ──────────────────────────────────────────────────────
 function App() {
   const [events, setEvents] = useState([]);
@@ -1799,7 +1865,8 @@ function App() {
   const [hidden, setHidden] = useState(() => lsGet(HIDDEN_KEY, {}));
   const [djOverrides, setDjOverrides] = useState(() => lsGet(DJ_OVERRIDE_KEY, {}));
   const [manual, setManual] = useState(() => lsGet(MANUAL_KEY, []));
-  const [overridesTick, setOverridesTick] = useState(0); // incremented whenever overrides change; triggers allEvents recompute
+  const [overridesTick, setOverridesTick] = useState(0);
+
   const PREFS_DEFAULTS = {
     regions: [],
     genres: [],
@@ -1820,44 +1887,45 @@ function App() {
     dateRange: null,
   };
   const [prefs, setPrefs] = useState(() => {
-    // Always merge defaults first so new keys are never undefined
     const stored = lsGet(PREFS_KEY, {});
-    const saved = { ...PREFS_DEFAULTS, ...stored };
-    return saved;
+    return { ...PREFS_DEFAULTS, ...stored };
   });
   const [showAdd, setShowAdd] = useState(false);
-  const [editingEvent, setEditingEvent] = useState(null); // event object being edited
-  const [myChangesView, setMyChangesView] = useState(false); // session-only, not persisted
+  const [editingEvent, setEditingEvent] = useState(null);
+  const [myChangesView, setMyChangesView] = useState(false);
   const [showInstall, setShowInstall] = useState(true);
   const [showMoreFilters, setShowMoreFilters] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [swUpdate, setSwUpdate] = useState(false); // true when a new SW is waiting
+  const [swUpdate, setSwUpdate] = useState(false);
   const [driveUser, setDriveUser] = useState(null);
   const [driveSyncing, setDriveSyncing] = useState(false);
   const [driveSyncMsg, setDriveSyncMsg] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [artistPanel, setArtistPanel] = useState(null); // { name, event }
-  const [venuePanel, setVenuePanel] = useState(null);   // venueName string
-  const [panelHistory, setPanelHistory] = useState([]); // [{ type:'artist'|'venue', value }]
+  const [artistPanel, setArtistPanel] = useState(null);
+  const [venuePanel, setVenuePanel] = useState(null);
+  const [panelHistory, setPanelHistory] = useState([]);
 
-  // ── Browser back button / mouse back ─────────────────────────────
-  // Push a synthetic history entry whenever any panel is open so that
-  // the browser back button (and back-swipe on desktop browsers) fires
-  // popstate instead of actually navigating away.
+  // ── v17: Active page — 'shows' | 'club' ──────────────────────────
+  // Session-only; not persisted to prefs.
+  const [activePage, setActivePage] = useState('shows');
+
+  const handlePageChange = useCallback((newPage) => {
+    setActivePage(newPage);
+    // When switching to CLUB, clear any conflicting DJ-hiding preference
+    // so club events are visible. When switching back to SHOWS, restore it.
+    // We intentionally do NOT write to prefs — page is session state.
+  }, []);
+
+  // ── Browser back / swipe ─────────────────────────────────────────
   const anyPanelOpen = !!(artistPanel || venuePanel);
   useEffect(() => {
-    if (anyPanelOpen) {
-      window.history.pushState({ bayShowsPanel: true }, '');
-    }
+    if (anyPanelOpen) window.history.pushState({ bayShowsPanel: true }, '');
   }, [anyPanelOpen]);
 
   useEffect(() => {
     const onPopState = (e) => {
-      // Only intercept if we have a panel open — let normal navigation through otherwise
       if (!artistPanel && !venuePanel) return;
-      // Prevent the default navigation
       e.preventDefault();
-      // Treat as a back press: same logic as the ← button
       if (panelHistory.length > 0) {
         const prev = panelHistory[panelHistory.length - 1];
         setPanelHistory(h => h.slice(0, -1));
@@ -1865,7 +1933,6 @@ function App() {
         setVenuePanel(null);
         if (prev.type === 'venue') setVenuePanel(prev.value);
         else if (prev.type === 'artist') setArtistPanel(prev.value);
-        // Re-push so the next back press is still intercepted
         window.history.pushState({ bayShowsPanel: true }, '');
       } else {
         setArtistPanel(null);
@@ -1877,9 +1944,6 @@ function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, [artistPanel, venuePanel, panelHistory]);
 
-  // ── Left-edge swipe to go back (mobile) ──────────────────────────
-  // Only fires when a panel is open; threshold is 60px horizontal with
-  // less than 60px vertical drift to avoid conflicting with scroll.
   const touchStartRef = useRef(null);
   useEffect(() => {
     const onTouchStart = (e) => {
@@ -1893,7 +1957,6 @@ function App() {
       const dx = t.clientX - touchStartRef.current.x;
       const dy = Math.abs(t.clientY - touchStartRef.current.y);
       touchStartRef.current = null;
-      // Right swipe: dx > 60px, vertical drift < 60px
       if (dx > 60 && dy < 60) {
         if (panelHistory.length > 0) {
           const prev = panelHistory[panelHistory.length - 1];
@@ -1919,9 +1982,8 @@ function App() {
   }, [artistPanel, venuePanel, panelHistory]);
 
   const scrollRef = useRef(null);
-  const dayRefs = useRef({}); // { [dayKey]: domNode }
+  const dayRefs = useRef({});
 
-  // Debounced tag write
   const _debouncedTagWrite = useRef(null);
   if (!_debouncedTagWrite.current) {
     _debouncedTagWrite.current = debounce(async (tagObj) => {
@@ -1961,10 +2023,8 @@ function App() {
   }, [prefs]);
 
   useEffect(() => {
-    // Immediately restore email badge from persistent store
     const savedUser = lsGet(GDRIVE_USER_KEY, null);
     if (savedUser && savedUser.email) setDriveUser(savedUser);
-    // Then get/refresh a token and verify with Google
     getOrRefreshToken().then(tok => {
       if (!tok) return;
       scheduleTokenRefresh();
@@ -2007,9 +2067,6 @@ function App() {
   const saveTags = t => { setTags(t); lsSet(TAGS_KEY, t); _debouncedTagWrite.current(t); };
   const savePrefs = p => { setPrefs(p); lsSet(PREFS_KEY, p); syncPrefsToDrive(p); };
   const saveManual = m => {
-    // m is the new manual array (prepend style); write to MANUAL_KEY for legacy compat.
-    // Do NOT rebuild ov.adds here — AddModal already writes directly to overrides.adds
-    // before calling onSave, so rebuilding from m (stale React state) would drop events.
     setManual(m); lsSet(MANUAL_KEY, m);
     setOverridesTick(t => t + 1);
   };
@@ -2041,9 +2098,6 @@ function App() {
   useEffect(() => { load(); }, []);
 
   useEffect(() => {
-    // ── Hash-fragment auth fallback (Firefox Focus, Brave, etc.) ──────────────
-    // auth.html redirects back here with #bay_auth={tokenData} when postMessage
-    // is blocked. Read it, store it, strip the hash, then continue normally.
     (function readAuthHash() {
       try {
         const hash = window.location.hash;
@@ -2052,7 +2106,6 @@ function App() {
         if (tokenData && tokenData.access_token) {
           try { localStorage.setItem('bay-gdrive-token-v1', JSON.stringify(tokenData)); } catch(e) {}
         }
-        // Strip hash so it doesn't linger in history or re-trigger on reload
         window.history.replaceState(null, '', window.location.pathname);
       } catch(e) {}
     })();
@@ -2060,9 +2113,7 @@ function App() {
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('/bay-shows/sw.js')
         .then(reg => {
-          // Store registration for update button
           window._swReg = reg;
-          // If a new SW is waiting on arrival, surface the update banner immediately
           if (reg.waiting) setSwUpdate(true);
           reg.addEventListener('updatefound', () => {
             const newSW = reg.installing;
@@ -2074,56 +2125,48 @@ function App() {
           });
         })
         .catch(console.warn);
-      // When the new SW takes over, reload to get fresh assets
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         window.location.reload();
       });
     }
   }, []);
 
-  // Apply local overrides on top of server events, then attach DJ classification.
+  // Apply local overrides + DJ flags
   const allEvents = useMemo(() => {
     const ov = loadOverrides();
     const builtAt = cacheInfo && cacheInfo.meta && cacheInfo.meta.built_at
       ? cacheInfo.meta.built_at : null;
 
-    // Build lookup maps
     const cancelSet  = new Set(ov.cancels.map(c => c.event_id));
     const cancelMeta = Object.fromEntries(ov.cancels.map(c => [c.event_id, c]));
     const editMap    = Object.fromEntries(ov.edits.map(ed => [ed.event_id, ed]));
 
-    // Merge server events with local overrides
     const serverMerged = events.map(e => {
       let out = { ...e };
-      // Apply local cancel (may already have server _cancelled)
       if (cancelSet.has(e.id)) {
         out._cancelled    = true;
         out._cancelPending = isPending(cancelMeta[e.id].submittedAt, builtAt);
       }
-      // Apply local edit fields
       if (editMap[e.id]) {
         const ed = editMap[e.id];
         const nonEmpty = Object.fromEntries(
           Object.entries(ed.fields || {}).filter(([, v]) => v !== '' && v !== null && v !== undefined)
         );
-        // If lk was edited and links.ticket wasn't explicitly set, sync it
         if (nonEmpty.lk && !nonEmpty.links) {
           nonEmpty.links = { ...(out.links || {}), ticket: nonEmpty.lk };
         }
         out = { ...out, ...nonEmpty, _edited: true,
                 _editPending: isPending(ed.submittedAt, builtAt) };
       }
-      // Clear server pending flags if built_at is newer
       if (out._cancelPending && builtAt && !isPending(null, builtAt)) out._cancelPending = false;
       if (out._editPending   && builtAt && !isPending(null, builtAt)) out._editPending   = false;
       return out;
     });
 
-    // Local adds (migrated from manual + any new community adds)
     const localAdds = ov.adds.map(e => ({
       ...e,
       _manual: !e.community,
-      _localAdd: true,        // marks ANY local add (manual or community) — never on server events
+      _localAdd: true,
       _cancelPending: false,
       _editPending:   false,
     }));
@@ -2134,36 +2177,38 @@ function App() {
     }));
   }, [events, overridesTick, djOverrides, cacheInfo]);
 
-  // Sorted unique venue list for AddModal dropdown
   const venueList = useMemo(() =>
     [...new Set(allEvents.map(e => e.v).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
     [allEvents]
   );
 
-  // IDs of all locally-modified events (adds + edits + cancels)
-  // IDs of all locally-modified events — derived from allEvents (the already-merged
-  // result) so it stays in sync without any separate localStorage read or dep juggling.
   const myChangedIds = useMemo(() => {
     const email = driveUser && driveUser.email;
     const ids = new Set();
     allEvents.forEach(e => {
-      // Server-confirmed submissions by this signed-in user
       if (email && e.community && e.submittedBy === email) ids.add(e.id);
-      // Local adds not yet rebuilt into server feed
       if (e._localAdd) ids.add(e.id);
-      // Locally edited or cancelled
       if (e._edited || e._editPending) ids.add(e.id);
       if (e._cancelPending) ids.add(e.id);
     });
     return ids;
   }, [allEvents, driveUser]);
 
-  // Filtered events (respects all prefs + search)
+  // ── Effective prefs: merge page-level overrides ──────────────────
+  // On the CLUB page: showDJ is forced true, non-DJ events are filtered out.
+  // We apply this as a derived value so prefs themselves are untouched.
+  const effectivePrefs = useMemo(() => {
+    if (activePage === 'club') {
+      return { ...prefs, showDJ: true };
+    }
+    return prefs;
+  }, [prefs, activePage]);
+
+  // Filtered events
   const filtered = useMemo(() => {
     const today = todayStr();
     const q = searchQuery.trim().toLowerCase();
 
-    // My Changes: show all locally-touched events regardless of other filters
     if (myChangesView) {
       return allEvents
         .filter(e => myChangedIds.has(e.id) && e.d >= today)
@@ -2175,90 +2220,80 @@ function App() {
 
     return allEvents.filter(e => {
       if (!e.d || e.d < today) return false;
-
-      // Remove expired events
       if (hasEnded(e)) return false;
+      if (!effectivePrefs.showHidden && hidden[e.id]) return false;
 
-      // Hidden filter
-      if (!prefs.showHidden && hidden[e.id]) return false;
+      // Page-level DJ gating:
+      // SHOWS page: hide DJ events unless showDJ is explicitly on
+      // CLUB page:  hide NON-DJ events
+      if (activePage === 'shows') {
+        if (e._isDJ && effectivePrefs.showDJ !== true) return false;
+      } else if (activePage === 'club') {
+        if (!e._isDJ) return false;
+      }
 
-      // DJ / club filter — all 19hz events hidden by default
-      // showDJ must be explicitly true to surface them
-      if (e._isDJ && prefs.showDJ !== true) return false;
-      // Recurring filter
-      if (prefs.hideRecurring && e.rec) return false;
-      if (prefs.recurringOnly && !e.rec) return false;
-
-      if (prefs.freeOnly && !(e.p === '0' || e.p === 0 || e.pr === 'free')) return false;
-      if (prefs.allAgesOnly && !(e.age === 'all' || e.age === 'all-ages')) return false;
-      if (prefs.showSaved && !tags[e.id]) return false;
-      if (prefs.showTickets && !tickets[e.id]) return false;
-      if (prefs.showStarredNoTicket && !(tags[e.id] && !tickets[e.id])) return false;
-      if (prefs.regions && prefs.regions.length > 0 && !prefs.regions.includes(e.r)) return false;
-      if (prefs.genres && prefs.genres.length > 0 && !prefs.genres.includes(resolveGenre(e.g))) return false;
-      if (prefs.subgenres && prefs.subgenres.length > 0) {
+      if (effectivePrefs.hideRecurring && e.rec) return false;
+      if (effectivePrefs.recurringOnly && !e.rec) return false;
+      if (effectivePrefs.freeOnly && !(e.p === '0' || e.p === 0 || e.pr === 'free')) return false;
+      if (effectivePrefs.allAgesOnly && !(e.age === 'all' || e.age === 'all-ages')) return false;
+      if (effectivePrefs.showSaved && !tags[e.id]) return false;
+      if (effectivePrefs.showTickets && !tickets[e.id]) return false;
+      if (effectivePrefs.showStarredNoTicket && !(tags[e.id] && !tickets[e.id])) return false;
+      if (effectivePrefs.regions && effectivePrefs.regions.length > 0 && !effectivePrefs.regions.includes(e.r)) return false;
+      if (effectivePrefs.genres && effectivePrefs.genres.length > 0 && !effectivePrefs.genres.includes(resolveGenre(e.g))) return false;
+      if (effectivePrefs.subgenres && effectivePrefs.subgenres.length > 0) {
         const evSgs = Array.isArray(e.sg) ? e.sg : [e.sg || ''];
-        if (!prefs.subgenres.some(sg => evSgs.some(s => s === sg || s.toLowerCase() === sg.toLowerCase()))) return false;
+        if (!effectivePrefs.subgenres.some(sg => evSgs.some(s => s === sg || s.toLowerCase() === sg.toLowerCase()))) return false;
       }
-      // Time-of-day bucket filter
-      if (prefs.timeBuckets && prefs.timeBuckets.length > 0) {
-        if (!prefs.timeBuckets.includes(timeBucket(e))) return false;
+      if (effectivePrefs.timeBuckets && effectivePrefs.timeBuckets.length > 0) {
+        if (!effectivePrefs.timeBuckets.includes(timeBucket(e))) return false;
       }
-      // Start/end time range slider
-      if (prefs.timeRange && (prefs.timeRange[0] > 0 || prefs.timeRange[1] < 1439)) {
+      if (effectivePrefs.timeRange && (effectivePrefs.timeRange[0] > 0 || effectivePrefs.timeRange[1] < 1439)) {
         const { startMins, endMins } = eventTimings(e);
-        if (startMins > prefs.timeRange[1] || (endMins % 1440) < prefs.timeRange[0]) return false;
+        if (startMins > effectivePrefs.timeRange[1] || (endMins % 1440) < effectivePrefs.timeRange[0]) return false;
       }
-      // Recency filter — da/dm can be "YYYY-MM-DD" string OR ms timestamp number.
-      // Normalise both to "YYYY-MM-DD" for comparison.
-      if (prefs.recencyWindow) {
-        const raw = prefs.recencyMode === 'dm' ? e.dm : e.da;
+      if (effectivePrefs.recencyWindow) {
+        const raw = effectivePrefs.recencyMode === 'dm' ? e.dm : e.da;
         if (!raw) return false;
-        let evDateStr; // "YYYY-MM-DD"
+        let evDateStr;
         if (typeof raw === 'number') {
           const d = new Date(raw);
           evDateStr = `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
         } else {
-          // Already a string — take just the date portion
           evDateStr = String(raw).slice(0, 10);
         }
         const today = todayStr();
-        if (prefs.recencyWindow === '1d') {
+        if (effectivePrefs.recencyWindow === '1d') {
           if (evDateStr !== today) return false;
-        } else if (prefs.recencyWindow === '7d') {
-          // today and the 6 prior days
+        } else if (effectivePrefs.recencyWindow === '7d') {
           const cutoff = new Date(); cutoff.setDate(cutoff.getDate() - 6);
           const cutoffStr = `${cutoff.getFullYear()}-${pad(cutoff.getMonth()+1)}-${pad(cutoff.getDate())}`;
           if (evDateStr < cutoffStr) return false;
-        } else if (prefs.recencyWindow && prefs.recencyWindow.since) {
-          if (evDateStr < prefs.recencyWindow.since) return false;
+        } else if (effectivePrefs.recencyWindow && effectivePrefs.recencyWindow.since) {
+          if (evDateStr < effectivePrefs.recencyWindow.since) return false;
         }
       }
-      // Search
       if (q) {
         const haystack = [fmtA(e.a), e.v, fmtSg(e.sg), e.n].filter(Boolean).join(' ').toLowerCase();
         if (!haystack.includes(q)) return false;
       }
-      // Date range filter
-      if (prefs.dateRange) {
-        if (prefs.dateRange === 'today') {
+      if (effectivePrefs.dateRange) {
+        if (effectivePrefs.dateRange === 'today') {
           if (e.d !== today) return false;
-        } else if (prefs.dateRange === 'thisWeekend') {
+        } else if (effectivePrefs.dateRange === 'thisWeekend') {
           const [ey, em, ed] = e.d.split('-').map(Number);
           const dow = new Date(ey, em - 1, ed).getDay();
-          // Find coming Friday and Sunday
           const now = new Date();
           const todayDow = now.getDay();
-          // Days until Friday (5): if today is Mon(1) → 4 days ahead; wrap Sun(0) → 5 days ahead
           const daysToFri = (5 - todayDow + 7) % 7 || 7;
           const fri = new Date(now); fri.setDate(now.getDate() + (todayDow === 5 ? 0 : todayDow === 6 ? 6 : daysToFri));
           const sun = new Date(fri); sun.setDate(fri.getDate() + 2);
           const friStr = `${fri.getFullYear()}-${pad(fri.getMonth()+1)}-${pad(fri.getDate())}`;
           const sunStr = `${sun.getFullYear()}-${pad(sun.getMonth()+1)}-${pad(sun.getDate())}`;
           if (e.d < friStr || e.d > sunStr) return false;
-        } else if (prefs.dateRange && typeof prefs.dateRange === 'object') {
-          if (prefs.dateRange.from && e.d < prefs.dateRange.from) return false;
-          if (prefs.dateRange.to   && e.d > prefs.dateRange.to)   return false;
+        } else if (effectivePrefs.dateRange && typeof effectivePrefs.dateRange === 'object') {
+          if (effectivePrefs.dateRange.from && e.d < effectivePrefs.dateRange.from) return false;
+          if (effectivePrefs.dateRange.to   && e.d > effectivePrefs.dateRange.to)   return false;
         }
       }
       return true;
@@ -2266,9 +2301,8 @@ function App() {
       if (a.d !== b.d) return a.d < b.d ? -1 : 1;
       return midpointMins(a) - midpointMins(b);
     });
-  }, [allEvents, prefs, tags, tickets, hidden, searchQuery, myChangesView, myChangedIds, driveUser]);
+  }, [allEvents, effectivePrefs, tags, tickets, hidden, searchQuery, myChangesView, myChangedIds, activePage, driveUser]);
 
-  // Group by day → time bucket
   const grouped = useMemo(() => {
     const map = {};
     filtered.forEach(e => {
@@ -2283,7 +2317,6 @@ function App() {
   const dayKeys = Object.keys(grouped).sort();
   const today = todayStr();
 
-  // Jump to a day key by scrolling its ref into view
   const jumpTo = (dayKey) => {
     if (!dayKey) return;
     setTimeout(() => {
@@ -2292,18 +2325,14 @@ function App() {
     }, 50);
   };
 
-  const toggleTag = id => { const next = { ...tags }; if (next[id]) delete next[id]; else next[id] = Date.now(); saveTags(next); };
+  const toggleTag    = id => { const next = { ...tags }; if (next[id]) delete next[id]; else next[id] = Date.now(); saveTags(next); };
   const toggleTicket = id => { const next = { ...tickets }; if (next[id]) delete next[id]; else next[id] = Date.now(); setTickets(next); lsSet(TICKETS_KEY, next); };
-  const hideEvent = id => { const next = { ...hidden, [id]: Date.now() }; setHidden(next); lsSet(HIDDEN_KEY, next); };
-  const toggleDJ = (id, val) => { const next = { ...djOverrides, [id]: val }; setDjOverrides(next); lsSet(DJ_OVERRIDE_KEY, next); };
+  const hideEvent    = id => { const next = { ...hidden, [id]: Date.now() }; setHidden(next); lsSet(HIDDEN_KEY, next); };
+  const toggleDJ     = (id, val) => { const next = { ...djOverrides, [id]: val }; setDjOverrides(next); lsSet(DJ_OVERRIDE_KEY, next); };
 
-  // ── Edit / Cancel submission ──────────────────────────────────────
-  // Both write to overrides immediately for optimistic local rendering,
-  // and fire a no-cors POST to the Apps Script if the user is signed in.
   const submitEdit = useCallback(async (event_id, fields) => {
     const now = Date.now();
     const ov = loadOverrides();
-    // Upsert: replace existing edit for this event_id if present
     const idx = ov.edits.findIndex(ed => ed.event_id === event_id);
     const entry = { event_id, fields, submittedAt: now };
     if (idx >= 0) ov.edits[idx] = entry; else ov.edits.push(entry);
@@ -2338,30 +2367,21 @@ function App() {
   const doSwUpdate = useCallback(() => {
     const reg = window._swReg;
     if (!reg) { window.location.reload(); return; }
-    // If a SW is already waiting, skip it directly
     if (reg.waiting) {
       reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-      return; // controllerchange listener will reload
+      return;
     }
-    // Otherwise trigger a fresh check
     reg.update().then(() => {
       if (reg.waiting) {
         reg.waiting.postMessage({ type: 'SKIP_WAITING' });
       } else {
-        // No new SW found — caches are current, just hard-reload
         window.location.reload(true);
       }
     }).catch(() => window.location.reload(true));
   }, []);
 
-  const toggleGenre = g => {
-    const genres = prefs.genres || [];
-    const wasActive = genres.includes(g);
-    const next = wasActive ? genres.filter(x => x !== g) : [...genres, g];
-    savePrefs({ ...prefs, genres: next, subgenres: wasActive ? [] : (next.length === 1 ? (prefs.subgenres || []) : []) });
-  };
-
-  // Count active secondary filters for badge
+  // Active secondary filter count (for badge on Filters button)
+  // v17: now includes genres, subgenres, regions since they live in the panel
   const activeSecondaryCount = [
     prefs.freeOnly, prefs.allAgesOnly, prefs.showSaved, prefs.showTickets,
     prefs.showStarredNoTicket, prefs.showHidden, prefs.showDJ,
@@ -2370,7 +2390,24 @@ function App() {
     prefs.timeRange && (prefs.timeRange[0] > 0 || prefs.timeRange[1] < 1439),
     !!prefs.recencyWindow,
     !!prefs.dateRange,
+    prefs.genres && prefs.genres.length > 0,
+    prefs.subgenres && prefs.subgenres.length > 0,
+    prefs.regions && prefs.regions.length > 0,
   ].filter(Boolean).length;
+
+  // Subtitle text: reflects current page's event count
+  const subtitleText = useMemo(() => {
+    if (loading) return 'loading…';
+    if (!cacheInfo) return `${filtered.length} shows`;
+    const total = cacheInfo.meta ? cacheInfo.meta.event_count : null;
+    const builtAt = cacheInfo.meta && cacheInfo.meta.built_at
+      ? new Date(cacheInfo.meta.built_at).toLocaleDateString([], { month: 'short', day: 'numeric' }) : null;
+    // On CLUB page, don't show the server total (it's for all events)
+    const countStr = activePage === 'club'
+      ? `${filtered.length} club nights`
+      : `${filtered.length}${total ? '/'+total : ''} shows`;
+    return `${countStr} · ${cacheInfo.fromCache ? 'cached' : 'live'}${cacheInfo.stale ? ' (stale)' : ''}${builtAt ? ' · updated '+builtAt : ''}`;
+  }, [loading, cacheInfo, filtered.length, activePage]);
 
   return React.createElement("div", { style: S.app },
     React.createElement("style", null, ANIM_STYLE),
@@ -2387,20 +2424,15 @@ function App() {
       React.createElement("span", null, "↑ Update available — tap to reload"),
       React.createElement("span", { style: { fontSize: '13px' } }, "↻")
     ),
+
     // ── Header ──
     React.createElement("div", { style: S.header },
       React.createElement("div", { style: S.headerRow },
         React.createElement("div", { style: S.logo }, "♪"),
         React.createElement("div", { style: { flex: 1 } },
-          React.createElement("div", { style: S.title }, "BAY SHOWS"),
-          React.createElement("div", { style: S.subtitle },
-            loading ? 'loading…' : cacheInfo ? (() => {
-              const total = cacheInfo.meta ? cacheInfo.meta.event_count : null;
-              const builtAt = cacheInfo.meta && cacheInfo.meta.built_at
-                ? new Date(cacheInfo.meta.built_at).toLocaleDateString([], { month: 'short', day: 'numeric' }) : null;
-              return `${filtered.length}${total ? '/'+total : ''} shows · ${cacheInfo.fromCache ? 'cached' : 'live'}${cacheInfo.stale ? ' (stale)' : ''}${builtAt ? ' · updated '+builtAt : ''}`;
-            })() : `${filtered.length} shows`
-          )
+          // v17: page switcher replaces static title
+          React.createElement(PageSwitcher, { activePage, onChange: handlePageChange }),
+          React.createElement("div", { style: S.subtitle }, subtitleText)
         ),
         React.createElement("div", { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
           React.createElement("button", { style: { ...S.actionBtn, color: prefs.showSaved ? 'var(--accent)' : 'var(--text3)' }, onClick: () => savePrefs({ ...prefs, showSaved: !prefs.showSaved }) }, "★"),
@@ -2436,16 +2468,22 @@ function App() {
           }, myChangedIds.size > 0 ? `Mine (${myChangedIds.size})` : 'Mine')
         ),
         React.createElement("button", {
-          style: { ...S.actionBtn, fontSize: '9px', color: activeSecondaryCount > 0 || prefs.genres.length > 0 || prefs.regions.length > 0 || searchQuery ? 'var(--accent)' : 'var(--text3)' },
+          style: { ...S.actionBtn, fontSize: '9px', color: activeSecondaryCount > 0 || searchQuery ? 'var(--accent)' : 'var(--text3)' },
           onClick: () => {
             savePrefs({ ...PREFS_DEFAULTS });
             setSearchQuery('');
             setMyChangesView(false);
           }
         }, "clear filters"),
-        // More filters button with badge
         React.createElement("button", {
-          style: { ...S.filterChip(showMoreFilters || activeSecondaryCount > 0), marginLeft: 'auto' },
+          style: {
+            fontSize: '10px', padding: '3px 8px', borderRadius: '20px', cursor: 'pointer',
+            border: `1px solid ${showMoreFilters || activeSecondaryCount > 0 ? 'var(--accent)' : 'var(--border)'}`,
+            color: showMoreFilters || activeSecondaryCount > 0 ? 'var(--bg)' : 'var(--text2)',
+            background: showMoreFilters || activeSecondaryCount > 0 ? 'var(--accent)' : 'transparent',
+            whiteSpace: 'nowrap', letterSpacing: '0.05em',
+            marginLeft: 'auto',
+          },
           onClick: () => setShowMoreFilters(v => !v)
         }, `Filters${activeSecondaryCount > 0 ? ` (${activeSecondaryCount})` : ''} ${showMoreFilters ? '▴' : '▾'}`)
       )
@@ -2457,7 +2495,7 @@ function App() {
         React.createElement("input", {
           style: S.searchInput,
           type: 'text',
-          placeholder: '🔍 Search artists, venues, tags…',
+          placeholder: activePage === 'club' ? '🔍 Search DJs, clubs, promoters…' : '🔍 Search artists, venues, tags…',
           value: searchQuery,
           onChange: e => setSearchQuery(e.target.value)
         }),
@@ -2478,42 +2516,6 @@ function App() {
       React.createElement(MoreFiltersPanel, { prefs, savePrefs, onClose: () => setShowMoreFilters(false) })
     ),
 
-    // ── Genre chips ──
-    React.createElement("div", { style: S.filters, className: "filter-scroll" },
-      GENRE_KEYS.map(g => {
-        const active = (prefs.genres || []).includes(g);
-        return React.createElement("button", { key: g, style: S.genreChip(GENRES[g].color, active), onClick: () => toggleGenre(g) }, GENRES[g].label);
-      })
-    ),
-
-    // ── Subgenre chips ──
-    (prefs.genres || []).length === 1 && SUBGENRES_BY_TOP[(prefs.genres)[0]] && SUBGENRES_BY_TOP[(prefs.genres)[0]].length > 1 &&
-    React.createElement("div", {
-      style: { ...S.filters, paddingTop: '3px', paddingBottom: '3px', background: 'var(--bg2)', borderTop: '1px solid var(--border2)' },
-      className: "filter-scroll"
-    }, SUBGENRES_BY_TOP[(prefs.genres)[0]].map(sg => {
-      const sgActive = (prefs.subgenres || []).includes(sg);
-      const color = GENRES[(prefs.genres)[0]].color;
-      return React.createElement("button", {
-        key: sg,
-        style: { ...S.filterChip(sgActive), fontSize: '9px', border: sgActive ? `1px solid ${color}` : '1px solid var(--border2)', color: sgActive ? color : 'var(--text2)', background: sgActive ? color + '22' : 'transparent', padding: '2px 7px' },
-        onClick: () => { const subs = prefs.subgenres || []; savePrefs({ ...prefs, subgenres: sgActive ? subs.filter(s => s !== sg) : [...subs, sg] }); }
-      }, sg);
-    })),
-
-    // ── Region chips ──
-    React.createElement("div", {
-      style: { ...S.filters, paddingTop: '4px', paddingBottom: '6px', borderBottom: '1px solid var(--border2)' },
-      className: "filter-scroll"
-    }, Object.entries(REGIONS).map(([k, v]) => {
-      const active = (prefs.regions || []).includes(k);
-      return React.createElement("button", {
-        key: k,
-        style: S.filterChip(active),
-        onClick: () => { const regions = prefs.regions || []; savePrefs({ ...prefs, regions: active ? regions.filter(r => r !== k) : [...regions, k] }); }
-      }, v);
-    })),
-
     showInstall && React.createElement(InstallBanner, { onDismiss: () => setShowInstall(false) }),
 
     // ── Main scroll area ──
@@ -2522,7 +2524,7 @@ function App() {
         React.createElement("div", { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
           [0, 200, 400].map(delay => React.createElement("div", { key: delay, style: { ...S.loadingDot, animationDelay: `${delay}ms` } }))
         ),
-        React.createElement("div", null, "fetching bay area shows…")
+        React.createElement("div", null, activePage === 'club' ? "fetching bay area club nights…" : "fetching bay area shows…")
       ),
       !loading && error && events.length === 0 && React.createElement("div", { style: S.emptyState },
         React.createElement("div", { style: { color: 'var(--red)', marginBottom: '8px' } }, "⚠ ", error),
@@ -2530,10 +2532,14 @@ function App() {
         React.createElement("button", { style: { ...S.actionBtn, marginTop: '12px' }, onClick: () => load(true) }, "Retry")
       ),
       !loading && dayKeys.length === 0 && React.createElement("div", { style: S.emptyState },
-        React.createElement("div", null, "No shows match your filters."),
+        React.createElement("div", null,
+          activePage === 'club'
+            ? "No club nights found. Check back after the nightly rebuild."
+            : "No shows match your filters."
+        ),
         React.createElement("button", {
           style: { ...S.actionBtn, marginTop: '12px', color: 'var(--accent)' },
-          onClick: () => { savePrefs({ ...prefs, genres: [], regions: [], freeOnly: false, allAgesOnly: false, showSaved: false }); setSearchQuery(''); }
+          onClick: () => { savePrefs({ ...PREFS_DEFAULTS }); setSearchQuery(''); }
         }, "Clear filters")
       ),
 
@@ -2547,7 +2553,6 @@ function App() {
           style: S.dayGroup,
           ref: el => { if (el) dayRefs.current[day] = el; }
         },
-          // Day header
           React.createElement("div", {
             style: { ...S.dayHeader, color: isToday ? 'var(--accent)' : 'var(--text3)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', userSelect: 'none' },
           },
@@ -2556,22 +2561,12 @@ function App() {
               React.createElement("span", { style: { fontWeight: 300, marginLeft: '6px', color: 'var(--text3)' } }, count, " shows")
             ),
             React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '10px' }, onClick: e => e.stopPropagation() },
-              React.createElement("span", {
-                style: S.jumpLink,
-                onClick: (e) => { e.stopPropagation(); jumpTo(nextDayKey(day, dayKeys)); }
-              }, "next day ↓"),
-              React.createElement("span", {
-                style: S.jumpLink,
-                onClick: (e) => { e.stopPropagation(); jumpTo(nextWeekKey(day, dayKeys)); }
-              }, "next week ↓"),
-              React.createElement("span", {
-                style: S.jumpLink,
-                onClick: (e) => { e.stopPropagation(); jumpTo(nextMonthKey(day, dayKeys)); }
-              }, "next month ↓")
+              React.createElement("span", { style: S.jumpLink, onClick: (e) => { e.stopPropagation(); jumpTo(nextDayKey(day, dayKeys)); } }, "next day ↓"),
+              React.createElement("span", { style: S.jumpLink, onClick: (e) => { e.stopPropagation(); jumpTo(nextWeekKey(day, dayKeys)); } }, "next week ↓"),
+              React.createElement("span", { style: S.jumpLink, onClick: (e) => { e.stopPropagation(); jumpTo(nextMonthKey(day, dayKeys)); } }, "next month ↓")
             )
           ),
 
-          // Events — always visible
           TB_ORDER.filter(tb => timeBuckets[tb] && timeBuckets[tb].length > 0).map(tb =>
             React.createElement("div", { key: tb },
               React.createElement("div", { style: S.timeDivider }, timeBucketLabel[tb]),
@@ -2678,6 +2673,7 @@ function App() {
       event: editingEvent,
       onSubmitEdit: submitEdit,
       onSubmitCancel: submitCancel,
+      onToggleDJ: toggleDJ,
       onClose: () => setEditingEvent(null),
     }),
   );
