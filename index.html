@@ -326,6 +326,105 @@ async function submitToServer(tok, payload) {
   });
 }
 
+// ── Tag ID normalisation & fuzzy tag lookup (v19.1) ────────────────────────
+// Fixes: old slug format ("bottomofthehill") vs new ("bottom-of-the-hill"),
+// truncation, theater/theatre spelling, and 'e'-prefix venue variants.
+
+function stripAlnum(s) {
+  return s.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function parseTagId(tagId) {
+  if (!tagId) return null;
+  const m = tagId.match(/^(riotlist|19hz)-(\d{4}-\d{2}-\d{2})-(.+)$/);
+  if (!m) return null;
+  return { date: m[2], venueKey: stripAlnum(m[3]) };
+}
+
+function eventVenueKey(event) {
+  return stripAlnum(event.v || '');
+}
+
+function venueKeyFuzzyMatch(a, b, minLen = 8) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  // Handles truncation (harrisonbetween16thand24t → …24th)
+  if (short.length >= minLen && long.startsWith(short)) return true;
+  // Handles leading prefix variants (estorkclub → storkclub)
+  if (short.length >= minLen && long.endsWith(short)) return true;
+  // Handles theater/theatre spelling (drops last 2 chars of each before comparing)
+  const trim = Math.min(a.length, b.length) - 2;
+  if (trim >= 6 && a.slice(0, trim) === b.slice(0, trim)) return true;
+  return false;
+}
+
+function buildTagIndex(tags) {
+  const byDateVenue = new Map();
+  Object.keys(tags).forEach(tagId => {
+    const parsed = parseTagId(tagId);
+    if (!parsed) return;
+    const { date, venueKey } = parsed;
+    if (!byDateVenue.has(date)) byDateVenue.set(date, new Map());
+    const dateMap = byDateVenue.get(date);
+    const existing = dateMap.get(venueKey);
+    // Keep the newer timestamp if there are duplicate venue keys for the same date
+    if (!existing || tags[tagId] > tags[existing]) dateMap.set(venueKey, tagId);
+  });
+  return { byDateVenue };
+}
+
+function isTagged(event, tags, tagIndex) {
+  if (!tags || !event) return 0;
+  // Fast path: exact ID match (all new tags will hit this)
+  if (tags[event.id]) return tags[event.id];
+  // Fuzzy fallback: date + stripped-alnum venue
+  if (!tagIndex) return 0;
+  const dateMap = tagIndex.byDateVenue.get(event.d);
+  if (!dateMap) return 0;
+  const evKey = eventVenueKey(event);
+  if (!evKey) return 0;
+  // Exact alnum key (handles old "bottomofthehill" = stripped "bottom-of-the-hill")
+  const exactTagId = dateMap.get(evKey);
+  if (exactTagId && tags[exactTagId]) return tags[exactTagId];
+  // Fuzzy scan (small bucket — typically 0–5 entries per date)
+  for (const [tagVenueKey, tagId] of dateMap) {
+    if (venueKeyFuzzyMatch(evKey, tagVenueKey) && tags[tagId]) return tags[tagId];
+  }
+  return 0;
+}
+
+function migrateTagIds(tags, events) {
+  // Build a lookup: "date|strippedVenueKey" → current event.id
+  const currentIdByDateVenue = new Map();
+  (events || []).forEach(ev => {
+    if (!ev.d || !ev.v) return;
+    const key = ev.d + '|' + eventVenueKey(ev);
+    if (!currentIdByDateVenue.has(key)) currentIdByDateVenue.set(key, ev.id);
+  });
+  const migrated = { ...tags };
+  let count = 0;
+  Object.keys(tags).forEach(oldId => {
+    const parsed = parseTagId(oldId);
+    if (!parsed) return;
+    const { date, venueKey } = parsed;
+    let newId = currentIdByDateVenue.get(date + '|' + venueKey);
+    if (!newId) {
+      for (const [k, id] of currentIdByDateVenue) {
+        const pipe = k.indexOf('|');
+        const kDate = k.slice(0, pipe), kVenue = k.slice(pipe + 1);
+        if (kDate === date && venueKeyFuzzyMatch(venueKey, kVenue)) { newId = id; break; }
+      }
+    }
+    if (!newId || newId === oldId) return;
+    // Keep the newer timestamp; delete the old key
+    migrated[newId] = Math.max(tags[oldId] || 0, migrated[newId] || 0);
+    delete migrated[oldId];
+    count++;
+  });
+  return { migratedTags: migrated, count };
+}
+    
 // ── Artist name helper ───────────────────────────────────────────
 const fmtA = (a) => {
   if (!a) return '';
@@ -944,9 +1043,9 @@ function eventMatchesTags(event, tags) {
 }
     
 // ── EventCard ─────────────────────────────────────────────────────
-function EventCard({ event, tags, tickets, hidden, djOverrides, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit, driveUser }) {
-  const tagged = tags && tags[event.id];
-  const hasTicket = tickets && tickets[event.id];
+function EventCard({ event, tags, tickets, hidden, djOverrides, tagIndex, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit, driveUser }) {
+  const tagged = isTagged(event, tags, tagIndex);
+  const hasTicket
   const isHidden = hidden && hidden[event.id];
   const genre = GENRES[resolveGenre(event.g)] || GENRES.other;
   const newEvent = isNew(event);
@@ -1069,7 +1168,7 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, onToggleTag, onT
 }
 
 // ── Artist Panel ─────────────────────────────────────────────────
-function ArtistPanel({ artistName, events, artistLinks, tags, tickets, onToggleTag, onToggleTicket, onHide, onVenueClick, onBack, onClose }) {
+function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex, onToggleTag, onToggleTicket, onHide, onVenueClick, onBack, onClose }) {
   const artistEvents = events.filter(e =>
     artistArray(e.a).some(a => a.toLowerCase() === artistName.toLowerCase())
   ).sort((a, b) => a.d < b.d ? -1 : 1);
@@ -1146,7 +1245,7 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, onToggleT
         React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', letterSpacing: '0.1em', marginBottom: '8px' } },
           `UPCOMING SHOWS (${artistEvents.length})`),
         artistEvents.map(e => {
-          const tagged = tags && tags[e.id];
+          const tagged = isTagged(e, tags, tagIndex);
           const hasTicket = tickets && tickets[e.id];
           return React.createElement("div", { key: e.id, style: { borderTop: '1px solid var(--border2)', padding: '7px 0', fontSize: '11px', color: 'var(--text2)' } },
             React.createElement("div", { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px', flexWrap: 'wrap', marginBottom: '2px' }, onClick: ev => ev.stopPropagation() },
@@ -1185,7 +1284,7 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, onToggleT
 }
 
 // ── Venue Panel ───────────────────────────────────────────────────
-function VenuePanel({ venueName, events, tags, tickets, onToggleTag, onToggleTicket, onHide, onArtistClick, onBack, onClose }) {
+function VenuePanel({ venueName, events, tags, tickets, tagIndex, onToggleTag, onToggleTicket, onHide, onArtistClick, onBack, onClose }) {
   const venueEvents = events.filter(e => e.v === venueName).sort((a, b) => a.d < b.d ? -1 : 1);
   const sample = venueEvents[0] || {};
 
@@ -1238,7 +1337,7 @@ function VenuePanel({ venueName, events, tags, tickets, onToggleTag, onToggleTic
       React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', letterSpacing: '0.1em', marginBottom: '8px' } },
         `UPCOMING SHOWS (${venueEvents.length})`),
       venueEvents.map(e => {
-        const tagged = tags && tags[e.id];
+        const tagged = isTagged(e, tags, tagIndex);
         const hasTicket = tickets && tickets[e.id];
         const artists = artistArray(e.a);
         return React.createElement("div", { key: e.id, style: { borderTop: '1px solid var(--border2)', padding: '7px 0', fontSize: '11px', color: 'var(--text2)' } },
@@ -1936,6 +2035,7 @@ function App() {
     recencyWindow: null,
     dateRange: null,
   };
+  const tagIndex = useMemo(() => buildTagIndex(tags), [tags]);
   const [prefs, setPrefs] = useState(() => {
     const stored = lsGet(PREFS_KEY, {});
     return { ...PREFS_DEFAULTS, ...stored };
@@ -2162,6 +2262,17 @@ function App() {
   }, []);
 
   useEffect(() => { load(); }, []);
+  const _migratedRef = useRef(false);
+  useEffect(() => {
+    if (_migratedRef.current) return;
+    if (!events.length || !Object.keys(tags).length) return;
+    _migratedRef.current = true;
+    const { migratedTags, count } = migrateTagIds(tags, allEvents);
+    if (count > 0) {
+      console.log('[BayShows] Migrated ' + count + ' tag IDs to current format');
+      saveTags(migratedTags);
+    }
+  }, [events, tags, allEvents]);
 
   useEffect(() => {
     (function readAuthHash() {
@@ -2691,7 +2802,7 @@ function App() {
                 React.createElement(EventCard, {
                   key: event.id,
                   event: event,
-                  tags, tickets, hidden, djOverrides,
+                  tags, tickets, hidden, djOverrides, tagIndex,
                   onToggleTag: toggleTag,
                   onToggleTicket: toggleTicket,
                   onHide: hideEvent,
@@ -2739,6 +2850,7 @@ function App() {
       artistLinks:   artistLinks,
       tags,
       tickets,
+      tagIndex,
       onToggleTag:   toggleTag,
       onToggleTicket:toggleTicket,
       onHide:        hideEvent,
@@ -2761,6 +2873,7 @@ function App() {
       venueName:     venuePanel,
       events:        allEvents,
       tags,
+      tagIndex,
       tickets,
       onToggleTag:   toggleTag,
       onToggleTicket:toggleTicket,
