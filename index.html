@@ -53,7 +53,7 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v18
+// BAY SHOWS PWA  v19
 //
 // Changes vs v16:
 //   - Genre + subgenre + region filter chips removed from main layout;
@@ -1833,8 +1833,9 @@ function InstallBanner({ onDismiss }) {
 // Tapping the page name cycles to the next page.
 // The current page label renders in accent color with a subtle underline.
 const PAGES = [
-  { id: 'shows', label: 'SHOWS' },
-  { id: 'club',  label: 'CLUB' },
+  { id: 'shows',  label: 'SHOWS'  },
+  { id: 'club',   label: 'CLUB'   },
+  { id: 'events', label: 'EVENTS' },
 ];
 
 // Header region cycle — 'all' means no region filter.
@@ -2257,7 +2258,9 @@ function App() {
   // headerRegion != 'all': overrides prefs.regions with a single region.
   const effectivePrefs = useMemo(() => {
     let ep = { ...prefs };
-    if (activePage === 'club') ep = { ...ep, showDJ: true };
+    // CLUB page: DJ events only, showDJ forced true
+    // EVENTS page: all events regardless of DJ status, showDJ forced true
+    if (activePage === 'club' || activePage === 'events') ep = { ...ep, showDJ: true };
     if (headerRegion !== 'all') ep = { ...ep, regions: [headerRegion] };
     return ep;
   }, [prefs, activePage, headerRegion]);
@@ -2282,13 +2285,15 @@ function App() {
       if (!effectivePrefs.showHidden && hidden[e.id]) return false;
 
       // Page-level DJ gating:
-      // SHOWS page: hide DJ events unless showDJ is explicitly on
-      // CLUB page:  hide NON-DJ events
+      // SHOWS page:  hide DJ events unless showDJ is explicitly on
+      // CLUB page:   hide NON-DJ events
+      // EVENTS page: show everything (no DJ gating)
       if (activePage === 'shows') {
         if (e._isDJ && effectivePrefs.showDJ !== true) return false;
       } else if (activePage === 'club') {
         if (!e._isDJ) return false;
       }
+      // activePage === 'events': no gating — all events pass
 
       if (effectivePrefs.hideRecurring && e.rec) return false;
       if (effectivePrefs.recurringOnly && !e.rec) return false;
@@ -2360,6 +2365,27 @@ function App() {
       return midpointMins(a) - midpointMins(b);
     });
   }, [allEvents, effectivePrefs, tags, tickets, hidden, searchQuery, myChangesView, myChangedIds, activePage, driveUser]);
+
+  // pageRegionTotal: denominator for the subtitle fraction.
+  // Counts events that pass the page+region gate only, ignoring all other filters.
+  // This gives "X/Y shows" where Y = all shows in this page×region slice.
+  const pageRegionTotal = useMemo(() => {
+    const today = todayStr();
+    return allEvents.filter(e => {
+      if (!e.d || e.d < today) return false;
+      if (hasEnded(e)) return false;
+      if (!effectivePrefs.showHidden && hidden[e.id]) return false;
+      // DJ gate (same as filtered)
+      if (activePage === 'shows') {
+        if (e._isDJ && effectivePrefs.showDJ !== true) return false;
+      } else if (activePage === 'club') {
+        if (!e._isDJ) return false;
+      }
+      // Region gate
+      if (effectivePrefs.regions && effectivePrefs.regions.length > 0 && !effectivePrefs.regions.includes(e.r)) return false;
+      return true;
+    }).length;
+  }, [allEvents, effectivePrefs, hidden, activePage]);
 
   const grouped = useMemo(() => {
     const map = {};
@@ -2453,16 +2479,19 @@ function App() {
     prefs.regions && prefs.regions.length > 0,
   ].filter(Boolean).length;
 
-  // Subtitle text: reflects current page's event count + active region
+  // Subtitle text: "X/Y <noun> · [region] · cache · updated date"
+  // X = filtered.length (events passing all filters)
+  // Y = pageRegionTotal (events passing only page+region gate)
+  // When X === Y, show just X (no redundant fraction).
   const subtitleText = useMemo(() => {
     if (loading) return 'loading…';
-    if (!cacheInfo) return `${filtered.length} shows`;
-    const total = cacheInfo.meta ? cacheInfo.meta.event_count : null;
+    const noun = activePage === 'club' ? 'club nights' : activePage === 'events' ? 'events' : 'shows';
+    if (!cacheInfo) return `${filtered.length} ${noun}`;
     const builtAt = cacheInfo.meta && cacheInfo.meta.built_at
       ? new Date(cacheInfo.meta.built_at).toLocaleDateString([], { month: 'short', day: 'numeric' }) : null;
-    const countStr = activePage === 'club'
-      ? `${filtered.length} club nights`
-      : `${filtered.length}${(total && headerRegion === 'all') ? '/'+total : ''} shows`;
+    const countStr = filtered.length === pageRegionTotal
+      ? `${filtered.length} ${noun}`
+      : `${filtered.length}/${pageRegionTotal} ${noun}`;
     const regionLabel = headerRegion !== 'all'
       ? (HEADER_REGIONS.find(r => r.id === headerRegion) || {}).fullName || headerRegion
       : null;
@@ -2472,7 +2501,7 @@ function App() {
     if (cacheInfo.stale) parts.push('stale');
     if (builtAt) parts.push('updated ' + builtAt);
     return parts.join(' · ');
-  }, [loading, cacheInfo, filtered.length, activePage, headerRegion]);
+  }, [loading, cacheInfo, filtered.length, pageRegionTotal, activePage, headerRegion]);
 
   return React.createElement("div", { style: S.app },
     React.createElement("style", null, ANIM_STYLE),
@@ -2564,7 +2593,9 @@ function App() {
         React.createElement("input", {
           style: S.searchInput,
           type: 'text',
-          placeholder: activePage === 'club' ? '🔍 Search DJs, clubs, promoters…' : '🔍 Search artists, venues, tags…',
+          placeholder: activePage === 'club' ? '🔍 Search DJs, clubs, promoters…'
+            : activePage === 'events' ? '🔍 Search all events…'
+            : '🔍 Search artists, venues, tags…',
           value: searchQuery,
           onChange: e => setSearchQuery(e.target.value)
         }),
@@ -2597,7 +2628,11 @@ function App() {
         React.createElement("div", { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
           [0, 200, 400].map(delay => React.createElement("div", { key: delay, style: { ...S.loadingDot, animationDelay: `${delay}ms` } }))
         ),
-        React.createElement("div", null, activePage === 'club' ? "fetching bay area club nights…" : "fetching bay area shows…")
+        React.createElement("div", null,
+          activePage === 'club' ? "fetching bay area club nights…"
+          : activePage === 'events' ? "fetching all bay area events…"
+          : "fetching bay area shows…"
+        )
       ),
       !loading && error && events.length === 0 && React.createElement("div", { style: S.emptyState },
         React.createElement("div", { style: { color: 'var(--red)', marginBottom: '8px' } }, "⚠ ", error),
@@ -2608,6 +2643,8 @@ function App() {
         React.createElement("div", null,
           activePage === 'club'
             ? "No club nights found. Check back after the nightly rebuild."
+            : activePage === 'events'
+            ? "No events match your filters."
             : "No shows match your filters."
         ),
         React.createElement("button", {
