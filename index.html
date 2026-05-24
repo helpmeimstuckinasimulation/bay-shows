@@ -53,7 +53,7 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v17
+// BAY SHOWS PWA  v18
 //
 // Changes vs v16:
 //   - Genre + subgenre + region filter chips removed from main layout;
@@ -1289,7 +1289,7 @@ function VenuePanel({ venueName, events, tags, tickets, onToggleTag, onToggleTic
 // ── More Filters Panel ────────────────────────────────────────────
 // v17: Now includes Genre, Subgenre, and Region sections previously
 // shown as chip rows in the main layout.
-function MoreFiltersPanel({ prefs, savePrefs, onClose }) {
+function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
   const [local, setLocal] = useState({
     ...prefs,
     timeBuckets:   prefs.timeBuckets   || [],
@@ -1460,6 +1460,12 @@ function MoreFiltersPanel({ prefs, savePrefs, onClose }) {
 
     // ── Region ──
     React.createElement(SectionHead, null, "REGION"),
+    // Note when header region is overriding
+    headerRegion && headerRegion !== 'all' && React.createElement("div", {
+      style: { fontSize: '10px', color: '#f59e0b', marginBottom: '6px',
+               padding: '4px 8px', borderRadius: 'var(--radius)',
+               background: '#f59e0b11', border: '1px solid #f59e0b33' }
+    }, `Header region (${(HEADER_REGIONS.find(r => r.id === headerRegion) || {}).fullName || headerRegion}) is active — these selections will be ignored until the header is reset to BAY.`),
     React.createElement("div", { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '6px' } },
       Object.entries(REGIONS).map(([k, v]) =>
         React.createElement("button", {
@@ -1831,12 +1837,48 @@ const PAGES = [
   { id: 'club',  label: 'CLUB' },
 ];
 
-function PageSwitcher({ activePage, onChange }) {
-  const current = PAGES.find(p => p.id === activePage) || PAGES[0];
+// Header region cycle — 'all' means no region filter.
+// Abbreviation shown in header; fullName used in subtitle and filter logic.
+// regionKey must match REGIONS keys exactly (or 'all').
+const HEADER_REGIONS = [
+  { id: 'all',                   abbr: 'BAY', fullName: null },
+  { id: 'SF',                    abbr: 'SF',  fullName: 'SF' },
+  { id: 'East Bay',              abbr: 'EB',  fullName: 'East Bay' },
+  { id: 'Peninsula/South Bay',   abbr: 'SB',  fullName: 'South Bay' },
+  { id: 'North Bay',             abbr: 'NB',  fullName: 'North Bay' },
+  { id: 'Santa Cruz',            abbr: 'SC',  fullName: 'Santa Cruz' },
+];
+
+function PageSwitcher({ activePage, onPageChange, activeRegion, onRegionChange }) {
+  const currentPage = PAGES.find(p => p.id === activePage) || PAGES[0];
   const nextPage = PAGES[(PAGES.findIndex(p => p.id === activePage) + 1) % PAGES.length];
 
+  const currentRegIdx = HEADER_REGIONS.findIndex(r => r.id === activeRegion);
+  const currentReg = HEADER_REGIONS[currentRegIdx >= 0 ? currentRegIdx : 0];
+  const nextReg = HEADER_REGIONS[(currentRegIdx + 1) % HEADER_REGIONS.length];
+
+  // Region label is accent when filtered, muted when 'all'
+  const regionActive = activeRegion !== 'all';
+
   return React.createElement("div", { style: { display: 'flex', alignItems: 'baseline', gap: '0' } },
-    React.createElement("span", { style: { fontSize: '16px', fontWeight: 700, letterSpacing: '0.08em', color: 'var(--text)' } }, "BAY "),
+    // Tappable region prefix
+    React.createElement("button", {
+      title: `Switch to ${nextReg.fullName || 'all regions'}`,
+      className: 'page-tab',
+      style: {
+        fontSize: '16px', fontWeight: 700, letterSpacing: '0.08em',
+        color: regionActive ? 'var(--accent)' : 'var(--text)',
+        borderBottom: regionActive ? '2px solid var(--accent)' : '2px solid transparent',
+        paddingBottom: '1px',
+        lineHeight: 1,
+        cursor: 'pointer',
+        marginRight: '0',
+      },
+      onClick: () => onRegionChange(nextReg.id)
+    }, currentReg.abbr),
+    // Separator space
+    React.createElement("span", { style: { fontSize: '16px', fontWeight: 700, letterSpacing: '0.08em', color: 'var(--text3)', margin: '0 2px' } }, " "),
+    // Tappable page name
     React.createElement("button", {
       title: `Switch to ${nextPage.label}`,
       className: 'page-tab',
@@ -1848,8 +1890,8 @@ function PageSwitcher({ activePage, onChange }) {
         lineHeight: 1,
         cursor: 'pointer',
       },
-      onClick: () => onChange(nextPage.id)
-    }, current.label)
+      onClick: () => onPageChange(nextPage.id)
+    }, currentPage.label)
   );
 }
 
@@ -1905,15 +1947,25 @@ function App() {
   const [venuePanel, setVenuePanel] = useState(null);
   const [panelHistory, setPanelHistory] = useState([]);
 
-  // ── v17: Active page — 'shows' | 'club' ──────────────────────────
+  // ── v17/v18: Active page — 'shows' | 'club' ────────────────────────
   // Session-only; not persisted to prefs.
   const [activePage, setActivePage] = useState('shows');
 
   const handlePageChange = useCallback((newPage) => {
     setActivePage(newPage);
-    // When switching to CLUB, clear any conflicting DJ-hiding preference
-    // so club events are visible. When switching back to SHOWS, restore it.
-    // We intentionally do NOT write to prefs — page is session state.
+  }, []);
+
+  // ── v18: Header region — 'all' | REGIONS key ────────────────────────
+  // Session-only. When set to anything other than 'all', REPLACES
+  // prefs.regions in the filter logic and clears prefs.regions to
+  // avoid dead AND-conflicts.
+  const [headerRegion, setHeaderRegion] = useState('all');
+
+  const handleRegionChange = useCallback((regionId) => {
+    setHeaderRegion(regionId);
+    // effectivePrefs overrides prefs.regions when headerRegion !== 'all',
+    // so no prefs write needed here. The pane's Region section shows a warning
+    // when header is active, and saving regions from the pane resets headerRegion.
   }, []);
 
   // ── Browser back / swipe ─────────────────────────────────────────
@@ -2065,7 +2117,13 @@ function App() {
   const snapRef = useRef(false);
 
   const saveTags = t => { setTags(t); lsSet(TAGS_KEY, t); _debouncedTagWrite.current(t); };
-  const savePrefs = p => { setPrefs(p); lsSet(PREFS_KEY, p); syncPrefsToDrive(p); };
+  const savePrefs = p => {
+    setPrefs(p);
+    lsSet(PREFS_KEY, p);
+    syncPrefsToDrive(p);
+    // If pane sets non-empty regions, reset headerRegion to 'all' to avoid conflict
+    if (p.regions && p.regions.length > 0) setHeaderRegion('all');
+  };
   const saveManual = m => {
     setManual(m); lsSet(MANUAL_KEY, m);
     setOverridesTick(t => t + 1);
@@ -2194,15 +2252,15 @@ function App() {
     return ids;
   }, [allEvents, driveUser]);
 
-  // ── Effective prefs: merge page-level overrides ──────────────────
-  // On the CLUB page: showDJ is forced true, non-DJ events are filtered out.
-  // We apply this as a derived value so prefs themselves are untouched.
+  // ── Effective prefs: merge page-level and header-region overrides ──
+  // CLUB page: showDJ forced true.
+  // headerRegion != 'all': overrides prefs.regions with a single region.
   const effectivePrefs = useMemo(() => {
-    if (activePage === 'club') {
-      return { ...prefs, showDJ: true };
-    }
-    return prefs;
-  }, [prefs, activePage]);
+    let ep = { ...prefs };
+    if (activePage === 'club') ep = { ...ep, showDJ: true };
+    if (headerRegion !== 'all') ep = { ...ep, regions: [headerRegion] };
+    return ep;
+  }, [prefs, activePage, headerRegion]);
 
   // Filtered events
   const filtered = useMemo(() => {
@@ -2395,19 +2453,26 @@ function App() {
     prefs.regions && prefs.regions.length > 0,
   ].filter(Boolean).length;
 
-  // Subtitle text: reflects current page's event count
+  // Subtitle text: reflects current page's event count + active region
   const subtitleText = useMemo(() => {
     if (loading) return 'loading…';
     if (!cacheInfo) return `${filtered.length} shows`;
     const total = cacheInfo.meta ? cacheInfo.meta.event_count : null;
     const builtAt = cacheInfo.meta && cacheInfo.meta.built_at
       ? new Date(cacheInfo.meta.built_at).toLocaleDateString([], { month: 'short', day: 'numeric' }) : null;
-    // On CLUB page, don't show the server total (it's for all events)
     const countStr = activePage === 'club'
       ? `${filtered.length} club nights`
-      : `${filtered.length}${total ? '/'+total : ''} shows`;
-    return `${countStr} · ${cacheInfo.fromCache ? 'cached' : 'live'}${cacheInfo.stale ? ' (stale)' : ''}${builtAt ? ' · updated '+builtAt : ''}`;
-  }, [loading, cacheInfo, filtered.length, activePage]);
+      : `${filtered.length}${(total && headerRegion === 'all') ? '/'+total : ''} shows`;
+    const regionLabel = headerRegion !== 'all'
+      ? (HEADER_REGIONS.find(r => r.id === headerRegion) || {}).fullName || headerRegion
+      : null;
+    const parts = [countStr];
+    if (regionLabel) parts.push(regionLabel);
+    parts.push(cacheInfo.fromCache ? 'cached' : 'live');
+    if (cacheInfo.stale) parts.push('stale');
+    if (builtAt) parts.push('updated ' + builtAt);
+    return parts.join(' · ');
+  }, [loading, cacheInfo, filtered.length, activePage, headerRegion]);
 
   return React.createElement("div", { style: S.app },
     React.createElement("style", null, ANIM_STYLE),
@@ -2430,8 +2495,11 @@ function App() {
       React.createElement("div", { style: S.headerRow },
         React.createElement("div", { style: S.logo }, "♪"),
         React.createElement("div", { style: { flex: 1 } },
-          // v17: page switcher replaces static title
-          React.createElement(PageSwitcher, { activePage, onChange: handlePageChange }),
+          // v18: page switcher + region switcher in header
+          React.createElement(PageSwitcher, {
+            activePage, onPageChange: handlePageChange,
+            activeRegion: headerRegion, onRegionChange: handleRegionChange,
+          }),
           React.createElement("div", { style: S.subtitle }, subtitleText)
         ),
         React.createElement("div", { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
@@ -2468,11 +2536,12 @@ function App() {
           }, myChangedIds.size > 0 ? `Mine (${myChangedIds.size})` : 'Mine')
         ),
         React.createElement("button", {
-          style: { ...S.actionBtn, fontSize: '9px', color: activeSecondaryCount > 0 || searchQuery ? 'var(--accent)' : 'var(--text3)' },
+          style: { ...S.actionBtn, fontSize: '9px', color: activeSecondaryCount > 0 || searchQuery || headerRegion !== 'all' ? 'var(--accent)' : 'var(--text3)' },
           onClick: () => {
             savePrefs({ ...PREFS_DEFAULTS });
             setSearchQuery('');
             setMyChangesView(false);
+            setHeaderRegion('all');
           }
         }, "clear filters"),
         React.createElement("button", {
@@ -2513,7 +2582,11 @@ function App() {
         style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 199, backdropFilter: 'blur(2px)' },
         onClick: () => setShowMoreFilters(false)
       }),
-      React.createElement(MoreFiltersPanel, { prefs, savePrefs, onClose: () => setShowMoreFilters(false) })
+      React.createElement(MoreFiltersPanel, {
+        prefs, savePrefs,
+        headerRegion,
+        onClose: () => setShowMoreFilters(false)
+      })
     ),
 
     showInstall && React.createElement(InstallBanner, { onDismiss: () => setShowInstall(false) }),
