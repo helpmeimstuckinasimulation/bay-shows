@@ -936,6 +936,13 @@ function EventLinks({ event }) {
   );
 }
 
+function eventMatchesTags(event, tags) {
+  if (tags[event.id]) return true;
+  // Fallback: check date+venue key (without source prefix or tiebreaker)
+  const dateVenue = `${event.d}-${venueSlugClient(event.v)}`;
+  return Object.keys(tags).some(k => k.includes(dateVenue));
+}
+    
 // ── EventCard ─────────────────────────────────────────────────────
 function EventCard({ event, tags, tickets, hidden, djOverrides, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit, driveUser }) {
   const tagged = tags && tags[event.id];
