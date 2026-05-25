@@ -2251,7 +2251,7 @@ function App() {
       if (stale && stale.events) { setEvents(stale.events); setArtistLinks(stale.artistLinks || {}); setCacheInfo({ fromCache: true, ts: stale.ts, stale: true }); }
     } finally { setLoading(false); setRefreshing(false); }
   }, []);
-
+  useEffect(() => { load(); }, []);
   useEffect(() => {
     (function readAuthHash() {
       try {
