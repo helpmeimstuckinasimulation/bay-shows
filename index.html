@@ -2255,19 +2255,6 @@ function App() {
     } finally { setLoading(false); setRefreshing(false); }
   }, []);
 
-  useEffect(() => { load(); }, []);
-  const _migratedRef = useRef(false);
-  useEffect(() => {
-    if (_migratedRef.current) return;
-    if (!events.length || !Object.keys(tags).length) return;
-    _migratedRef.current = true;
-    const { migratedTags, count } = migrateTagIds(tags, allEvents);
-    if (count > 0) {
-      console.log('[BayShows] Migrated ' + count + ' tag IDs to current format');
-      saveTags(migratedTags);
-    }
-  }, [events, tags, allEvents]);
-
   useEffect(() => {
     (function readAuthHash() {
       try {
@@ -2347,6 +2334,18 @@ function App() {
       _isDJ: classifyDJ(e, djOverrides)
     }));
   }, [events, overridesTick, djOverrides, cacheInfo]);
+
+  const _migratedRef = useRef(false);
+  useEffect(() => {
+    if (_migratedRef.current) return;
+    if (!events.length || !Object.keys(tags).length) return;
+    _migratedRef.current = true;
+    const { migratedTags, count } = migrateTagIds(tags, allEvents);
+    if (count > 0) {
+      console.log('[BayShows] Migrated ' + count + ' tag IDs to current format');
+      saveTags(migratedTags);
+    }
+  }, [events, tags, allEvents]);
 
   const venueList = useMemo(() =>
     [...new Set(allEvents.map(e => e.v).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
