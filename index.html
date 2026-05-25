@@ -2829,7 +2829,7 @@ function App() {
                  color: swUpdate ? 'var(--accent)' : 'var(--text3)' },
         onClick: doSwUpdate
       }, swUpdate ? '↑ update' : '↻ reload'),
-      React.createElement("span", { style: { marginLeft: 'auto', color: 'var(--text3)' } }, Object.keys(tags).length, " saved",
+      React.createElement("span", { style: { marginLeft: 'auto', color: 'var(--text3)' } }, Object.keys(tags).filter(id => allEvents.some(e => e.id === id && e.d >= todayStr())).length, " saved",
         Object.keys(tickets).length > 0 ? ` · ${Object.keys(tickets).length} 🎫` : ''
       )
     ),
