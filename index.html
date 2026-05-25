@@ -476,6 +476,8 @@ const SUBGENRES_BY_TOP = {
 
 const GENRE_KEYS = Object.keys(GENRES).filter(k => k !== 'other');
 
+const GENRE_KEYS_SET = new Set(GENRE_KEYS);  // hoist — never changes
+    
 const resolveGenre = (g) => {
   if (!g) return 'other';
   const arr = Array.isArray(g) ? g : [g];
@@ -679,10 +681,7 @@ const dateLabel = dateStr => {
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   return `${days[dt.getDay()]} ${months[m - 1]} ${d}`;
 };
-const isNew = event => {
-  const snap = lsGet(SNAP_KEY, {});
-  return snap && !snap[event.id];
-};
+const isNew = (event, snap) => snap && !snap[event.id];
 const gcalUrl = event => {
   const base = 'https://calendar.google.com/calendar/render?action=TEMPLATE';
   const title = encodeURIComponent(`${fmtA(event.a) || event.v} @ ${event.v}`);
@@ -1037,12 +1036,12 @@ function EventLinks({ event }) {
 
 
 // ── EventCard ─────────────────────────────────────────────────────
-function EventCard({ event, tags, tickets, hidden, djOverrides, tagIndex, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit, driveUser }) {
+function EventCard({ event, tags, tickets, hidden, djOverrides, tagIndex, snap, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit, driveUser }) {
   const tagged = isTagged(event, tags, tagIndex);
   const hasTicket = tickets && tickets[event.id];
   const isHidden = hidden && hidden[event.id];
   const genre = GENRES[resolveGenre(event.g)] || GENRES.other;
-  const newEvent = isNew(event);
+  const newEvent = isNew(event, snap);
   const isDJ = event._isDJ;
 
   if (isHidden) return null;
@@ -1050,7 +1049,6 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, tagIndex, onTogg
 
   const artists = artistArray(event.a);
 
-  const GENRE_KEYS_SET = new Set(Object.keys(GENRES).filter(k => k !== 'other'));
   const genreBadges = (Array.isArray(event.g) ? event.g : [event.g])
     .filter(gRaw => {
       if (!gRaw || typeof gRaw !== 'string' || !gRaw.trim()) return false;
@@ -1193,7 +1191,6 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex,
         React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose }, "×")
       ),
       (() => {
-        const GENRE_KEYS_SET = new Set(Object.keys(GENRES).filter(k => k !== 'other'));
         const src = artistEvents[0] || {};
         const genreBadges = (Array.isArray(src.g) ? src.g : [src.g])
           .filter(gRaw => gRaw && typeof gRaw === 'string' && gRaw.trim() && (() => { const k = resolveGenre(gRaw); return k !== 'other' && GENRE_KEYS_SET.has(k); })())
@@ -1368,7 +1365,6 @@ function VenuePanel({ venueName, events, tags, tickets, tagIndex, onToggleTag, o
                   )
                 ),
             ...(() => {
-              const GENRE_KEYS_SET = new Set(Object.keys(GENRES).filter(k => k !== 'other'));
               const genreBadges = (Array.isArray(e.g) ? e.g : [e.g])
                 .filter(gRaw => gRaw && typeof gRaw === 'string' && gRaw.trim() && (() => { const k = resolveGenre(gRaw); return k !== 'other' && GENRE_KEYS_SET.has(k); })())
                 .map(gRaw => ({ key: resolveGenre(gRaw), ...GENRES[resolveGenre(gRaw)] }))
@@ -2004,6 +2000,7 @@ function App() {
   const [error, setError] = useState(null);
   const [cacheInfo, setCacheInfo] = useState(null);
   const [tags, setTags] = useState(() => lsGet(TAGS_KEY, {}));
+  const snap = useMemo(() => lsGet(SNAP_KEY, {}), []);
   const [tickets, setTickets] = useState(() => lsGet(TICKETS_KEY, {}));
   const [hidden, setHidden] = useState(() => lsGet(HIDDEN_KEY, {}));
   const [djOverrides, setDjOverrides] = useState(() => lsGet(DJ_OVERRIDE_KEY, {}));
@@ -2498,6 +2495,12 @@ function App() {
     }).length;
   }, [allEvents, effectivePrefs, hidden, activePage]);
 
+  const savedCount = useMemo(() => {
+  const today = todayStr();
+  const futureIds = new Set(allEvents.filter(e => e.d >= today).map(e => e.id));
+  return Object.keys(tags).filter(id => futureIds.has(id)).length;
+}, [tags, allEvents]);
+  
   const grouped = useMemo(() => {
     const map = {};
     filtered.forEach(e => {
@@ -2795,7 +2798,7 @@ function App() {
                 React.createElement(EventCard, {
                   key: event.id,
                   event: event,
-                  tags, tickets, hidden, djOverrides, tagIndex,
+                  tags, tickets, hidden, djOverrides, tagIndex, snap,
                   onToggleTag: toggleTag,
                   onToggleTicket: toggleTicket,
                   onHide: hideEvent,
@@ -2829,7 +2832,7 @@ function App() {
                  color: swUpdate ? 'var(--accent)' : 'var(--text3)' },
         onClick: doSwUpdate
       }, swUpdate ? '↑ update' : '↻ reload'),
-      React.createElement("span", { style: { marginLeft: 'auto', color: 'var(--text3)' } }, Object.keys(tags).filter(id => allEvents.some(e => e.id === id && e.d >= todayStr())).length, " saved",
+      React.createElement("span", { style: { marginLeft: 'auto', color: 'var(--text3)' } }, savedCount, " saved",
         Object.keys(tickets).length > 0 ? ` · ${Object.keys(tickets).length} 🎫` : ''
       )
     ),
