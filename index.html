@@ -53,21 +53,14 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19
+// BAY SHOWS PWA  v19.2
 //
-// Changes vs v16:
-//   - Genre + subgenre + region filter chips removed from main layout;
-//     moved into the More Filters panel (MoreFiltersPanel).
-//   - classifyDJ(): now also honors server-set event.dj === true, so
-//     Eventbrite DJ events (Crybaby, Monarch, etc.) are correctly
-//     classified. Also respects known EB DJ source strings as a
-//     fallback.
-//   - EditModal: added Live / DJ type toggle that writes a local
-//     djOverride without sending a server edit.
-//   - Page switcher: "SHOWS" title is now a tap-toggle between
-//     SHOWS and CLUB. CLUB page forces showDJ=true and hides
-//     non-DJ events. Event count in subtitle reflects only the
-//     current page. Active page stored in component state (session).
+// Changes vs v19:
+//   - ShareModal: new component + helpers (buildShareHTML, buildShareText).
+//     Opens via ↑ button next to ★ in header.
+//     Shows a clean preview of all starred upcoming shows.
+//     Two actions: "Copy as text" (clipboard) and "Open / Print ↗"
+//     (opens a standalone printable HTML page in a new tab via blob URL).
 // ─────────────────────────────────────────────────────────────────
 
 const {
@@ -95,8 +88,6 @@ const GOOG_PREFS_FILE = 'bay_shows_prefs.json';
 const GOOG_TAGS_FILE  = 'bay_shows_tags.json';
 const GDRIVE_FILEID_KEY = 'bay-gdrive-fileid-v1';
 
-// Known EB organizer source strings that are primarily DJ/club events.
-// Used as a fallback in classifyDJ() when event.dj is not set.
 const EB_DJ_SOURCES = new Set([
   'crybaby','monarch','1015folsom','publicworks','halcyon','audio',
   'torch','trapsoul','15utah',
@@ -327,9 +318,6 @@ async function submitToServer(tok, payload) {
 }
 
 // ── Tag ID normalisation & fuzzy tag lookup (v19.1) ────────────────────────
-// Fixes: old slug format ("bottomofthehill") vs new ("bottom-of-the-hill"),
-// truncation, theater/theatre spelling, and 'e'-prefix venue variants.
-
 function stripAlnum(s) {
   return s.toLowerCase().replace(/[^a-z0-9]/g, '');
 }
@@ -349,11 +337,8 @@ function venueKeyFuzzyMatch(a, b, minLen = 8) {
   if (!a || !b) return false;
   if (a === b) return true;
   const [short, long] = a.length <= b.length ? [a, b] : [b, a];
-  // Handles truncation (harrisonbetween16thand24t → …24th)
   if (short.length >= minLen && long.startsWith(short)) return true;
-  // Handles leading prefix variants (estorkclub → storkclub)
   if (short.length >= minLen && long.endsWith(short)) return true;
-  // Handles theater/theatre spelling (drops last 2 chars of each before comparing)
   const trim = Math.min(a.length, b.length) - 2;
   if (trim >= 6 && a.slice(0, trim) === b.slice(0, trim)) return true;
   return false;
@@ -368,7 +353,6 @@ function buildTagIndex(tags) {
     if (!byDateVenue.has(date)) byDateVenue.set(date, new Map());
     const dateMap = byDateVenue.get(date);
     const existing = dateMap.get(venueKey);
-    // Keep the newer timestamp if there are duplicate venue keys for the same date
     if (!existing || tags[tagId] > tags[existing]) dateMap.set(venueKey, tagId);
   });
   return { byDateVenue };
@@ -376,18 +360,14 @@ function buildTagIndex(tags) {
 
 function isTagged(event, tags, tagIndex) {
   if (!tags || !event) return 0;
-  // Fast path: exact ID match (all new tags will hit this)
   if (tags[event.id]) return tags[event.id];
-  // Fuzzy fallback: date + stripped-alnum venue
   if (!tagIndex) return 0;
   const dateMap = tagIndex.byDateVenue.get(event.d);
   if (!dateMap) return 0;
   const evKey = eventVenueKey(event);
   if (!evKey) return 0;
-  // Exact alnum key (handles old "bottomofthehill" = stripped "bottom-of-the-hill")
   const exactTagId = dateMap.get(evKey);
   if (exactTagId && tags[exactTagId]) return tags[exactTagId];
-  // Fuzzy scan (small bucket — typically 0–5 entries per date)
   for (const [tagVenueKey, tagId] of dateMap) {
     if (venueKeyFuzzyMatch(evKey, tagVenueKey) && tags[tagId]) return tags[tagId];
   }
@@ -395,7 +375,6 @@ function isTagged(event, tags, tagIndex) {
 }
 
 function migrateTagIds(tags, events) {
-  // Build a lookup: "date|strippedVenueKey" → current event.id
   const currentIdByDateVenue = new Map();
   (events || []).forEach(ev => {
     if (!ev.d || !ev.v) return;
@@ -417,14 +396,13 @@ function migrateTagIds(tags, events) {
       }
     }
     if (!newId || newId === oldId) return;
-    // Keep the newer timestamp; delete the old key
     migrated[newId] = Math.max(tags[oldId] || 0, migrated[newId] || 0);
     delete migrated[oldId];
     count++;
   });
   return { migratedTags: migrated, count };
 }
-    
+
 // ── Artist name helper ───────────────────────────────────────────
 const fmtA = (a) => {
   if (!a) return '';
@@ -475,9 +453,8 @@ const SUBGENRES_BY_TOP = {
 };
 
 const GENRE_KEYS = Object.keys(GENRES).filter(k => k !== 'other');
+const GENRE_KEYS_SET = new Set(GENRE_KEYS);
 
-const GENRE_KEYS_SET = new Set(GENRE_KEYS);  // hoist — never changes
-    
 const resolveGenre = (g) => {
   if (!g) return 'other';
   const arr = Array.isArray(g) ? g : [g];
@@ -505,20 +482,12 @@ const fmtSg = (sg) => {
 };
 
 // ── DJ classification ────────────────────────────────────────────
-// Priority order:
-//   1. Local djOverrides (per-event manual override — always wins)
-//   2. Server-set event.dj === true  (backend correctly sets this for EB DJ events)
-//   3. Known EB DJ source strings (fallback for events where dj field may be missing)
-//   4. event.s === '19hz' (original heuristic for 19hz-sourced events)
 function classifyDJ(event, djOverrides) {
   const override = djOverrides && djOverrides[event.id];
   if (override === 'live') return false;
   if (override === 'dj')   return true;
-  // Honor server-set DJ flag
   if (event.dj === true) return true;
-  // Fallback: known DJ-centric EB source strings
   if (event.s && EB_DJ_SOURCES.has(event.s)) return true;
-  // Original heuristic
   return event.s === '19hz';
 }
 
@@ -800,9 +769,6 @@ function CancelledCard({ event }) {
 }
 
 // ── EditModal ─────────────────────────────────────────────────────
-// v17: Added Live/DJ type toggle. The toggle writes a local djOverride
-// immediately (via onToggleDJ) without sending a server edit, since
-// DJ classification is a client-side concern.
 function EditModal({ event, onSubmitEdit, onSubmitCancel, onToggleDJ, onClose }) {
   const toStr = v => {
     if (v === null || v === undefined) return '';
@@ -826,7 +792,6 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onToggleDJ, onClose })
   const [form, setForm] = useState({ ...orig });
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [submitMsg, setSubmitMsg] = useState('');
-  // Local DJ type toggle — does NOT go to server, applies immediately via onToggleDJ
   const [localDJType, setLocalDJType] = useState(event._isDJ ? 'dj' : 'live');
 
   const set = k => e => setForm(f => ({ ...f, [k]: e.target.value }));
@@ -873,7 +838,6 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onToggleDJ, onClose })
       React.createElement("input", { style: S.input, value: form[key], onChange: set(key), placeholder: placeholder || '' })
     );
 
-  // Small toggle button pair
   const TypeToggle = () =>
     React.createElement("div", { style: S.inputGroup },
       React.createElement("label", { style: S.label }, "Event type"),
@@ -1033,7 +997,6 @@ function EventLinks({ event }) {
     resaleNode
   );
 }
-
 
 // ── EventCard ─────────────────────────────────────────────────────
 function EventCard({ event, tags, tickets, hidden, djOverrides, tagIndex, snap, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit, driveUser }) {
@@ -1383,8 +1346,6 @@ function VenuePanel({ venueName, events, tags, tickets, tagIndex, onToggleTag, o
 }
 
 // ── More Filters Panel ────────────────────────────────────────────
-// v17: Now includes Genre, Subgenre, and Region sections previously
-// shown as chip rows in the main layout.
 function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
   const [local, setLocal] = useState({
     ...prefs,
@@ -1509,16 +1470,13 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
     setLocal(p => ({ ...p, dateRange: w }));
   };
 
-  // Which genre (if exactly one) to show subgenres for
   const singleGenre = local.genres && local.genres.length === 1 ? local.genres[0] : null;
   const availableSubgenres = singleGenre && SUBGENRES_BY_TOP[singleGenre] ? SUBGENRES_BY_TOP[singleGenre] : [];
   const genreColor = singleGenre && GENRES[singleGenre] ? GENRES[singleGenre].color : '#888899';
 
   return React.createElement("div", { style: S.moreFiltersPanel, onClick: e => e.stopPropagation() },
-    // drag handle
     React.createElement("div", { style: { width: '36px', height: '4px', borderRadius: '2px', background: 'var(--border)', margin: '0 auto 14px' } }),
 
-    // ── Genre ──
     React.createElement(SectionHead, null, "GENRE"),
     React.createElement("div", { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '6px' } },
       GENRE_KEYS.map(g =>
@@ -1534,7 +1492,6 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
       onClick: () => setLocal(p => ({ ...p, genres: [], subgenres: [] }))
     }, "clear genres"),
 
-    // Subgenre chips — only when exactly one genre is selected
     availableSubgenres.length > 0 && React.createElement("div", null,
       React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', letterSpacing: '0.1em', marginBottom: '5px', marginTop: '8px' } }, "SUBGENRE"),
       React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '6px' } },
@@ -1554,9 +1511,7 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
 
     React.createElement(Divider, null),
 
-    // ── Region ──
     React.createElement(SectionHead, null, "REGION"),
-    // Note when header region is overriding
     headerRegion && headerRegion !== 'all' && React.createElement("div", {
       style: { fontSize: '10px', color: '#f59e0b', marginBottom: '6px',
                padding: '4px 8px', borderRadius: 'var(--radius)',
@@ -1578,7 +1533,6 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
 
     React.createElement(Divider, null),
 
-    // ── Date range ──
     React.createElement(SectionHead, null, "DATE RANGE"),
     React.createElement("div", { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '8px' } },
       React.createElement("button", { style: chip(dateRangeActive('today')), onClick: () => setDateRange('today') }, "today"),
@@ -1614,7 +1568,6 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
 
     React.createElement(Divider, null),
 
-    // ── Recency ──
     React.createElement(SectionHead, null, "RECENCY"),
     React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px' } },
       ...['da', 'dm'].map((mode, i) => [
@@ -1657,7 +1610,6 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
 
     React.createElement(Divider, null),
 
-    // ── Time of day ──
     React.createElement(SectionHead, null, "TIME OF DAY"),
     React.createElement("div", { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '6px' } },
       bucketDefs.map(([key, label, sub]) => {
@@ -1679,7 +1631,6 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
 
     React.createElement(Divider, null),
 
-    // ── Time range sliders ──
     React.createElement(SectionHead, null, "START TIME"),
     React.createElement("div", { style: { display: 'flex', justifyContent: 'flex-end', fontSize: '11px', color: 'var(--accent)', marginBottom: '4px' } },
       local.timeRange[0] > 0 ? `from ${minLabel(local.timeRange[0])}` : 'any'
@@ -1711,7 +1662,6 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
 
     React.createElement(Divider, null),
 
-    // ── Boolean rows ──
     React.createElement(Row, { label: "Free only", field: "freeOnly" }),
     React.createElement(Row, { label: "All ages only", field: "allAgesOnly" }),
     React.createElement(Row, { label: "Saved shows only", field: "showSaved", desc: "Shows you've starred" }),
@@ -1767,7 +1717,6 @@ function AddModal({ onSave, onClose, driveUser, venueList }) {
       try {
         const tok = await getOrRefreshToken();
         if (!tok) throw new Error('no_token');
-
         await submitToServer(tok, { type: 'add', event: payload });
         setSubmitMsg('✓ Submitted — will appear after next nightly rebuild');
         const id = `community-${Date.now()}`;
@@ -1924,19 +1873,12 @@ function InstallBanner({ onDismiss }) {
 }
 
 // ── PageSwitcher ──────────────────────────────────────────────────
-// "BAY" + tappable page name. Renders inline in the header title area.
-// Pages: 'shows' | 'club'
-// Tapping the page name cycles to the next page.
-// The current page label renders in accent color with a subtle underline.
 const PAGES = [
   { id: 'shows',  label: 'SHOWS'  },
   { id: 'club',   label: 'CLUB'   },
   { id: 'events', label: 'EVENTS' },
 ];
 
-// Header region cycle — 'all' means no region filter.
-// Abbreviation shown in header; fullName used in subtitle and filter logic.
-// regionKey must match REGIONS keys exactly (or 'all').
 const HEADER_REGIONS = [
   { id: 'all',                   abbr: 'BAY', fullName: null },
   { id: 'SF',                    abbr: 'SF',  fullName: 'SF' },
@@ -1954,11 +1896,9 @@ function PageSwitcher({ activePage, onPageChange, activeRegion, onRegionChange }
   const currentReg = HEADER_REGIONS[currentRegIdx >= 0 ? currentRegIdx : 0];
   const nextReg = HEADER_REGIONS[(currentRegIdx + 1) % HEADER_REGIONS.length];
 
-  // Region label is accent when filtered, muted when 'all'
   const regionActive = activeRegion !== 'all';
 
   return React.createElement("div", { style: { display: 'flex', alignItems: 'baseline', gap: '0' } },
-    // Tappable region prefix
     React.createElement("button", {
       title: `Switch to ${nextReg.fullName || 'all regions'}`,
       className: 'page-tab',
@@ -1966,29 +1906,346 @@ function PageSwitcher({ activePage, onPageChange, activeRegion, onRegionChange }
         fontSize: '16px', fontWeight: 700, letterSpacing: '0.08em',
         color: regionActive ? 'var(--accent)' : 'var(--text)',
         borderBottom: regionActive ? '2px solid var(--accent)' : '2px solid transparent',
-        paddingBottom: '1px',
-        lineHeight: 1,
-        cursor: 'pointer',
-        marginRight: '0',
+        paddingBottom: '1px', lineHeight: 1, cursor: 'pointer', marginRight: '0',
       },
       onClick: () => onRegionChange(nextReg.id)
     }, currentReg.abbr),
-    // Separator space
     React.createElement("span", { style: { fontSize: '16px', fontWeight: 700, letterSpacing: '0.08em', color: 'var(--text3)', margin: '0 2px' } }, " "),
-    // Tappable page name
     React.createElement("button", {
       title: `Switch to ${nextPage.label}`,
       className: 'page-tab',
       style: {
         fontSize: '16px', fontWeight: 700, letterSpacing: '0.08em',
-        color: 'var(--accent)',
-        borderBottom: '2px solid var(--accent)',
-        paddingBottom: '1px',
-        lineHeight: 1,
-        cursor: 'pointer',
+        color: 'var(--accent)', borderBottom: '2px solid var(--accent)',
+        paddingBottom: '1px', lineHeight: 1, cursor: 'pointer',
       },
       onClick: () => onPageChange(nextPage.id)
     }, currentPage.label)
+  );
+}
+
+// ── buildShareHTML ────────────────────────────────────────────────
+// Generates a standalone printable HTML page from starred events.
+function buildShareHTML(savedEvents) {
+  const grouped = {};
+  savedEvents.forEach(e => {
+    if (!grouped[e.d]) grouped[e.d] = [];
+    grouped[e.d].push(e);
+  });
+  const days = Object.keys(grouped).sort();
+
+  const escHtml = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+
+  const rows = days.map(day => {
+    const evs = grouped[day];
+    const dayHead = `<div class="day">${escHtml(dateLabel(day))}</div>`;
+    const cards = evs.map(e => {
+      const artists = artistArray(e.a);
+      const artistStr = artists.length ? artists.join(' · ') : (e.v || '—');
+      const { doorsMins, showMins, hasTime } = eventTimings(e);
+      let timeStr = '';
+      if (hasTime) {
+        if (doorsMins !== null && showMins !== null && doorsMins !== showMins)
+          timeStr = `doors ${minsToDisplay(doorsMins)} · show ${minsToDisplay(showMins)}`;
+        else
+          timeStr = minsToDisplay(showMins !== null ? showMins : doorsMins);
+      }
+      const priceStr = (e.p === '0' || e.p === 0 || e.pr === 'free') ? 'FREE'
+        : e.p ? `$${String(e.p).replace(/^\$+/, '')}` : '';
+      const ageStr = (e.age === 'all' || e.age === 'all-ages') ? 'all-ages' : (e.age || '');
+      const regionStr = e.r ? fmtRegion(e.r) : '';
+      const meta = [e.v, timeStr, priceStr, ageStr, regionStr].filter(Boolean).join(' · ');
+      const lks = e.links || {};
+      const ticketUrl = lks.ticket || e.lk || lks.venue || lks.promoter || '';
+      const linkHtml = ticketUrl
+        ? `  <a href="${escHtml(ticketUrl)}" class="link">tickets / info ↗</a>`
+        : '';
+      return `<div class="card">
+  <div class="artist">${escHtml(artistStr)}</div>
+  <div class="meta">${escHtml(meta)}${linkHtml}</div>${e.n ? `\n  <div class="note">${escHtml(String(e.n))}</div>` : ''}
+</div>`;
+    }).join('\n');
+    return dayHead + '\n' + cards;
+  }).join('\n');
+
+  const generatedDate = new Date().toLocaleDateString([], { month: 'long', day: 'numeric', year: 'numeric' });
+  const count = savedEvents.length;
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bay Shows — Saved Shows</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&display=swap" rel="stylesheet">
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'JetBrains Mono', monospace; background: #0a0a0f; color: #e2e2e8; font-size: 13px; line-height: 1.6; padding: 24px 20px 56px; max-width: 680px; margin: 0 auto; -webkit-font-smoothing: antialiased; }
+  h1 { font-size: 18px; font-weight: 700; letter-spacing: 0.08em; color: #e8ff47; margin-bottom: 4px; }
+  .subtitle { font-size: 10px; color: #555568; letter-spacing: 0.06em; margin-bottom: 32px; }
+  .day { font-size: 10px; font-weight: 700; letter-spacing: 0.14em; color: #555568; text-transform: uppercase; margin: 28px 0 8px; padding-bottom: 5px; border-bottom: 1px solid #1e1e28; }
+  .card { padding: 10px 0 10px; border-bottom: 1px solid #1e1e28; }
+  .artist { font-size: 14px; font-weight: 500; color: #e2e2e8; margin-bottom: 3px; }
+  .meta { font-size: 11px; color: #8888a0; }
+  .note { font-size: 10px; color: #555568; margin-top: 4px; font-style: italic; }
+  a.link { color: #47b8ff; text-decoration: none; font-size: 10px; margin-left: 6px; }
+  a.link:hover { text-decoration: underline; }
+  @media (prefers-color-scheme: light) {
+    body { background: #fafafa; color: #111; }
+    h1 { color: #333; }
+    .day { color: #888; border-bottom-color: #ddd; }
+    .artist { color: #111; }
+    .meta { color: #555; }
+    .note { color: #888; }
+    a.link { color: #0055cc; }
+    .card { border-bottom-color: #eee; }
+  }
+  @media print {
+    body { background: #fff !important; color: #111 !important; padding: 0; }
+    h1 { color: #000 !important; }
+    .day { color: #555 !important; border-bottom-color: #ccc !important; }
+    .artist { color: #000 !important; }
+    .meta { color: #444 !important; }
+    .note { color: #777 !important; }
+    a.link { color: #0055cc !important; }
+    .card { border-bottom-color: #ddd !important; }
+  }
+</style>
+</head>
+<body>
+<h1>♪ Bay Shows — Saved</h1>
+<div class="subtitle">Generated ${generatedDate} · ${count} show${count !== 1 ? 's' : ''}</div>
+${rows}
+</body>
+</html>`;
+}
+
+// ── buildShareText ────────────────────────────────────────────────
+// Plain-text version for copy-to-clipboard.
+function buildShareText(savedEvents) {
+  const grouped = {};
+  savedEvents.forEach(e => {
+    if (!grouped[e.d]) grouped[e.d] = [];
+    grouped[e.d].push(e);
+  });
+  const days = Object.keys(grouped).sort();
+
+  const lines = [`Bay Shows — Saved (${new Date().toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })})\n`];
+
+  days.forEach(day => {
+    lines.push(`── ${dateLabel(day)} ──`);
+    grouped[day].forEach(e => {
+      const artists = artistArray(e.a);
+      const artistStr = artists.length ? artists.join(' · ') : (e.v || '—');
+      const { doorsMins, showMins, hasTime } = eventTimings(e);
+      let timeStr = '';
+      if (hasTime) {
+        if (doorsMins !== null && showMins !== null && doorsMins !== showMins)
+          timeStr = `doors ${minsToDisplay(doorsMins)}, show ${minsToDisplay(showMins)}`;
+        else
+          timeStr = minsToDisplay(showMins !== null ? showMins : doorsMins);
+      }
+      const priceStr = (e.p === '0' || e.p === 0 || e.pr === 'free') ? 'FREE'
+        : e.p ? `$${String(e.p).replace(/^\$+/, '')}` : '';
+      const ageStr = (e.age === 'all' || e.age === 'all-ages') ? 'all-ages' : '';
+      const lks = e.links || {};
+      const ticketUrl = lks.ticket || e.lk || lks.venue || '';
+      const meta = [e.v, timeStr, priceStr, ageStr].filter(Boolean).join(' · ');
+
+      lines.push(artistStr);
+      if (meta) lines.push(`  ${meta}`);
+      if (ticketUrl) lines.push(`  ${ticketUrl}`);
+      if (e.n) lines.push(`  ${e.n}`);
+      lines.push('');
+    });
+  });
+  return lines.join('\n');
+}
+
+// ── ShareModal ────────────────────────────────────────────────────
+function ShareModal({ allEvents, tags, tagIndex, onClose }) {
+  const today = todayStr();
+
+  const savedEvents = useMemo(() =>
+    allEvents
+      .filter(e => e.d >= today && !e._cancelled && isTagged(e, tags, tagIndex))
+      .sort((a, b) => {
+        if (a.d !== b.d) return a.d < b.d ? -1 : 1;
+        return effectiveStartMins(a) - effectiveStartMins(b);
+      }),
+    [allEvents, tags, tagIndex]
+  );
+
+  const [copyState, setCopyState] = useState('idle'); // 'idle' | 'copied' | 'error'
+
+  useEffect(() => {
+    const h = e => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', h);
+    return () => document.removeEventListener('keydown', h);
+  }, []);
+
+  const handleCopy = async () => {
+    const text = buildShareText(savedEvents);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyState('copied');
+    } catch {
+      // Fallback for mobile browsers without clipboard API
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0;';
+      document.body.appendChild(ta);
+      ta.focus(); ta.select();
+      try { document.execCommand('copy'); setCopyState('copied'); }
+      catch { setCopyState('error'); }
+      document.body.removeChild(ta);
+    }
+    setTimeout(() => setCopyState('idle'), 2200);
+  };
+
+  const handleOpenPage = () => {
+    const html = buildShareHTML(savedEvents);
+    const blob = new Blob([html], { type: 'text/html' });
+    const url = URL.createObjectURL(blob);
+    const win = window.open(url, '_blank');
+    // Revoke after the tab has loaded it
+    setTimeout(() => URL.revokeObjectURL(url), 90000);
+    if (!win) {
+      // Fallback: trigger download if popup blocked
+      const a = document.createElement('a');
+      a.href = url; a.download = 'bay-shows-saved.html';
+      document.body.appendChild(a); a.click();
+      document.body.removeChild(a);
+    }
+  };
+
+  // Group for preview
+  const previewGrouped = useMemo(() => {
+    const map = {};
+    savedEvents.forEach(e => { if (!map[e.d]) map[e.d] = []; map[e.d].push(e); });
+    return map;
+  }, [savedEvents]);
+  const previewDays = Object.keys(previewGrouped).sort();
+
+  return React.createElement("div", { style: S.modal, onClick: onClose },
+    React.createElement("div", {
+      style: {
+        ...S.modalInner,
+        maxHeight: '90vh',
+        overflowY: 'hidden',
+        display: 'flex',
+        flexDirection: 'column',
+        paddingBottom: 'calc(16px + var(--safe-bottom))',
+      },
+      onClick: e => e.stopPropagation()
+    },
+      // ── Header ──
+      React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '10px', flexShrink: 0 } },
+        React.createElement("div", null,
+          React.createElement("div", { style: S.modalTitle }, "Share Saved Shows"),
+          React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', marginTop: '3px', letterSpacing: '0.04em' } },
+            savedEvents.length === 0
+              ? 'No starred upcoming shows'
+              : `${savedEvents.length} upcoming show${savedEvents.length !== 1 ? 's' : ''} starred`
+          )
+        ),
+        React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px', flexShrink: 0 }, onClick: onClose }, "×")
+      ),
+
+      // ── Action buttons ──
+      React.createElement("div", { style: { display: 'flex', gap: '8px', marginBottom: '12px', flexShrink: 0 } },
+        // Copy as text
+        React.createElement("button", {
+          style: {
+            flex: 1, fontSize: '11px', fontWeight: 700, padding: '9px 10px',
+            borderRadius: 'var(--radius)', letterSpacing: '0.05em', cursor: 'pointer',
+            background: copyState === 'copied' ? 'var(--green)'
+                      : copyState === 'error'  ? 'var(--red)'
+                      : 'var(--accent)',
+            color: 'var(--bg)', border: 'none',
+            opacity: savedEvents.length === 0 ? 0.35 : 1,
+            transition: 'background 0.2s',
+          },
+          onClick: handleCopy,
+          disabled: savedEvents.length === 0,
+        },
+          copyState === 'copied' ? '✓ Copied!' :
+          copyState === 'error'  ? '✗ Failed'  :
+          'Copy as text'
+        ),
+        // Open / print HTML
+        React.createElement("button", {
+          style: {
+            flex: 1, fontSize: '11px', fontWeight: 700, padding: '9px 10px',
+            borderRadius: 'var(--radius)', letterSpacing: '0.05em', cursor: 'pointer',
+            background: 'transparent', color: 'var(--text2)',
+            border: '1px solid var(--border)',
+            opacity: savedEvents.length === 0 ? 0.35 : 1,
+          },
+          onClick: handleOpenPage,
+          disabled: savedEvents.length === 0,
+        }, 'Open / Print ↗')
+      ),
+
+      // ── Preview list ──
+      savedEvents.length === 0
+        ? React.createElement("div", {
+            style: { color: 'var(--text3)', fontSize: '12px', padding: '32px 0 16px', textAlign: 'center', letterSpacing: '0.06em', lineHeight: 2, flex: 1 }
+          },
+            "No starred upcoming shows.",
+            React.createElement("div", { style: { fontSize: '10px', marginTop: '4px', color: 'var(--text3)' } }, "Tap ☆ on any event to save it.")
+          )
+        : React.createElement("div", {
+            style: {
+              flex: 1, overflowY: 'auto', minHeight: 0,
+              background: 'var(--bg3)', border: '1px solid var(--border)',
+              borderRadius: 'var(--radius)', padding: '2px 12px 8px',
+            }
+          },
+            previewDays.map(day =>
+              React.createElement("div", { key: day },
+                React.createElement("div", {
+                  style: {
+                    fontSize: '9px', fontWeight: 700, letterSpacing: '0.12em',
+                    color: 'var(--text3)', textTransform: 'uppercase',
+                    padding: '10px 0 5px', borderBottom: '1px solid var(--border2)',
+                    marginBottom: '4px', position: 'sticky', top: 0,
+                    background: 'var(--bg3)',
+                  }
+                }, dateLabel(day)),
+                previewGrouped[day].map(e => {
+                  const artists = artistArray(e.a);
+                  const { showMins, doorsMins, hasTime } = eventTimings(e);
+                  let timeStr = '';
+                  if (hasTime) {
+                    if (doorsMins !== null && showMins !== null && doorsMins !== showMins)
+                      timeStr = `doors ${minsToDisplay(doorsMins)} · show ${minsToDisplay(showMins)}`;
+                    else
+                      timeStr = minsToDisplay(showMins !== null ? showMins : doorsMins);
+                  }
+                  const priceStr = (e.p === '0' || e.p === 0 || e.pr === 'free') ? 'FREE'
+                    : e.p ? `$${String(e.p).replace(/^\$+/, '')}` : '';
+                  const meta = [e.v, timeStr, priceStr].filter(Boolean).join(' · ');
+                  return React.createElement("div", {
+                    key: e.id,
+                    style: { padding: '7px 0', borderBottom: '1px solid var(--border2)' }
+                  },
+                    React.createElement("div", { style: { color: 'var(--text)', fontWeight: 500, fontSize: '12px', lineHeight: 1.35 } },
+                      artists.length ? artists.join(' · ') : (e.v || '—')
+                    ),
+                    meta && React.createElement("div", { style: { color: 'var(--text2)', fontSize: '10px', marginTop: '2px' } }, meta)
+                  );
+                })
+              )
+            )
+          ),
+
+      // ── Close ──
+      React.createElement("button", {
+        style: { ...S.btnSecondary, marginTop: '10px', flexShrink: 0 },
+        onClick: onClose
+      }, "Close")
+    )
   );
 }
 
@@ -2008,24 +2265,13 @@ function App() {
   const [overridesTick, setOverridesTick] = useState(0);
 
   const PREFS_DEFAULTS = {
-    regions: [],
-    genres: [],
-    freeOnly: false,
-    allAgesOnly: false,
-    showSaved: false,
-    subgenres: [],
-    showDJ: false,
-    showHidden: false,
-    showTickets: false,
-    showStarredNoTicket: false,
-    hideRecurring: false,
-    recurringOnly: false,
-    timeBuckets: [],
-    timeRange: [0, 1439],
-    recencyMode: 'da',
-    recencyWindow: null,
-    dateRange: null,
+    regions: [], genres: [], freeOnly: false, allAgesOnly: false, showSaved: false,
+    subgenres: [], showDJ: false, showHidden: false, showTickets: false,
+    showStarredNoTicket: false, hideRecurring: false, recurringOnly: false,
+    timeBuckets: [], timeRange: [0, 1439], recencyMode: 'da',
+    recencyWindow: null, dateRange: null,
   };
+
   const tagIndex = useMemo(() => buildTagIndex(tags), [tags]);
   const [prefs, setPrefs] = useState(() => {
     const stored = lsGet(PREFS_KEY, {});
@@ -2036,6 +2282,7 @@ function App() {
   const [myChangesView, setMyChangesView] = useState(false);
   const [showInstall, setShowInstall] = useState(true);
   const [showMoreFilters, setShowMoreFilters] = useState(false);
+  const [showShare, setShowShare] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [swUpdate, setSwUpdate] = useState(false);
   const [driveUser, setDriveUser] = useState(null);
@@ -2046,28 +2293,12 @@ function App() {
   const [venuePanel, setVenuePanel] = useState(null);
   const [panelHistory, setPanelHistory] = useState([]);
 
-  // ── v17/v18: Active page — 'shows' | 'club' ────────────────────────
-  // Session-only; not persisted to prefs.
   const [activePage, setActivePage] = useState('shows');
+  const handlePageChange = useCallback((newPage) => { setActivePage(newPage); }, []);
 
-  const handlePageChange = useCallback((newPage) => {
-    setActivePage(newPage);
-  }, []);
-
-  // ── v18: Header region — 'all' | REGIONS key ────────────────────────
-  // Session-only. When set to anything other than 'all', REPLACES
-  // prefs.regions in the filter logic and clears prefs.regions to
-  // avoid dead AND-conflicts.
   const [headerRegion, setHeaderRegion] = useState('all');
+  const handleRegionChange = useCallback((regionId) => { setHeaderRegion(regionId); }, []);
 
-  const handleRegionChange = useCallback((regionId) => {
-    setHeaderRegion(regionId);
-    // effectivePrefs overrides prefs.regions when headerRegion !== 'all',
-    // so no prefs write needed here. The pane's Region section shows a warning
-    // when header is active, and saving regions from the pane resets headerRegion.
-  }, []);
-
-  // ── Browser back / swipe ─────────────────────────────────────────
   const anyPanelOpen = !!(artistPanel || venuePanel);
   useEffect(() => {
     if (anyPanelOpen) window.history.pushState({ bayShowsPanel: true }, '');
@@ -2080,15 +2311,12 @@ function App() {
       if (panelHistory.length > 0) {
         const prev = panelHistory[panelHistory.length - 1];
         setPanelHistory(h => h.slice(0, -1));
-        setArtistPanel(null);
-        setVenuePanel(null);
+        setArtistPanel(null); setVenuePanel(null);
         if (prev.type === 'venue') setVenuePanel(prev.value);
         else if (prev.type === 'artist') setArtistPanel(prev.value);
         window.history.pushState({ bayShowsPanel: true }, '');
       } else {
-        setArtistPanel(null);
-        setVenuePanel(null);
-        setPanelHistory([]);
+        setArtistPanel(null); setVenuePanel(null); setPanelHistory([]);
       }
     };
     window.addEventListener('popstate', onPopState);
@@ -2112,15 +2340,12 @@ function App() {
         if (panelHistory.length > 0) {
           const prev = panelHistory[panelHistory.length - 1];
           setPanelHistory(h => h.slice(0, -1));
-          setArtistPanel(null);
-          setVenuePanel(null);
+          setArtistPanel(null); setVenuePanel(null);
           if (prev.type === 'venue') setVenuePanel(prev.value);
           else if (prev.type === 'artist') setArtistPanel(prev.value);
           window.history.pushState({ bayShowsPanel: true }, '');
         } else {
-          setArtistPanel(null);
-          setVenuePanel(null);
-          setPanelHistory([]);
+          setArtistPanel(null); setVenuePanel(null); setPanelHistory([]);
         }
       }
     };
@@ -2145,8 +2370,7 @@ function App() {
   }
 
   const runDriveSync = useCallback(async (token) => {
-    setDriveSyncing(true);
-    setDriveSyncMsg('');
+    setDriveSyncing(true); setDriveSyncMsg('');
     try {
       const ui = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: `Bearer ${token}` } });
       const user = await ui.json();
@@ -2181,16 +2405,14 @@ function App() {
       scheduleTokenRefresh();
       fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: `Bearer ${tok}` } })
         .then(r => r.json())
-        .then(u => {
-          if (u.email) { setDriveUser({ email: u.email }); lsSet(GDRIVE_USER_KEY, { email: u.email }); }
-        }).catch(() => {});
+        .then(u => { if (u.email) { setDriveUser({ email: u.email }); lsSet(GDRIVE_USER_KEY, { email: u.email }); } })
+        .catch(() => {});
     });
   }, []);
 
   const signInWithGoogle = useCallback(async () => {
     if (!GOOG_CLIENT_ID) { setDriveSyncMsg('Drive sync not configured'); return; }
-    setDriveSyncing(true);
-    setDriveSyncMsg('Opening Google sign-in tab…');
+    setDriveSyncing(true); setDriveSyncMsg('Opening Google sign-in tab…');
     try {
       const token = await openAuthTab();
       await runDriveSync(token);
@@ -2217,16 +2439,10 @@ function App() {
 
   const saveTags = t => { setTags(t); lsSet(TAGS_KEY, t); _debouncedTagWrite.current(t); };
   const savePrefs = p => {
-    setPrefs(p);
-    lsSet(PREFS_KEY, p);
-    syncPrefsToDrive(p);
-    // If pane sets non-empty regions, reset headerRegion to 'all' to avoid conflict
+    setPrefs(p); lsSet(PREFS_KEY, p); syncPrefsToDrive(p);
     if (p.regions && p.regions.length > 0) setHeaderRegion('all');
   };
-  const saveManual = m => {
-    setManual(m); lsSet(MANUAL_KEY, m);
-    setOverridesTick(t => t + 1);
-  };
+  const saveManual = m => { setManual(m); lsSet(MANUAL_KEY, m); setOverridesTick(t => t + 1); };
 
   const load = useCallback(async (force = false) => {
     if (force) { lsSet(CACHE_KEY, null); setRefreshing(true); }
@@ -2251,7 +2467,9 @@ function App() {
       if (stale && stale.events) { setEvents(stale.events); setArtistLinks(stale.artistLinks || {}); setCacheInfo({ fromCache: true, ts: stale.ts, stale: true }); }
     } finally { setLoading(false); setRefreshing(false); }
   }, []);
+
   useEffect(() => { load(); }, []);
+
   useEffect(() => {
     (function readAuthHash() {
       try {
@@ -2273,25 +2491,18 @@ function App() {
           reg.addEventListener('updatefound', () => {
             const newSW = reg.installing;
             newSW.addEventListener('statechange', () => {
-              if (newSW.state === 'installed' && navigator.serviceWorker.controller) {
-                setSwUpdate(true);
-              }
+              if (newSW.state === 'installed' && navigator.serviceWorker.controller) setSwUpdate(true);
             });
           });
         })
         .catch(console.warn);
-      navigator.serviceWorker.addEventListener('controllerchange', () => {
-        window.location.reload();
-      });
+      navigator.serviceWorker.addEventListener('controllerchange', () => { window.location.reload(); });
     }
   }, []);
 
-  // Apply local overrides + DJ flags
   const allEvents = useMemo(() => {
     const ov = loadOverrides();
-    const builtAt = cacheInfo && cacheInfo.meta && cacheInfo.meta.built_at
-      ? cacheInfo.meta.built_at : null;
-
+    const builtAt = cacheInfo && cacheInfo.meta && cacheInfo.meta.built_at ? cacheInfo.meta.built_at : null;
     const cancelSet  = new Set(ov.cancels.map(c => c.event_id));
     const cancelMeta = Object.fromEntries(ov.cancels.map(c => [c.event_id, c]));
     const editMap    = Object.fromEntries(ov.edits.map(ed => [ed.event_id, ed]));
@@ -2307,11 +2518,8 @@ function App() {
         const nonEmpty = Object.fromEntries(
           Object.entries(ed.fields || {}).filter(([, v]) => v !== '' && v !== null && v !== undefined)
         );
-        if (nonEmpty.lk && !nonEmpty.links) {
-          nonEmpty.links = { ...(out.links || {}), ticket: nonEmpty.lk };
-        }
-        out = { ...out, ...nonEmpty, _edited: true,
-                _editPending: isPending(ed.submittedAt, builtAt) };
+        if (nonEmpty.lk && !nonEmpty.links) nonEmpty.links = { ...(out.links || {}), ticket: nonEmpty.lk };
+        out = { ...out, ...nonEmpty, _edited: true, _editPending: isPending(ed.submittedAt, builtAt) };
       }
       if (out._cancelPending && builtAt && !isPending(null, builtAt)) out._cancelPending = false;
       if (out._editPending   && builtAt && !isPending(null, builtAt)) out._editPending   = false;
@@ -2319,17 +2527,10 @@ function App() {
     });
 
     const localAdds = ov.adds.map(e => ({
-      ...e,
-      _manual: !e.community,
-      _localAdd: true,
-      _cancelPending: false,
-      _editPending:   false,
+      ...e, _manual: !e.community, _localAdd: true, _cancelPending: false, _editPending: false,
     }));
 
-    return [...localAdds, ...serverMerged].map(e => ({
-      ...e,
-      _isDJ: classifyDJ(e, djOverrides)
-    }));
+    return [...localAdds, ...serverMerged].map(e => ({ ...e, _isDJ: classifyDJ(e, djOverrides) }));
   }, [events, overridesTick, djOverrides, cacheInfo]);
 
   const _migratedRef = useRef(false);
@@ -2338,10 +2539,7 @@ function App() {
     if (!events.length || !Object.keys(tags).length) return;
     _migratedRef.current = true;
     const { migratedTags, count } = migrateTagIds(tags, allEvents);
-    if (count > 0) {
-      console.log('[BayShows] Migrated ' + count + ' tag IDs to current format');
-      saveTags(migratedTags);
-    }
+    if (count > 0) { console.log('[BayShows] Migrated ' + count + ' tag IDs'); saveTags(migratedTags); }
   }, [events, tags, allEvents]);
 
   const venueList = useMemo(() =>
@@ -2361,19 +2559,13 @@ function App() {
     return ids;
   }, [allEvents, driveUser]);
 
-  // ── Effective prefs: merge page-level and header-region overrides ──
-  // CLUB page: showDJ forced true.
-  // headerRegion != 'all': overrides prefs.regions with a single region.
   const effectivePrefs = useMemo(() => {
     let ep = { ...prefs };
-    // CLUB page: DJ events only, showDJ forced true
-    // EVENTS page: all events regardless of DJ status, showDJ forced true
     if (activePage === 'club' || activePage === 'events') ep = { ...ep, showDJ: true };
     if (headerRegion !== 'all') ep = { ...ep, regions: [headerRegion] };
     return ep;
   }, [prefs, activePage, headerRegion]);
 
-  // Filtered events
   const filtered = useMemo(() => {
     const today = todayStr();
     const q = searchQuery.trim().toLowerCase();
@@ -2381,28 +2573,15 @@ function App() {
     if (myChangesView) {
       return allEvents
         .filter(e => myChangedIds.has(e.id) && e.d >= today)
-        .sort((a, b) => {
-          if (a.d !== b.d) return a.d < b.d ? -1 : 1;
-          return midpointMins(a) - midpointMins(b);
-        });
+        .sort((a, b) => { if (a.d !== b.d) return a.d < b.d ? -1 : 1; return midpointMins(a) - midpointMins(b); });
     }
 
     return allEvents.filter(e => {
       if (!e.d || e.d < today) return false;
       if (hasEnded(e)) return false;
       if (!effectivePrefs.showHidden && hidden[e.id]) return false;
-
-      // Page-level DJ gating:
-      // SHOWS page:  hide DJ events unless showDJ is explicitly on
-      // CLUB page:   hide NON-DJ events
-      // EVENTS page: show everything (no DJ gating)
-      if (activePage === 'shows') {
-        if (e._isDJ && effectivePrefs.showDJ !== true) return false;
-      } else if (activePage === 'club') {
-        if (!e._isDJ) return false;
-      }
-      // activePage === 'events': no gating — all events pass
-
+      if (activePage === 'shows') { if (e._isDJ && effectivePrefs.showDJ !== true) return false; }
+      else if (activePage === 'club') { if (!e._isDJ) return false; }
       if (effectivePrefs.hideRecurring && e.rec) return false;
       if (effectivePrefs.recurringOnly && !e.rec) return false;
       if (effectivePrefs.freeOnly && !(e.p === '0' || e.p === 0 || e.pr === 'free')) return false;
@@ -2430,13 +2609,10 @@ function App() {
         if (typeof raw === 'number') {
           const d = new Date(raw);
           evDateStr = `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
-        } else {
-          evDateStr = String(raw).slice(0, 10);
-        }
+        } else { evDateStr = String(raw).slice(0, 10); }
         const today = todayStr();
-        if (effectivePrefs.recencyWindow === '1d') {
-          if (evDateStr !== today) return false;
-        } else if (effectivePrefs.recencyWindow === '7d') {
+        if (effectivePrefs.recencyWindow === '1d') { if (evDateStr !== today) return false; }
+        else if (effectivePrefs.recencyWindow === '7d') {
           const cutoff = new Date(); cutoff.setDate(cutoff.getDate() - 6);
           const cutoffStr = `${cutoff.getFullYear()}-${pad(cutoff.getMonth()+1)}-${pad(cutoff.getDate())}`;
           if (evDateStr < cutoffStr) return false;
@@ -2449,11 +2625,10 @@ function App() {
         if (!haystack.includes(q)) return false;
       }
       if (effectivePrefs.dateRange) {
-        if (effectivePrefs.dateRange === 'today') {
-          if (e.d !== today) return false;
-        } else if (effectivePrefs.dateRange === 'thisWeekend') {
+        const today = todayStr();
+        if (effectivePrefs.dateRange === 'today') { if (e.d !== today) return false; }
+        else if (effectivePrefs.dateRange === 'thisWeekend') {
           const [ey, em, ed] = e.d.split('-').map(Number);
-          const dow = new Date(ey, em - 1, ed).getDay();
           const now = new Date();
           const todayDow = now.getDay();
           const daysToFri = (5 - todayDow + 7) % 7 || 7;
@@ -2474,33 +2649,25 @@ function App() {
     });
   }, [allEvents, effectivePrefs, tags, tickets, hidden, searchQuery, myChangesView, myChangedIds, activePage, driveUser]);
 
-  // pageRegionTotal: denominator for the subtitle fraction.
-  // Counts events that pass the page+region gate only, ignoring all other filters.
-  // This gives "X/Y shows" where Y = all shows in this page×region slice.
   const pageRegionTotal = useMemo(() => {
     const today = todayStr();
     return allEvents.filter(e => {
       if (!e.d || e.d < today) return false;
       if (hasEnded(e)) return false;
       if (!effectivePrefs.showHidden && hidden[e.id]) return false;
-      // DJ gate (same as filtered)
-      if (activePage === 'shows') {
-        if (e._isDJ && effectivePrefs.showDJ !== true) return false;
-      } else if (activePage === 'club') {
-        if (!e._isDJ) return false;
-      }
-      // Region gate
+      if (activePage === 'shows') { if (e._isDJ && effectivePrefs.showDJ !== true) return false; }
+      else if (activePage === 'club') { if (!e._isDJ) return false; }
       if (effectivePrefs.regions && effectivePrefs.regions.length > 0 && !effectivePrefs.regions.includes(e.r)) return false;
       return true;
     }).length;
   }, [allEvents, effectivePrefs, hidden, activePage]);
 
   const savedCount = useMemo(() => {
-  const today = todayStr();
-  const futureIds = new Set(allEvents.filter(e => e.d >= today).map(e => e.id));
-  return Object.keys(tags).filter(id => futureIds.has(id)).length;
-}, [tags, allEvents]);
-  
+    const today = todayStr();
+    const futureIds = new Set(allEvents.filter(e => e.d >= today).map(e => e.id));
+    return Object.keys(tags).filter(id => futureIds.has(id)).length;
+  }, [tags, allEvents]);
+
   const grouped = useMemo(() => {
     const map = {};
     filtered.forEach(e => {
@@ -2517,10 +2684,7 @@ function App() {
 
   const jumpTo = (dayKey) => {
     if (!dayKey) return;
-    setTimeout(() => {
-      const el = dayRefs.current[dayKey];
-      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 50);
+    setTimeout(() => { const el = dayRefs.current[dayKey]; if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 50);
   };
 
   const toggleTag    = id => { const next = { ...tags }; if (next[id]) delete next[id]; else next[id] = Date.now(); saveTags(next); };
@@ -2534,14 +2698,9 @@ function App() {
     const idx = ov.edits.findIndex(ed => ed.event_id === event_id);
     const entry = { event_id, fields, submittedAt: now };
     if (idx >= 0) ov.edits[idx] = entry; else ov.edits.push(entry);
-    saveOverrides(ov);
-    setOverridesTick(t => t + 1);
-
+    saveOverrides(ov); setOverridesTick(t => t + 1);
     if (driveUser && COMMUNITY_ENDPOINT) {
-      try {
-        const tok = await getOrRefreshToken();
-        if (tok) await submitToServer(tok, { type: 'edit', event: { event_id, ...fields } });
-      } catch {}
+      try { const tok = await getOrRefreshToken(); if (tok) await submitToServer(tok, { type: 'edit', event: { event_id, ...fields } }); } catch {}
     }
   }, [driveUser]);
 
@@ -2550,53 +2709,35 @@ function App() {
     const ov = loadOverrides();
     if (!ov.cancels.find(c => c.event_id === event_id)) {
       ov.cancels.push({ event_id, submittedAt: now });
-      saveOverrides(ov);
-      setOverridesTick(t => t + 1);
+      saveOverrides(ov); setOverridesTick(t => t + 1);
     }
-
     if (driveUser && COMMUNITY_ENDPOINT) {
-      try {
-        const tok = await getOrRefreshToken();
-        if (tok) await submitToServer(tok, { type: 'cancel', event: { event_id } });
-      } catch {}
+      try { const tok = await getOrRefreshToken(); if (tok) await submitToServer(tok, { type: 'cancel', event: { event_id } }); } catch {}
     }
   }, [driveUser]);
 
   const doSwUpdate = useCallback(() => {
     const reg = window._swReg;
     if (!reg) { window.location.reload(); return; }
-    if (reg.waiting) {
-      reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-      return;
-    }
+    if (reg.waiting) { reg.waiting.postMessage({ type: 'SKIP_WAITING' }); return; }
     reg.update().then(() => {
-      if (reg.waiting) {
-        reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-      } else {
-        window.location.reload(true);
-      }
+      if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+      else window.location.reload(true);
     }).catch(() => window.location.reload(true));
   }, []);
 
-  // Active secondary filter count (for badge on Filters button)
-  // v17: now includes genres, subgenres, regions since they live in the panel
   const activeSecondaryCount = [
     prefs.freeOnly, prefs.allAgesOnly, prefs.showSaved, prefs.showTickets,
     prefs.showStarredNoTicket, prefs.showHidden, prefs.showDJ,
     prefs.hideRecurring, prefs.recurringOnly,
     prefs.timeBuckets && prefs.timeBuckets.length > 0,
     prefs.timeRange && (prefs.timeRange[0] > 0 || prefs.timeRange[1] < 1439),
-    !!prefs.recencyWindow,
-    !!prefs.dateRange,
+    !!prefs.recencyWindow, !!prefs.dateRange,
     prefs.genres && prefs.genres.length > 0,
     prefs.subgenres && prefs.subgenres.length > 0,
     prefs.regions && prefs.regions.length > 0,
   ].filter(Boolean).length;
 
-  // Subtitle text: "X/Y <noun> · [region] · cache · updated date"
-  // X = filtered.length (events passing all filters)
-  // Y = pageRegionTotal (events passing only page+region gate)
-  // When X === Y, show just X (no redundant fraction).
   const subtitleText = useMemo(() => {
     if (loading) return 'loading…';
     const noun = activePage === 'club' ? 'club nights' : activePage === 'events' ? 'events' : 'shows';
@@ -2607,8 +2748,7 @@ function App() {
       ? `${filtered.length} ${noun}`
       : `${filtered.length}/${pageRegionTotal} ${noun}`;
     const regionLabel = headerRegion !== 'all'
-      ? (HEADER_REGIONS.find(r => r.id === headerRegion) || {}).fullName || headerRegion
-      : null;
+      ? (HEADER_REGIONS.find(r => r.id === headerRegion) || {}).fullName || headerRegion : null;
     const parts = [countStr];
     if (regionLabel) parts.push(regionLabel);
     parts.push(cacheInfo.fromCache ? 'cached' : 'live');
@@ -2621,7 +2761,6 @@ function App() {
     React.createElement("style", null, ANIM_STYLE),
     React.createElement("div", { style: S.appInner },
 
-    // ── Update banner ──
     swUpdate && React.createElement("div", {
       style: { background: 'var(--accent)', color: 'var(--bg)', fontSize: '11px',
                fontWeight: 700, padding: '8px 16px', display: 'flex',
@@ -2633,12 +2772,10 @@ function App() {
       React.createElement("span", { style: { fontSize: '13px' } }, "↻")
     ),
 
-    // ── Header ──
     React.createElement("div", { style: S.header },
       React.createElement("div", { style: S.headerRow },
         React.createElement("div", { style: S.logo }, "♪"),
         React.createElement("div", { style: { flex: 1 } },
-          // v18: page switcher + region switcher in header
           React.createElement(PageSwitcher, {
             activePage, onPageChange: handlePageChange,
             activeRegion: headerRegion, onRegionChange: handleRegionChange,
@@ -2646,7 +2783,17 @@ function App() {
           React.createElement("div", { style: S.subtitle }, subtitleText)
         ),
         React.createElement("div", { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
-          React.createElement("button", { style: { ...S.actionBtn, color: prefs.showSaved ? 'var(--accent)' : 'var(--text3)' }, onClick: () => savePrefs({ ...prefs, showSaved: !prefs.showSaved }) }, "★"),
+          // ★ filter toggle
+          React.createElement("button", {
+            style: { ...S.actionBtn, color: prefs.showSaved ? 'var(--accent)' : 'var(--text3)' },
+            onClick: () => savePrefs({ ...prefs, showSaved: !prefs.showSaved })
+          }, "★"),
+          // ↑ share button — accent when there are saved shows, muted otherwise
+          React.createElement("button", {
+            title: "Share saved shows",
+            style: { ...S.actionBtn, color: savedCount > 0 ? 'var(--accent)' : 'var(--text3)', fontWeight: savedCount > 0 ? 700 : 400 },
+            onClick: () => setShowShare(true)
+          }, "↑"),
           React.createElement("button", { style: S.actionBtn, onClick: () => setShowAdd(true) }, "+"),
           React.createElement("button", { style: { ...S.refreshBtn, opacity: refreshing ? 0.5 : 1 }, onClick: () => load(true), disabled: refreshing }, refreshing ? '↻…' : '↻'),
           driveUser
@@ -2669,7 +2816,6 @@ function App() {
               }))
         )
       ),
-      // View controls row
       React.createElement("div", { style: { display: 'flex', gap: '8px', marginTop: '8px', alignItems: 'center' } },
         React.createElement("div", { style: S.sectionToggle },
           driveUser && React.createElement("button", {
@@ -2680,12 +2826,7 @@ function App() {
         ),
         React.createElement("button", {
           style: { ...S.actionBtn, fontSize: '9px', color: activeSecondaryCount > 0 || searchQuery || headerRegion !== 'all' ? 'var(--accent)' : 'var(--text3)' },
-          onClick: () => {
-            savePrefs({ ...PREFS_DEFAULTS });
-            setSearchQuery('');
-            setMyChangesView(false);
-            setHeaderRegion('all');
-          }
+          onClick: () => { savePrefs({ ...PREFS_DEFAULTS }); setSearchQuery(''); setMyChangesView(false); setHeaderRegion('all'); }
         }, "clear filters"),
         React.createElement("button", {
           style: {
@@ -2693,20 +2834,17 @@ function App() {
             border: `1px solid ${showMoreFilters || activeSecondaryCount > 0 ? 'var(--accent)' : 'var(--border)'}`,
             color: showMoreFilters || activeSecondaryCount > 0 ? 'var(--bg)' : 'var(--text2)',
             background: showMoreFilters || activeSecondaryCount > 0 ? 'var(--accent)' : 'transparent',
-            whiteSpace: 'nowrap', letterSpacing: '0.05em',
-            marginLeft: 'auto',
+            whiteSpace: 'nowrap', letterSpacing: '0.05em', marginLeft: 'auto',
           },
           onClick: () => setShowMoreFilters(v => !v)
         }, `Filters${activeSecondaryCount > 0 ? ` (${activeSecondaryCount})` : ''} ${showMoreFilters ? '▴' : '▾'}`)
       )
     ),
 
-    // ── Search bar ──
     React.createElement("div", { style: S.searchBar },
       React.createElement("div", { style: S.searchWrap },
         React.createElement("input", {
-          style: S.searchInput,
-          type: 'text',
+          style: S.searchInput, type: 'text',
           placeholder: activePage === 'club' ? '🔍 Search DJs, clubs, promoters…'
             : activePage === 'events' ? '🔍 Search all events…'
             : '🔍 Search artists, venues, tags…',
@@ -2714,29 +2852,24 @@ function App() {
           onChange: e => setSearchQuery(e.target.value)
         }),
         searchQuery && React.createElement("button", {
-          style: S.searchClear,
-          onClick: () => setSearchQuery(''),
-          'aria-label': 'Clear search'
+          style: S.searchClear, onClick: () => setSearchQuery(''), 'aria-label': 'Clear search'
         }, "×")
       )
     ),
 
-    // ── More Filters Panel ──
     showMoreFilters && React.createElement(React.Fragment, null,
       React.createElement("div", {
         style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 199, backdropFilter: 'blur(2px)' },
         onClick: () => setShowMoreFilters(false)
       }),
       React.createElement(MoreFiltersPanel, {
-        prefs, savePrefs,
-        headerRegion,
+        prefs, savePrefs, headerRegion,
         onClose: () => setShowMoreFilters(false)
       })
     ),
 
     showInstall && React.createElement(InstallBanner, { onDismiss: () => setShowInstall(false) }),
 
-    // ── Main scroll area ──
     React.createElement("div", { style: S.scroll, ref: scrollRef },
       loading && React.createElement("div", { style: S.loadingWrap },
         React.createElement("div", { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
@@ -2755,11 +2888,9 @@ function App() {
       ),
       !loading && dayKeys.length === 0 && React.createElement("div", { style: S.emptyState },
         React.createElement("div", null,
-          activePage === 'club'
-            ? "No club nights found. Check back after the nightly rebuild."
-            : activePage === 'events'
-            ? "No events match your filters."
-            : "No shows match your filters."
+          activePage === 'club' ? "No club nights found. Check back after the nightly rebuild."
+          : activePage === 'events' ? "No events match your filters."
+          : "No shows match your filters."
         ),
         React.createElement("button", {
           style: { ...S.actionBtn, marginTop: '12px', color: 'var(--accent)' },
@@ -2773,8 +2904,7 @@ function App() {
         const count = Object.values(timeBuckets).flat().length;
 
         return React.createElement("div", {
-          key: day,
-          style: S.dayGroup,
+          key: day, style: S.dayGroup,
           ref: el => { if (el) dayRefs.current[day] = el; }
         },
           React.createElement("div", {
@@ -2796,13 +2926,10 @@ function App() {
               React.createElement("div", { style: S.timeDivider }, timeBucketLabel[tb]),
               timeBuckets[tb].map((event, i) =>
                 React.createElement(EventCard, {
-                  key: event.id,
-                  event: event,
+                  key: event.id, event,
                   tags, tickets, hidden, djOverrides, tagIndex, snap,
-                  onToggleTag: toggleTag,
-                  onToggleTicket: toggleTicket,
-                  onHide: hideEvent,
-                  onToggleDJ: toggleDJ,
+                  onToggleTag: toggleTag, onToggleTicket: toggleTicket,
+                  onHide: hideEvent, onToggleDJ: toggleDJ,
                   onArtistClick: (name) => setArtistPanel({ name }),
                   onVenueClick: (name) => setVenuePanel(name),
                   onEdit: (ev) => setEditingEvent(ev),
@@ -2815,7 +2942,6 @@ function App() {
       })
     ),
 
-    // ── Status bar ──
     React.createElement("div", { style: S.statusBar },
       cacheInfo && React.createElement(React.Fragment, null,
         React.createElement("span", null, cacheInfo.fromCache ? '◌ cached' : '● live'),
@@ -2826,10 +2952,8 @@ function App() {
       driveSyncMsg && React.createElement("span", { style: { color: 'var(--accent)', fontSize: '10px' } }, driveSyncMsg),
       React.createElement("button", {
         title: "Check for app update",
-        style: { fontSize: '10px', color: 'var(--text3)', border: '1px solid var(--border2)',
-                 borderRadius: 'var(--radius)', padding: '1px 6px', letterSpacing: '0.04em',
-                 background: swUpdate ? 'var(--accent)22' : 'transparent',
-                 color: swUpdate ? 'var(--accent)' : 'var(--text3)' },
+        style: { fontSize: '10px', border: '1px solid var(--border2)', borderRadius: 'var(--radius)', padding: '1px 6px', letterSpacing: '0.04em',
+                 background: swUpdate ? 'var(--accent)22' : 'transparent', color: swUpdate ? 'var(--accent)' : 'var(--text3)' },
         onClick: doSwUpdate
       }, swUpdate ? '↑ update' : '↻ reload'),
       React.createElement("span", { style: { marginLeft: 'auto', color: 'var(--text3)' } }, savedCount, " saved",
@@ -2841,49 +2965,34 @@ function App() {
 
     // ── Modals ──
     artistPanel && React.createElement(ArtistPanel, {
-      artistName:    artistPanel.name,
-      events:        allEvents,
-      artistLinks:   artistLinks,
-      tags,
-      tickets,
-      tagIndex,
-      onToggleTag:   toggleTag,
-      onToggleTicket:toggleTicket,
-      onHide:        hideEvent,
-      onVenueClick:  (vname) => {
+      artistName: artistPanel.name, events: allEvents, artistLinks,
+      tags, tickets, tagIndex,
+      onToggleTag: toggleTag, onToggleTicket: toggleTicket, onHide: hideEvent,
+      onVenueClick: (vname) => {
         setPanelHistory(h => [...h, { type: 'artist', value: artistPanel }]);
-        setArtistPanel(null);
-        setVenuePanel(vname);
+        setArtistPanel(null); setVenuePanel(vname);
       },
       onBack: panelHistory.length > 0 ? () => {
         const prev = panelHistory[panelHistory.length - 1];
         setPanelHistory(h => h.slice(0, -1));
-        setArtistPanel(null);
-        setVenuePanel(null);
+        setArtistPanel(null); setVenuePanel(null);
         if (prev.type === 'venue') setVenuePanel(prev.value);
         else if (prev.type === 'artist') setArtistPanel(prev.value);
       } : null,
       onClose: () => { setArtistPanel(null); setPanelHistory([]); }
     }),
     venuePanel && React.createElement(VenuePanel, {
-      venueName:     venuePanel,
-      events:        allEvents,
-      tags,
-      tagIndex,
-      tickets,
-      onToggleTag:   toggleTag,
-      onToggleTicket:toggleTicket,
-      onHide:        hideEvent,
+      venueName: venuePanel, events: allEvents,
+      tags, tagIndex, tickets,
+      onToggleTag: toggleTag, onToggleTicket: toggleTicket, onHide: hideEvent,
       onArtistClick: (name) => {
         setPanelHistory(h => [...h, { type: 'venue', value: venuePanel }]);
-        setVenuePanel(null);
-        setArtistPanel({ name });
+        setVenuePanel(null); setArtistPanel({ name });
       },
       onBack: panelHistory.length > 0 ? () => {
         const prev = panelHistory[panelHistory.length - 1];
         setPanelHistory(h => h.slice(0, -1));
-        setArtistPanel(null);
-        setVenuePanel(null);
+        setArtistPanel(null); setVenuePanel(null);
         if (prev.type === 'venue') setVenuePanel(prev.value);
         else if (prev.type === 'artist') setArtistPanel(prev.value);
       } : null,
@@ -2892,8 +3001,7 @@ function App() {
     showAdd && React.createElement(AddModal, {
       onSave: e => { saveManual([e, ...manual]); },
       onClose: () => setShowAdd(false),
-      driveUser,
-      venueList,
+      driveUser, venueList,
     }),
     editingEvent && React.createElement(EditModal, {
       event: editingEvent,
@@ -2901,6 +3009,10 @@ function App() {
       onSubmitCancel: submitCancel,
       onToggleDJ: toggleDJ,
       onClose: () => setEditingEvent(null),
+    }),
+    showShare && React.createElement(ShareModal, {
+      allEvents, tags, tagIndex,
+      onClose: () => setShowShare(false),
     }),
   );
 }
