@@ -1976,7 +1976,7 @@ function buildShareHTML(savedEvents) {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Bay Shows — Saved Shows</title>
+<title>Bay Shows — Current View</title>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&display=swap" rel="stylesheet">
 <style>
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -2013,7 +2013,7 @@ function buildShareHTML(savedEvents) {
 </style>
 </head>
 <body>
-<h1>♪ Bay Shows — Saved</h1>
+<h1>♪ Bay Shows</h1>
 <div class="subtitle">Generated ${generatedDate} · ${count} show${count !== 1 ? 's' : ''}</div>
 ${rows}
 </body>
@@ -2030,7 +2030,7 @@ function buildShareText(savedEvents) {
   });
   const days = Object.keys(grouped).sort();
 
-  const lines = [`Bay Shows — Saved (${new Date().toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })})\n`];
+  const lines = [`Bay Shows (${new Date().toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })})\n`];
 
   days.forEach(day => {
     lines.push(`── ${dateLabel(day)} ──`);
@@ -2063,19 +2063,9 @@ function buildShareText(savedEvents) {
 }
 
 // ── ShareModal ────────────────────────────────────────────────────
-function ShareModal({ allEvents, tags, tagIndex, onClose }) {
-  const today = todayStr();
-
-  const savedEvents = useMemo(() =>
-    allEvents
-      .filter(e => e.d >= today && !e._cancelled && isTagged(e, tags, tagIndex))
-      .sort((a, b) => {
-        if (a.d !== b.d) return a.d < b.d ? -1 : 1;
-        return effectiveStartMins(a) - effectiveStartMins(b);
-      }),
-    [allEvents, tags, tagIndex]
-  );
-
+// Shares whatever `events` array is passed in — the caller decides
+// what to include (filtered view, saved-only, etc.).
+function ShareModal({ events: savedEvents, onClose }) {
   const [copyState, setCopyState] = useState('idle'); // 'idle' | 'copied' | 'error'
 
   useEffect(() => {
@@ -2142,11 +2132,11 @@ function ShareModal({ allEvents, tags, tagIndex, onClose }) {
       // ── Header ──
       React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '10px', flexShrink: 0 } },
         React.createElement("div", null,
-          React.createElement("div", { style: S.modalTitle }, "Share Saved Shows"),
+          React.createElement("div", { style: S.modalTitle }, "Share Current View"),
           React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', marginTop: '3px', letterSpacing: '0.04em' } },
             savedEvents.length === 0
-              ? 'No starred upcoming shows'
-              : `${savedEvents.length} upcoming show${savedEvents.length !== 1 ? 's' : ''} starred`
+              ? 'No events in current view'
+              : `${savedEvents.length} event${savedEvents.length !== 1 ? 's' : ''} in current view`
           )
         ),
         React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px', flexShrink: 0 }, onClick: onClose }, "×")
@@ -2192,8 +2182,8 @@ function ShareModal({ allEvents, tags, tagIndex, onClose }) {
         ? React.createElement("div", {
             style: { color: 'var(--text3)', fontSize: '12px', padding: '32px 0 16px', textAlign: 'center', letterSpacing: '0.06em', lineHeight: 2, flex: 1 }
           },
-            "No starred upcoming shows.",
-            React.createElement("div", { style: { fontSize: '10px', marginTop: '4px', color: 'var(--text3)' } }, "Tap ☆ on any event to save it.")
+            "No events in current view.",
+            React.createElement("div", { style: { fontSize: '10px', marginTop: '4px', color: 'var(--text3)' } }, "Adjust your filters to add events.")
           )
         : React.createElement("div", {
             style: {
@@ -3011,7 +3001,7 @@ function App() {
       onClose: () => setEditingEvent(null),
     }),
     showShare && React.createElement(ShareModal, {
-      allEvents, tags, tagIndex,
+      events: filtered,
       onClose: () => setShowShare(false),
     }),
   );
