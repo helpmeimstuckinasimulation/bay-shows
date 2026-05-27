@@ -53,14 +53,16 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.2
+// BAY SHOWS PWA  v19.3
 //
-// Changes vs v19:
-//   - ShareModal: new component + helpers (buildShareHTML, buildShareText).
-//     Opens via ↑ button next to ★ in header.
-//     Shows a clean preview of all starred upcoming shows.
-//     Two actions: "Copy as text" (clipboard) and "Open / Print ↗"
-//     (opens a standalone printable HTML page in a new tab via blob URL).
+// Changes vs v19.2:
+//   - Added OTHER_ET_TYPES constant for non-music event types
+//     (comedy, film, sports, karaoke, happy_hour).
+//   - Added 'other' page (BAY OTHER) between CLUB and EVENTS.
+//   - SHOWS page: excludes OTHER_ET_TYPES (they were already rare
+//     in practice but now explicitly filtered).
+//   - OTHER page: shows only OTHER_ET_TYPES events.
+//   - EVENTS page: unchanged — shows all event types.
 // ─────────────────────────────────────────────────────────────────
 
 const {
@@ -92,6 +94,8 @@ const EB_DJ_SOURCES = new Set([
   'crybaby','monarch','1015folsom','publicworks','halcyon','audio',
   'torch','trapsoul','15utah',
 ]);
+
+const OTHER_ET_TYPES = new Set(['comedy', 'film', 'sports', 'karaoke', 'happy_hour']);
 
 const _driveFileIds = (() => {
   try { return JSON.parse(localStorage.getItem(GDRIVE_FILEID_KEY) || '{}'); } catch { return {}; }
@@ -998,8 +1002,31 @@ function EventLinks({ event }) {
   );
 }
 
+// ── ET badge helper ───────────────────────────────────────────────
+// Returns a badge element for non-music event types shown on OTHER page.
+const ET_LABELS = {
+  comedy:     { label: 'Comedy',    color: '#ca8a04' },
+  film:       { label: 'Film',      color: '#0891b2' },
+  sports:     { label: 'Sports',    color: '#16a34a' },
+  karaoke:    { label: 'Karaoke',   color: '#db2777' },
+  happy_hour: { label: 'Happy Hr',  color: '#7c3aed' },
+};
+
+function EtBadge({ et }) {
+  const def = ET_LABELS[et];
+  if (!def) return null;
+  return React.createElement("span", {
+    style: {
+      display: 'inline-block', fontSize: '8px', padding: '1px 4px',
+      borderRadius: '2px', background: def.color + '22', color: def.color,
+      border: `1px solid ${def.color}44`, letterSpacing: '0.05em',
+      verticalAlign: 'middle', lineHeight: '1.4', flexShrink: 0,
+    }
+  }, def.label);
+}
+
 // ── EventCard ─────────────────────────────────────────────────────
-function EventCard({ event, tags, tickets, hidden, djOverrides, tagIndex, snap, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit, driveUser }) {
+function EventCard({ event, tags, tickets, hidden, djOverrides, tagIndex, snap, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit, driveUser, showEtBadge }) {
   const tagged = isTagged(event, tags, tagIndex);
   const hasTicket = tickets && tickets[event.id];
   const isHidden = hidden && hidden[event.id];
@@ -1059,10 +1086,14 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, tagIndex, snap, 
                 }, artist)
               )
             ),
-        genreBadges.map((g, gi) =>
+        // Show et badge on OTHER page or EVENTS page; suppress on SHOWS/CLUB
+        showEtBadge && event.et && OTHER_ET_TYPES.has(event.et) &&
+          React.createElement(EtBadge, { et: event.et }),
+        // Only show music genre badges for non-other events
+        !OTHER_ET_TYPES.has(event.et) && genreBadges.map((g, gi) =>
           React.createElement("span", { key: `g${gi}`, style: inlineBadge(g.color) }, g.label)
         ),
-        sgText && React.createElement("span", { style: inlineBadge('#888899') }, sgText),
+        !OTHER_ET_TYPES.has(event.et) && sgText && React.createElement("span", { style: inlineBadge('#888899') }, sgText),
         newEvent && React.createElement("span", { style: inlineBadge('var(--accent)') }, "NEW"),
         isDJ && React.createElement("span", { style: inlineBadge('#5b6cff') }, "DJ"),
         event.rec && React.createElement("span", { style: inlineBadge('#888855') }, "recurring"),
@@ -1876,6 +1907,7 @@ function InstallBanner({ onDismiss }) {
 const PAGES = [
   { id: 'shows',  label: 'SHOWS'  },
   { id: 'club',   label: 'CLUB'   },
+  { id: 'other',  label: 'OTHER'  },
   { id: 'events', label: 'EVENTS' },
 ];
 
@@ -1925,7 +1957,6 @@ function PageSwitcher({ activePage, onPageChange, activeRegion, onRegionChange }
 }
 
 // ── buildShareHTML ────────────────────────────────────────────────
-// Generates a standalone printable HTML page from starred events.
 function buildShareHTML(savedEvents) {
   const grouped = {};
   savedEvents.forEach(e => {
@@ -2021,7 +2052,6 @@ ${rows}
 }
 
 // ── buildShareText ────────────────────────────────────────────────
-// Plain-text version for copy-to-clipboard.
 function buildShareText(savedEvents) {
   const grouped = {};
   savedEvents.forEach(e => {
@@ -2063,10 +2093,8 @@ function buildShareText(savedEvents) {
 }
 
 // ── ShareModal ────────────────────────────────────────────────────
-// Shares whatever `events` array is passed in — the caller decides
-// what to include (filtered view, saved-only, etc.).
 function ShareModal({ events: savedEvents, onClose }) {
-  const [copyState, setCopyState] = useState('idle'); // 'idle' | 'copied' | 'error'
+  const [copyState, setCopyState] = useState('idle');
 
   useEffect(() => {
     const h = e => { if (e.key === 'Escape') onClose(); };
@@ -2080,7 +2108,6 @@ function ShareModal({ events: savedEvents, onClose }) {
       await navigator.clipboard.writeText(text);
       setCopyState('copied');
     } catch {
-      // Fallback for mobile browsers without clipboard API
       const ta = document.createElement('textarea');
       ta.value = text;
       ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0;';
@@ -2098,10 +2125,8 @@ function ShareModal({ events: savedEvents, onClose }) {
     const blob = new Blob([html], { type: 'text/html' });
     const url = URL.createObjectURL(blob);
     const win = window.open(url, '_blank');
-    // Revoke after the tab has loaded it
     setTimeout(() => URL.revokeObjectURL(url), 90000);
     if (!win) {
-      // Fallback: trigger download if popup blocked
       const a = document.createElement('a');
       a.href = url; a.download = 'bay-shows-saved.html';
       document.body.appendChild(a); a.click();
@@ -2109,7 +2134,6 @@ function ShareModal({ events: savedEvents, onClose }) {
     }
   };
 
-  // Group for preview
   const previewGrouped = useMemo(() => {
     const map = {};
     savedEvents.forEach(e => { if (!map[e.d]) map[e.d] = []; map[e.d].push(e); });
@@ -2129,7 +2153,6 @@ function ShareModal({ events: savedEvents, onClose }) {
       },
       onClick: e => e.stopPropagation()
     },
-      // ── Header ──
       React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '10px', flexShrink: 0 } },
         React.createElement("div", null,
           React.createElement("div", { style: S.modalTitle }, "Share Current View"),
@@ -2141,10 +2164,7 @@ function ShareModal({ events: savedEvents, onClose }) {
         ),
         React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px', flexShrink: 0 }, onClick: onClose }, "×")
       ),
-
-      // ── Action buttons ──
       React.createElement("div", { style: { display: 'flex', gap: '8px', marginBottom: '12px', flexShrink: 0 } },
-        // Copy as text
         React.createElement("button", {
           style: {
             flex: 1, fontSize: '11px', fontWeight: 700, padding: '9px 10px',
@@ -2163,7 +2183,6 @@ function ShareModal({ events: savedEvents, onClose }) {
           copyState === 'error'  ? '✗ Failed'  :
           'Copy as text'
         ),
-        // Open / print HTML
         React.createElement("button", {
           style: {
             flex: 1, fontSize: '11px', fontWeight: 700, padding: '9px 10px',
@@ -2176,8 +2195,6 @@ function ShareModal({ events: savedEvents, onClose }) {
           disabled: savedEvents.length === 0,
         }, 'Open / Print ↗')
       ),
-
-      // ── Preview list ──
       savedEvents.length === 0
         ? React.createElement("div", {
             style: { color: 'var(--text3)', fontSize: '12px', padding: '32px 0 16px', textAlign: 'center', letterSpacing: '0.06em', lineHeight: 2, flex: 1 }
@@ -2229,8 +2246,6 @@ function ShareModal({ events: savedEvents, onClose }) {
               )
             )
           ),
-
-      // ── Close ──
       React.createElement("button", {
         style: { ...S.btnSecondary, marginTop: '10px', flexShrink: 0 },
         onClick: onClose
@@ -2570,8 +2585,15 @@ function App() {
       if (!e.d || e.d < today) return false;
       if (hasEnded(e)) return false;
       if (!effectivePrefs.showHidden && hidden[e.id]) return false;
-      if (activePage === 'shows') { if (e._isDJ && effectivePrefs.showDJ !== true) return false; }
-      else if (activePage === 'club') { if (!e._isDJ) return false; }
+      if (activePage === 'shows') {
+        if (e._isDJ && effectivePrefs.showDJ !== true) return false;
+        if (OTHER_ET_TYPES.has(e.et)) return false;
+      } else if (activePage === 'club') {
+        if (!e._isDJ) return false;
+      } else if (activePage === 'other') {
+        if (!OTHER_ET_TYPES.has(e.et)) return false;
+      }
+      // 'events' page: no et filter — show everything
       if (effectivePrefs.hideRecurring && e.rec) return false;
       if (effectivePrefs.recurringOnly && !e.rec) return false;
       if (effectivePrefs.freeOnly && !(e.p === '0' || e.p === 0 || e.pr === 'free')) return false;
@@ -2645,8 +2667,14 @@ function App() {
       if (!e.d || e.d < today) return false;
       if (hasEnded(e)) return false;
       if (!effectivePrefs.showHidden && hidden[e.id]) return false;
-      if (activePage === 'shows') { if (e._isDJ && effectivePrefs.showDJ !== true) return false; }
-      else if (activePage === 'club') { if (!e._isDJ) return false; }
+      if (activePage === 'shows') {
+        if (e._isDJ && effectivePrefs.showDJ !== true) return false;
+        if (OTHER_ET_TYPES.has(e.et)) return false;
+      } else if (activePage === 'club') {
+        if (!e._isDJ) return false;
+      } else if (activePage === 'other') {
+        if (!OTHER_ET_TYPES.has(e.et)) return false;
+      }
       if (effectivePrefs.regions && effectivePrefs.regions.length > 0 && !effectivePrefs.regions.includes(e.r)) return false;
       return true;
     }).length;
@@ -2730,7 +2758,10 @@ function App() {
 
   const subtitleText = useMemo(() => {
     if (loading) return 'loading…';
-    const noun = activePage === 'club' ? 'club nights' : activePage === 'events' ? 'events' : 'shows';
+    const noun = activePage === 'club' ? 'club nights'
+      : activePage === 'other' ? 'other events'
+      : activePage === 'events' ? 'events'
+      : 'shows';
     if (!cacheInfo) return `${filtered.length} ${noun}`;
     const builtAt = cacheInfo.meta && cacheInfo.meta.built_at
       ? new Date(cacheInfo.meta.built_at).toLocaleDateString([], { month: 'short', day: 'numeric' }) : null;
@@ -2746,6 +2777,9 @@ function App() {
     if (builtAt) parts.push('updated ' + builtAt);
     return parts.join(' · ');
   }, [loading, cacheInfo, filtered.length, pageRegionTotal, activePage, headerRegion]);
+
+  // Determine whether to show et badges (only on 'other' and 'events' pages)
+  const showEtBadge = activePage === 'other' || activePage === 'events';
 
   return React.createElement("div", { style: S.app },
     React.createElement("style", null, ANIM_STYLE),
@@ -2773,12 +2807,10 @@ function App() {
           React.createElement("div", { style: S.subtitle }, subtitleText)
         ),
         React.createElement("div", { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
-          // ★ filter toggle
           React.createElement("button", {
             style: { ...S.actionBtn, color: prefs.showSaved ? 'var(--accent)' : 'var(--text3)' },
             onClick: () => savePrefs({ ...prefs, showSaved: !prefs.showSaved })
           }, "★"),
-          // ↑ share button — accent when there are saved shows, muted otherwise
           React.createElement("button", {
             title: "Share saved shows",
             style: { ...S.actionBtn, color: savedCount > 0 ? 'var(--accent)' : 'var(--text3)', fontWeight: savedCount > 0 ? 700 : 400 },
@@ -2835,7 +2867,8 @@ function App() {
       React.createElement("div", { style: S.searchWrap },
         React.createElement("input", {
           style: S.searchInput, type: 'text',
-          placeholder: activePage === 'club' ? '🔍 Search DJs, clubs, promoters…'
+          placeholder: activePage === 'club'   ? '🔍 Search DJs, clubs, promoters…'
+            : activePage === 'other'  ? '🔍 Search comedy, film, sports, karaoke…'
             : activePage === 'events' ? '🔍 Search all events…'
             : '🔍 Search artists, venues, tags…',
           value: searchQuery,
@@ -2866,7 +2899,8 @@ function App() {
           [0, 200, 400].map(delay => React.createElement("div", { key: delay, style: { ...S.loadingDot, animationDelay: `${delay}ms` } }))
         ),
         React.createElement("div", null,
-          activePage === 'club' ? "fetching bay area club nights…"
+          activePage === 'club'   ? "fetching bay area club nights…"
+          : activePage === 'other'  ? "fetching bay area comedy, film & sports…"
           : activePage === 'events' ? "fetching all bay area events…"
           : "fetching bay area shows…"
         )
@@ -2878,7 +2912,8 @@ function App() {
       ),
       !loading && dayKeys.length === 0 && React.createElement("div", { style: S.emptyState },
         React.createElement("div", null,
-          activePage === 'club' ? "No club nights found. Check back after the nightly rebuild."
+          activePage === 'club'   ? "No club nights found. Check back after the nightly rebuild."
+          : activePage === 'other'  ? "No comedy, film, sports or other events match your filters."
           : activePage === 'events' ? "No events match your filters."
           : "No shows match your filters."
         ),
@@ -2923,7 +2958,7 @@ function App() {
                   onArtistClick: (name) => setArtistPanel({ name }),
                   onVenueClick: (name) => setVenuePanel(name),
                   onEdit: (ev) => setEditingEvent(ev),
-                  driveUser,
+                  driveUser, showEtBadge,
                 })
               )
             )
