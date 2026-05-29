@@ -95,7 +95,7 @@ const EB_DJ_SOURCES = new Set([
   'torch','trapsoul','15utah',
 ]);
 
-const OTHER_ET_TYPES = new Set(['comedy', 'film', 'sports', 'karaoke', 'happy_hour']);
+const OTHER_ET_TYPES = new Set(['comedy', 'film', 'sports', 'karaoke', 'happy_hour','other']);
 
 const _driveFileIds = (() => {
   try { return JSON.parse(localStorage.getItem(GDRIVE_FILEID_KEY) || '{}'); } catch { return {}; }
