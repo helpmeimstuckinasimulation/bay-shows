@@ -492,6 +492,7 @@ function classifyDJ(event, djOverrides) {
   if (override === 'dj')   return true;
   if (event.dj === true) return true;
   if (event.s && EB_DJ_SOURCES.has(event.s)) return true;
+  if (event.et === 'dj') return true;
   return event.s === '19hz';
 }
 
