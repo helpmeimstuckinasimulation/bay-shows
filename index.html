@@ -330,7 +330,11 @@ function parseTagId(tagId) {
   if (!tagId) return null;
   const m = tagId.match(/^(riotlist|19hz)-(\d{4}-\d{2}-\d{2})-(.+)$/);
   if (!m) return null;
-  return { date: m[2], venueKey: stripAlnum(m[3]) };
+  // Strip artist tiebreaker (appended with '--' separator) before extracting venue key
+  const venueArtist = m[3];
+  const ddIdx = venueArtist.indexOf('--');
+  const venuePart = ddIdx >= 0 ? venueArtist.slice(0, ddIdx) : venueArtist;
+  return { date: m[2], venueKey: stripAlnum(venuePart) };
 }
 
 function eventVenueKey(event) {
