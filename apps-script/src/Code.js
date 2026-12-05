@@ -1,5 +1,16 @@
 /**
- * bay_shows_builder.gs  v2.24
+ * bay_shows_builder.gs  v2.27
+ *
+ * CHANGES IN v2.27:
+ *   - The List now comes from foopee.com (fetchFoopee/parseFoopeeByDate);
+ *     riotlist.com is Cloudflare-challenged and is only a fallback.
+ *   - testFoopee(): manual parser check.
+ *
+ * CHANGES IN v2.26:
+ *   - parseParamount(): rewritten for the current carbonhouse markup (keys on
+ *     /events/detail/ links and "Mon. D | YYYY" dates, not <article class="event">).
+ *   - fetchUrl(): logs Cloudflare managed challenges explicitly (riotlist.com/sf).
+ *   - probeListSources(): new manual diagnostic for riotlist / The List candidates.
  *
  * CHANGES IN v2.22 vs v2.21:
  *   - fetchUrl(): upgraded User-Agent to full Chrome desktop string (riotlist.com
@@ -816,10 +827,10 @@ function validRegions(){const regions=[''];REGION_MAP.forEach(function(entry){re
 const REGION_MAP = [
   [['san francisco','sf','soma','mission','castro','haight','richmond district','sunset','noe valley','fillmore','tenderloin','south of market'],'SF'],
   [['oakland','berkeley','alameda','emeryville','el cerrito','richmond','albany','kensington','piedmont','castro valley','san lorenzo','hayward','fremont','san leandro','union city','newark','livermore','pleasanton','dublin','concord','walnut creek','pleasant hill','antioch','pittsburg','brentwood','orinda','moraga','lafayette'],'East Bay'],
-  [['san jose','palo alto','sunnyvale','campbell','santa clara','milpitas','cupertino','los altos','mountain view','menlo park','redwood city','stanford','san mateo','woodside','los gatos','morgan hill','gilroy','milpitas','saratoga'],'Peninsula/South Bay'],
-  [['marin','novato','sebastopol','santa rosa','petaluma','san rafael','corte madera','mill valley','sausalito','bolinas','fairfax','san anselmo','tiburon','inverness'],'North Bay'],
+  [['san jose','palo alto','sunnyvale','campbell','santa clara','milpitas','cupertino','los altos','mountain view','menlo park','redwood city','stanford','san mateo','woodside','los gatos','morgan hill','gilroy','milpitas','saratoga','pacifica','half moon bay'],'Peninsula/South Bay'],
+  [['marin','novato','sebastopol','santa rosa','petaluma','san rafael','corte madera','mill valley','sausalito','bolinas','fairfax','san anselmo','tiburon','inverness','point reyes','vallejo','fairfield','benicia','cotati'],'North Bay'],
   [['sacramento','west sacramento','davis','folsom','roseville','elk grove','rancho cordova'],'Sacramento'],
-  [['santa cruz','capitola'],'Santa Cruz'],
+  [['santa cruz','capitola','felton','soquel','aptos'],'Santa Cruz'],
   [['fresno'],'Fresno'],
   [['chico'],'Chico'],
   [['american canyon','napa','sonoma'],'Napa/Sonoma'],
@@ -945,10 +956,10 @@ function migrateFromCommunitySheet(){var folder=DriveApp.getFolderById(FOLDER_ID
 // All MB lookups run in backfillMusicBrainz() on its own 4-hour trigger.
 function buildBayShows() {
   const today = formatLocalDate(new Date());
-  Logger.log('buildBayShows v2.24 start ' + today);
+  Logger.log('buildBayShows v2.27 start ' + today);
 
   // 1. Fetch sources
-  const rlHtml        = fetchUrl(RL_URL);
+  const rlList        = fetchListRaw();   // v2.27: foopee (The List), riotlist fallback
   const hzHtml        = fetchUrl(HZ_URL);
   const yoshisHtml    = fetchUrl(YOSHIS_URL);
   const paramountHtml = fetchUrl(PARAMOUNT_URL);
@@ -961,22 +972,22 @@ function buildBayShows() {
 
   // 1b. Log fetch results explicitly (v2.23)
   Logger.log('fetchUrl results: ' +
-    'rl='       + (rlHtml        ? rlHtml.length        + 'b' : 'FAIL') +
+    'rl='       + (rlList.length ? rlList.length + 'ev' : 'FAIL') +
     ' hz='      + (hzHtml        ? hzHtml.length        + 'b' : 'FAIL') +
     ' yoshis='  + (yoshisHtml    ? yoshisHtml.length    + 'b' : 'FAIL') +
     ' paramount='+(paramountHtml ? paramountHtml.length + 'b' : 'FAIL'));
 
-  if (!rlHtml && !hzHtml) { Logger.log('Both primary fetches failed – aborting'); return; }
+  if (!rlList.length && !hzHtml) { Logger.log('Both primary fetches failed – aborting'); return; }
 
   // 2. Parse primary sources
-  const rlRaw        = rlHtml        ? consolidateRiotlist(parseRiotlist(rlHtml))         : [];
+  const rlRaw        = rlList.length ? consolidateRiotlist(rlList) : [];
   const hzParsed     = hzHtml        ? parse19hz(hzHtml)             : { oneOff: [], recurring: [] };
   const yoshisRaw    = yoshisHtml    ? parseYoshis(yoshisHtml)       : [];
   const paramountRaw = paramountHtml ? parseParamount(paramountHtml) : [];
   if (paramountHtml && paramountHtml.length > 10000 && paramountRaw.length === 0) {
     Logger.log('WARNING: parseParamount returned 0 events despite ' +
                paramountHtml.length + 'b of content — site HTML structure ' +
-               'may have changed. Check <article class="event"> selector.');
+               'may have changed. parseParamount keys on /events/detail/ links + "Mon. D | YYYY" dates.');
   }
   const tmRaw        = tmEvents      ? tmEvents : [];
   const sgRaw        = sgEvents      ? sgEvents : [];
@@ -1473,9 +1484,9 @@ function backfillMusicBrainz() {
   const retryDate = offsetDate(-MB_RETRY_DAYS), refreshDate = offsetDate(-MB_REFRESH_DAYS);
   var mbCache = loadMbCache();
 
-  const rlHtml  = fetchUrl(RL_URL);
+  const rlList  = fetchListRaw();
   const hzHtml  = fetchUrl(HZ_URL);
-  const rlRaw   = rlHtml ? parseRiotlist(rlHtml) : [];
+  const rlRaw   = rlList;
   const hzParsed = hzHtml ? parse19hz(hzHtml) : { oneOff: [], recurring: [] };
   const hzAll   = hzParsed.oneOff.concat(hzParsed.recurring);
   const tmRaw   = TM_API_KEY ? fetchTicketmaster() : [];
@@ -2300,10 +2311,61 @@ function parseYoshis(html) {
 }
 
 // ─── Paramount parser ─────────────────────────────────────────────────────────
-function parseParamount(html){if(!html)return[];var events=[];var eventRegex=/<article[^>]*class="[^"]*event[^"]*"[^>]*>([\s\S]*?)<\/article>/gi;var match;while((match=eventRegex.exec(html))!==null){var block=match[1];var titleMatch=block.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i)||block.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i);if(!titleMatch)continue;var title=stripHtml(titleMatch[1]).trim();if(!title)continue;var dateMatch=block.match(/datetime="([^"]+)"/i)||block.match(/(\w+\s+\d+,?\s+\d{4})/);if(!dateMatch)continue;var iso=parseRiotlistDate(dateMatch[1]);if(!iso)continue;var urlMatch=block.match(/href="([^"]+)"/i);var url=urlMatch?urlMatch[1]:'';
-if(url&&!url.startsWith('http'))url='https://www.paramountoakland.org'+url;
-events.push({date:iso,venue:'Paramount Theatre',maps_url:'https://maps.google.com/?q=2025+Broadway+Oakland+CA+94612',_city:'Oakland',meta:'',bands:[title],lk:url,so:false,_source:'paramount'});
-}Logger.log('parseParamount: '+events.length+' events');return events;}
+// v2.26: rewritten. The site (carbonhouse CMS) no longer emits <article class="event">.
+// Instead of keying on class names, anchor on what is stable in the rendered page:
+//   - every card links to /events/detail/<slug> (image, title and "More Info" links)
+//   - every card shows its date as "Dec. 5 | 2026" (often split across <span>s)
+//   - title is the card's <h3>; time is "Event Starts 3:00 PM"
+// Each card is the HTML between the last detail link of the previous card and the
+// last detail link of this one, so a featured slider repeating the same URLs earlier
+// in the page cannot misalign cards.
+var PARAMOUNT_BASE = 'https://www.paramountoakland.org';
+// Tags -> spaces so "<span>Dec.</span><span>5</span>" still reads "Dec. 5".
+function paramountText_(h){return decodeHtml(String(h||'').replace(/<(script|style)\b[\s\S]*?<\/\1>/gi,' ').replace(/<[^>]+>/g,' ')).replace(/\s+/g,' ');}
+function parseParamount(html){
+  if(!html)return[];
+  var linkRe=/href\s*=\s*["']((?:https?:\/\/(?:www\.)?paramountoakland\.org)?\/events\/detail\/[^"'#?]+)[^"']*["']/gi;
+  var lastPos={},order=[],m;
+  while((m=linkRe.exec(html))!==null){
+    var path=m[1].replace(/^https?:\/\/(?:www\.)?paramountoakland\.org/i,'');
+    if(!(path in lastPos))order.push(path);
+    lastPos[path]=m.index+m[0].length;
+  }
+  order.sort(function(a,b){return lastPos[a]-lastPos[b];});
+  var MONTHS={jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12};
+  // "Dec. 5 | 2026", "December 5, 2026", or a run "Dec. 19 - 20 | 2026" (start date kept).
+  var dateRe=/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*[-\u2013]\s*(?:[a-z]{3,9}\.?\s+)?\d{1,2}(?:st|nd|rd|th)?)?\s*(?:\||,)?\s*(\d{4})\b/i;
+  var events=[],prevEnd=0,seen={};
+  order.forEach(function(path){
+    var end=lastPos[path],block=html.substring(prevEnd,end);prevEnd=end;
+    // Prefer the first date after this card's first detail link (its image link); fall
+    // back to the last date before it (cards whose image is not linked).
+    var cut=block.indexOf(path),last=null;
+    if(cut<0)cut=0;
+    var tailText=paramountText_(block.substring(cut)),headText=paramountText_(block.substring(0,cut));
+    last=tailText.match(dateRe);
+    if(!last){var hd,hre=new RegExp(dateRe.source,'ig');while((hd=hre.exec(headText))!==null)last=hd;}
+    if(!last)return;
+    var text=tailText;
+    var mo=MONTHS[last[1].toLowerCase()],day=parseInt(last[2],10);
+    if(!mo||day<1||day>31)return;
+    var iso=last[3]+'-'+pad2(mo)+'-'+pad2(day);
+    var title='',hm=block.match(/<h3\b[^>]*>[\s\S]*?<\/h3>/gi);
+    if(hm)title=stripHtml(hm[hm.length-1].replace(/^<h3\b[^>]*>|<\/h3>$/gi,''));
+    if(!title){
+      var esc=path.replace(/[.*+?^${}()|[\]\\\/]/g,'\\$&');
+      var aRe=new RegExp('<a\\b[^>]*'+esc+'[^>]*>([\\s\\S]*?)<\\/a>','gi'),am;
+      while((am=aRe.exec(block))!==null){var t=stripHtml(am[1]);if(t&&!/^(more info|buy tickets|tickets)$/i.test(t)){title=t;break;}}
+    }
+    if(!title)return;
+    var key=iso+'|'+path;if(seen[key])return;seen[key]=true;
+    var tm=text.match(/Event Starts\s+(\d{1,2}(?::\d{2})?\s*[AP]M)/i)||text.match(/\b(\d{1,2}:\d{2}\s*[AP]M)\b/i);
+    events.push({date:iso,venue:'Paramount Theatre',maps_url:'https://maps.google.com/?q=2025+Broadway+Oakland+CA+94612',_city:'Oakland',
+      meta:tm?tm[1].toLowerCase().replace(/\s+/g,''):'',bands:[title],lk:PARAMOUNT_BASE+path,so:false,_source:'paramount'});
+  });
+  Logger.log('parseParamount: '+events.length+' events');
+  return events;
+}
 
 function fetchDnaLounge(){var url='https://www.dnalounge.com/calendar/ical.ics';try{var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200){Logger.log('fetchDnaLounge: HTTP '+resp.getResponseCode());return[];}var ics=resp.getContentText();var events=[],eventBlocks=ics.split('BEGIN:VEVENT');eventBlocks.slice(1).forEach(function(block){var endIdx=block.indexOf('END:VEVENT');if(endIdx>0)block=block.substring(0,endIdx);var summary=(block.match(/SUMMARY:([^\r\n]+)/)||[])[1]||'';var dtstart=(block.match(/DTSTART(?:;[^:]+)?:([^\r\n]+)/)||[])[1]||'';var url=(block.match(/URL:([^\r\n]+)/)||[])[1]||'';if(!summary||!dtstart)return;var iso=dtstart.length>=8?(dtstart.substring(0,4)+'-'+dtstart.substring(4,6)+'-'+dtstart.substring(6,8)):'';if(!iso)return;var bands=summary.split(/\s*(?:,|&|with|feat\.?|vs\.?|\+)\s*/i).map(function(b){return b.trim();}).filter(Boolean);
 events.push({date:iso,venue:'DNA Lounge',maps_url:'https://maps.google.com/?q=375+Eleventh+St+San+Francisco+CA+94103',_city:'San Francisco',meta:'',bands:bands,lk:url,so:false,_source:'dnalounge'});
@@ -2352,6 +2414,136 @@ function parseRiotlist(html) {
   return events;
 }
 
+// ─── The List via foopee.com (v2.27) ──────────────────────────────────────────
+// riotlist.com sits behind a Cloudflare managed challenge that Apps Script cannot
+// pass (see probeListSources). foopee.com is Graham Spencer's long-running WWW
+// mirror of Steve Koepke's "The List" (the Koepke feed riotlist itself merged), and
+// it serves plain HTML. The index links by-date.N.html pages, one per week; each
+// page is a list of day headers ("Fri Dec 5") followed by show lines:
+//   <li><a href="by-club.N.html#..">Bottom of the Hill, S.F.</a>
+//       <a href="by-band.N.html#..">Band A</a>, <a ..>Band B</a> a/a $15 7:30pm/8pm
+// Output matches parseRiotlist() ({date, venue, maps_url, meta, bands}), so the
+// rest of the pipeline (consolidateRiotlist, merge, event ids) is unchanged.
+var FOOPEE_BASE = 'http://www.foopee.com/punk/the-list/';
+var FOOPEE_MAX_PAGES = 60;   // weekly pages; The List runs months ahead
+var FOOPEE_CITY = { 's.f.': 'San Francisco', 'sf': 'San Francisco', 's.f': 'San Francisco',
+                    'oakland': 'Oakland', 'berkeley': 'Berkeley', 'san jose': 'San Jose' };
+
+function foopeePageLinks_(html, into, seen) {
+  var m, re = /href\s*=\s*["']?(by-date\.\d+\.html)/gi;
+  while ((m = re.exec(html || '')) !== null) {
+    if (!seen[m[1]]) { seen[m[1]] = true; into.push(m[1]); }
+  }
+}
+
+// Collects by-date.N.html links from the index and from page 0 (each page also
+// carries the week nav), then fetches all pages in parallel with fetchAll.
+function fetchFoopee() {
+  var idx = fetchUrl(FOOPEE_BASE);
+  if (!idx) return [];
+  var pages = [], seen = {};
+  foopeePageLinks_(idx, pages, seen);
+  if (!seen['by-date.0.html']) { seen['by-date.0.html'] = true; pages.unshift('by-date.0.html'); }
+  var p0 = fetchUrl(FOOPEE_BASE + 'by-date.0.html');
+  foopeePageLinks_(p0, pages, seen);
+  pages.sort(function(a, b) { return parseInt(a.match(/\d+/)[0], 10) - parseInt(b.match(/\d+/)[0], 10); });
+  pages = pages.slice(0, FOOPEE_MAX_PAGES);
+  var reqs = pages.map(function(p) { return { url: FOOPEE_BASE + p, muteHttpExceptions: true, followRedirects: true }; });
+  var resps = [];
+  try { resps = UrlFetchApp.fetchAll(reqs); } catch (e) { Logger.log('fetchFoopee fetchAll error: ' + e); }
+  var events = [], ok = 0;
+  resps.forEach(function(r, i) {
+    if (r.getResponseCode() !== 200) { Logger.log('fetchFoopee HTTP ' + r.getResponseCode() + ' ' + pages[i]); return; }
+    ok++;
+    events = events.concat(parseFoopeeByDate(r.getContentText()));
+  });
+  Logger.log('fetchFoopee: ' + ok + '/' + pages.length + ' pages, ' + events.length + ' events');
+  return events;
+}
+
+function parseFoopeeByDate(html, todayOpt) {
+  var MON = { jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12 };
+  var today = todayOpt || new Date(), curYear = today.getFullYear(), curMonth = today.getMonth() + 1;
+  var events = [], curDate = null;
+  var chunks = String(html || '').split(/<li\b[^>]*>/i);
+  for (var i = 1; i < chunks.length; i++) {
+    var chunk = chunks[i].split(/<\/li>|<ul\b|<\/ul>/i)[0];
+    var club = chunk.match(/<a\b[^>]*href\s*=\s*["']?[^"'>]*by-club[^>]*>([\s\S]*?)<\/a>/i);
+    if (!club) {
+      var dm = stripHtml(chunk).match(/^(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})\b/i);
+      if (dm) {
+        var mo = MON[dm[1].toLowerCase()], day = parseInt(dm[2], 10);
+        // The List has no years: a month more than one behind the current one is next year.
+        var yr = (mo < curMonth - 1) ? curYear + 1 : curYear;
+        curDate = yr + '-' + pad2(mo) + '-' + pad2(day);
+      }
+      continue;
+    }
+    if (!curDate) continue;
+    var full = stripHtml(club[1]), comma = full.lastIndexOf(',');
+    var venue = comma > 0 ? full.substring(0, comma).trim() : full;
+    var cityRaw = comma > 0 ? full.substring(comma + 1).trim() : '';
+    var city = FOOPEE_CITY[cityRaw.toLowerCase()] || cityRaw;
+    var rest = chunk.substring(club.index + club[0].length);
+    var bands = [], bm, bre = /<a\b[^>]*by-band[^>]*>([\s\S]*?)<\/a>/gi, lastEnd = 0;
+    while ((bm = bre.exec(rest)) !== null) {
+      var b = decodeHtml(stripHtml(bm[1]));   // foopee double-encodes: &amp;amp;
+      if (b) bands.push(b);
+      lastEnd = bm.index + bm[0].length;
+    }
+    var tail = decodeHtml(stripHtml(rest.substring(lastEnd)));
+    if (!bands.length) {
+      // No band links: "Band A, Band B a/a $10 8pm" — split names off before the details.
+      var dIdx = tail.search(/\s(?:a\/a|\d{1,2}\+|\$|free\b|\d{1,2}(?::\d{2})?\s*(?:am|pm))/i);
+      var names = dIdx >= 0 ? tail.substring(0, dIdx) : tail;
+      bands = names.split(/\s*,\s*/).map(function(s) { return s.trim(); }).filter(Boolean);
+      tail = dIdx >= 0 ? tail.substring(dIdx) : '';
+    }
+    var meta = tail.replace(/^[\s,]+/, '').replace(/(?:\s+[#@$^*]+)+\s*$/, '').trim();
+    if (!venue || !bands.length) continue;
+    events.push({ date: curDate, venue: venue,
+      maps_url: 'https://maps.google.com/?q=' + encodeURIComponent(venue + (city ? ', ' + city : '')),
+      // v2.27.1: carry the city explicitly. extractCity() reads the maps query as
+      // "Venue, City, CA" and takes the second-to-last part, which for foopee's
+      // "Venue, City" is the venue name (so every unregistered venue fell back to SF).
+      _city: city, meta: meta, bands: bands });
+  }
+  return events;
+}
+
+// Primary "The List" feed for the build: foopee, then riotlist if foopee is empty.
+function fetchListRaw() {
+  var ev = fetchFoopee();
+  if (ev.length) return ev;
+  var html = fetchUrl(RL_URL);
+  return html ? parseRiotlist(html) : [];
+}
+
+// Manual check (Run > testFoopee): runs the full multi-page fetch, logs page/event
+// counts and date span, samples, and raw markup for any line whose details look cut
+// off (unbalanced "("), so parser gaps can be told apart from gaps in the source.
+function testFoopee() {
+  var ev = fetchFoopee();
+  if (!ev.length) {
+    var idx = fetchUrl(FOOPEE_BASE), p0 = fetchUrl(FOOPEE_BASE + 'by-date.0.html');
+    Logger.log('testFoopee: 0 events. index head: ' + idx.substring(0, 1200));
+    var at = Math.max(0, p0.search(/<li\b/i));
+    Logger.log('page0 raw sample: ' + p0.substring(at, at + 2500));
+    return;
+  }
+  var dates = ev.map(function(e) { return e.date; }).sort();
+  Logger.log('testFoopee: ' + ev.length + ' events, ' + dates[0] + ' .. ' + dates[dates.length - 1]);
+  ev.slice(0, 3).forEach(function(e) { Logger.log(JSON.stringify(e)); });
+  var cut = ev.filter(function(e) { return (e.meta.match(/\(/g) || []).length > (e.meta.match(/\)/g) || []).length; });
+  Logger.log('testFoopee: ' + cut.length + ' events with unbalanced "(" in meta');
+  if (cut.length) {
+    var p0raw = fetchUrl(FOOPEE_BASE + 'by-date.0.html'), i = p0raw.indexOf(cut[0].bands[0]);
+    if (i < 0) i = p0raw.indexOf(cut[0].venue);
+    Logger.log('first: ' + JSON.stringify(cut[0]));
+    if (i >= 0) Logger.log('raw around it (page 0): ' + p0raw.substring(Math.max(0, i - 200), i + 900));
+  }
+}
+
 // parseRiotlistDate: expects "D Mon YYYY" format e.g. "17 May 2026"
 // Also used by parseParamount for "Month D, YYYY" format.
 function parseRiotlistDate(text) {
@@ -2376,7 +2568,8 @@ function rlClusterKey(name) {
   return (ALIAS_LOOKUP && ALIAS_LOOKUP[s]) || s;
 }
  
-function rlBandKey(b) { return artistCacheKey(b || '').replace(/[^a-z0-9]/g, ''); }
+// v2.27: '&' == 'and' (The List spells the same act both ways: "Union Jack & / And The Rippers").
+function rlBandKey(b) { return artistCacheKey(String(b || '').replace(/\s*&\s*/g, ' and ')).replace(/[^a-z0-9]/g, ''); }
  
 function rlBandMatch(a, b) {
   if (!a || !b) return false;
@@ -2406,7 +2599,7 @@ function rlRichness(ev, perArtist) {
  
 function rlSeed(ev) {
   var perArtist = rlIsPerArtistFeed(ev);
-  var s = { date: ev.date, venue: ev.venue, maps_url: ev.maps_url, meta: ev.meta,
+  var s = { date: ev.date, venue: ev.venue, maps_url: ev.maps_url, _city: ev._city, meta: ev.meta,
             bands: [], _keys: [], _perArtist: perArtist,
             _mins: rlTimeToMins(parseRlTimes(ev.meta || '').t),
             _rich: rlRichness(ev, perArtist), _n: 1 };
@@ -2429,7 +2622,7 @@ function rlAbsorb(target, src) {
   var s = src._keys ? src : rlSeed(src);
   if (s._rich > target._rich) {
     var oldBands = target.bands.slice();
-    target.venue = s.venue; target.maps_url = s.maps_url; target.meta = s.meta;
+    target.venue = s.venue; target.maps_url = s.maps_url; target._city = s._city; target.meta = s.meta;
     target._mins = s._mins; target._rich = s._rich;
     target.bands = []; target._keys = [];
     rlAddBands(target, s.bands);
@@ -2504,7 +2697,7 @@ function consolidateRiotlist(rlRaw) {
     }
  
     kept.forEach(function(s) {
-      out.push({ date: s.date, venue: s.venue, maps_url: s.maps_url, meta: s.meta, bands: s.bands });
+      out.push({ date: s.date, venue: s.venue, maps_url: s.maps_url, _city: s._city, meta: s.meta, bands: s.bands });
     });
   });
  
@@ -2857,7 +3050,15 @@ function fetchUrl(url) {
     });
     var code = resp.getResponseCode();
     if (code !== 200) {
-      var snippet = resp.getContentText().substring(0, 200).replace(/\s+/g, ' ');
+      var body = resp.getContentText();
+      // v2.26: name a Cloudflare managed challenge explicitly. Apps Script cannot run
+      // the challenge JS, so retrying or changing headers will not get past it; the
+      // fix is a feed or allowlist from the site owner, or another source.
+      if (isCloudflareChallenge_(resp.getAllHeaders(), body)) {
+        Logger.log('fetchUrl HTTP ' + code + ': ' + url + ' | Cloudflare challenge (bot protection); not retryable from Apps Script');
+        return '';
+      }
+      var snippet = body.substring(0, 200).replace(/\s+/g, ' ');
       Logger.log('fetchUrl HTTP ' + code + ': ' + url + ' | body: ' + snippet);
       return '';
     }
@@ -2866,6 +3067,56 @@ function fetchUrl(url) {
     Logger.log('fetchUrl error: ' + e + ' url: ' + url);
     return '';
   }
+}
+
+function isCloudflareChallenge_(headers, body) {
+  var h = headers || {};
+  var mitigated = h['cf-mitigated'] || h['Cf-Mitigated'] || '';
+  if (/challenge/i.test(String(mitigated))) return true;
+  return /<title>\s*Just a moment\.\.\.\s*<\/title>|challenge-platform|cf_chl_/i.test(String(body || '').substring(0, 5000));
+}
+
+// ─── probeListSources (v2.26, diagnostic) ────────────────────────────────────
+// Run by hand from the editor (Run > probeListSources) and read the log. It fetches
+// each candidate for the riotlist / "The List" data once with the build's normal
+// headers and once with an honest bot User-Agent, and reports status, size, content
+// type, whether Cloudflare challenged it, and the page title. Read-only: it writes
+// nothing and is not called by buildBayShows().
+var LIST_SOURCE_CANDIDATES = [
+  'https://riotlist.com/sf/',
+  'https://riotlist.com/',
+  'https://riotlist.com/robots.txt',
+  'https://riotlist.com/sf/feed',
+  'https://riotlist.com/sf/rss',
+  'https://riotlist.com/sf.ics',
+  'https://riotlist.com/sf.json',
+  'https://jon.luini.com/list',
+  'https://jon.luini.com/list/',
+  'http://www.foopee.com/punk/the-list/',
+];
+function probeListSources() {
+  var uas = {
+    browser: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    bot: 'BayShowsBuilder/2.26 (+https://github.com/helpmeimstuckinasimulation/bay-shows)',
+  };
+  LIST_SOURCE_CANDIDATES.forEach(function(url) {
+    Object.keys(uas).forEach(function(k) {
+      try {
+        var r = UrlFetchApp.fetch(url, { muteHttpExceptions: true, followRedirects: false,
+          headers: { 'User-Agent': uas[k], 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' } });
+        var h = r.getAllHeaders(), body = r.getContentText() || '';
+        var title = (body.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '';
+        Logger.log('probe ' + k + ' ' + r.getResponseCode() + ' ' + url +
+          ' | ' + body.length + 'b | type=' + (h['Content-Type'] || h['content-type'] || '') +
+          ' | location=' + (h['Location'] || h['location'] || '') +
+          ' | cf=' + (isCloudflareChallenge_(h, body) ? 'CHALLENGE' : 'no') +
+          ' | title=' + stripHtml(title).substring(0, 80) +
+          ' | head=' + stripHtml(body.substring(0, 400)).substring(0, 120));
+      } catch (e) {
+        Logger.log('probe ' + k + ' ERROR ' + url + ' | ' + e);
+      }
+    });
+  });
 }
 
 // ─── Utilities ────────────────────────────────────────────────────────────────
