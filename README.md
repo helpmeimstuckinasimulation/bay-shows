@@ -1,91 +1,111 @@
-# Bay Shows PWA
+# Bay Shows
 
-Bay Area live music discovery — deployable to GitHub Pages with no build step.
+Bay Area live-music listings as an installable PWA:
+<https://helpmeimstuckinasimulation.github.io/bay-shows/>
 
-## Files
+**This repo is public.** No API keys, client secrets or tokens in source. A
+[secret-scan check](.github/workflows/secret-scan.yml) (gitleaks) runs on every
+push and PR, on top of GitHub push protection. Keys live in Apps Script Script
+Properties and Cloudflare Worker secrets.
 
-| File | Purpose |
-|------|---------|
-| `index.html` | Complete app (React 18 via CDN, all logic inline) |
-| `sw.js` | Service worker — offline caching, 6h data TTL |
-| `manifest.json` | PWA manifest — enables home-screen install |
-| `icon-192.svg` | App icon (192×192) |
-| `icon-512.svg` | App icon (512×512, maskable) |
-| `.nojekyll` | Tells GitHub Pages not to process with Jekyll |
-
-## Data source
-
-The builder that produces this feed is versioned under [`apps-script/`](apps-script/README.md) (clasp).
-
-Events are fetched from a Google Drive document written daily by a Google Apps Script:
+## Architecture
 
 ```
-https://docs.google.com/document/d/1SdqroQ3aSDtyLFM9O5Pq631nyNf_NjrJx9wkpFRJBdw/export?format=txt
+ sources ──► Apps Script "Bay Shows Builder" ──► bay_shows_merged (Drive JSON)
+               │  reads/writes Google Sheets            │
+               │  (taxonomy, venues, overrides, …)      ▼
+               └──────────── doGet /exec ◄──── index.html (GitHub Pages)
+                                                        │  Drive sync (prefs/tags)
+                                     Cloudflare Worker ◄┘  bay-shows-auth (OAuth)
 ```
 
-The document contains a JSON array of events with this shape:
+| Piece | Where | Deploys by |
+|---|---|---|
+| Front end: `index.html`, `sw.js`, `manifest.json`, `auth.html`, icons | repo root | GitHub Pages from `main` (no build step) |
+| Feed builder + community POST endpoint | [`apps-script/`](apps-script/README.md) (clasp) | `clasp push` + `clasp redeploy` (manual) |
+| OAuth / Drive token refresh | `bay-shows-auth-worker.js`, `wrangler.toml` | Cloudflare Workers Builds on merge to `main` |
 
-```json
-{ "id": "riotlist-2026-05-01-bottomofthehill",
-  "d": "2026-05-01", "v": "Bottom of the Hill", "a": "Artist Name",
-  "t": "21:00", "g": "rock", "sg": "punk", "r": "sf",
-  "p": "15", "age": "21+", "so": "riotlist",
-  "lk": "https://...", "maps_url": "https://maps.google.com/...",
-  "n": "Notes", "pr": "paid", "da": 1746000000000, "dm": 1746000000000 }
+### Front end
+
+A single `index.html`: React 18.3.1 UMD from unpkg (exact version, SRI-pinned),
+`React.createElement` throughout, so there is no JSX, Babel or bundler. `sw.js`
+precaches the shell and the React files, serves the Apps Script feed
+network-first with a cache fallback, and never caches Google auth or Worker calls.
+
+The app fetches the feed from the Apps Script web app (`WEB_APP_URL` in
+`index.html`) and keeps a 6-hour `localStorage` cache. The feed is
+`{ _meta: { built_at, … }, events: [...], artistLinks: {...} }`.
+
+Genre, subgenre and region display lists (`GENRES`, `SUBGENRES_BY_TOP`,
+`REGIONS`) are currently hardcoded in `index.html` and must be kept in sync with
+the taxonomy Sheet by hand.
+
+### Feed builder (Apps Script)
+
+`buildBayShows()` fetches, normalizes, dedupes and enriches events, then writes
+`bay_shows_merged` to Drive; `doGet` serves that file. Sources:
+
+| Source | Notes |
+|---|---|
+| The List | foopee.com (primary). riotlist.com is a fallback only: it sits behind a Cloudflare challenge that Apps Script can't pass. |
+| 19hz | Bay Area listing, one-off and recurring events |
+| Ticketmaster, SeatGeek, Eventbrite | APIs, keyed per venue / organizer |
+| Eventim, DICE | per-venue scrapes / public APIs |
+| Yoshi's, Paramount Theatre, DNA Lounge | venue sites / iCal |
+| Community | signed-in users' add/edit/cancel POSTs (`doPost`), allowlisted by email |
+
+Genre inference uses source tags plus a MusicBrainz / Last.fm artist cache
+(filled by `backfillMusicBrainz` on its own 4-hour trigger, not during the build).
+
+Google Sheets in the project Drive folder:
+
+| Sheet | Role |
+|---|---|
+| `bay_shows_taxonomy` | source tag → genre / subgenre mapping |
+| `bay_shows_venues` | venue registry: region, coordinates, default genre |
+| `bay_shows_overrides` | manual artist / venue corrections |
+| `bay_shows_taxonomy_todo`, `bay_shows_venues_todo` | gaps for triage, written by `extractTaxonomyGaps` / `extractVenueGaps` |
+| `bay_shows_user_changes`, `bay_shows_allowlist` | community edits and who may submit them |
+
+### Auth Worker
+
+`bay-shows-auth` handles Google OAuth (`drive.file openid email`) so the app can
+sync prefs and saved events to the user's Drive. The Worker hands the app an
+opaque per-browser session id; `POST /refresh` and `/logout` require it as a
+Bearer token, and KV stores only its hash. `GOOGLE_CLIENT_SECRET` is a Worker
+secret; `wrangler.toml` holds only public config.
+
+## Working on it
+
+**Front end:** edit on a branch, open a PR, merge. Pages redeploys `main`.
+When you change anything the service worker precaches (including the React
+URLs), bump `CACHE_VERSION` in `sw.js` so installed clients pick it up; the app
+shows an update prompt when the new worker is waiting.
+
+**Apps Script:** see [`apps-script/README.md`](apps-script/README.md). In short,
+from Google Cloud Shell:
+
+```bash
+cd bay-shows/apps-script
+git pull
+clasp push                                   # updates the script HEAD only
+clasp redeploy <existing-deploymentId> -d "vX.YY: what changed"
 ```
 
-**6-hour TTL cache** is stored in `localStorage` under key `bay-events-cache-v1`. Force-refresh via the ↻ button or pull-to-refresh.
+Always `redeploy` the existing deployment id. `clasp deploy` mints a new `/exec`
+URL, which would orphan the one hardcoded in `index.html`.
+
+**Worker:** merge to `main`; Cloudflare Workers Builds deploys it. Secrets via
+`npx wrangler secret put NAME` or the dashboard, never in `wrangler.toml`.
 
 ## localStorage keys
 
-All keys match the v15 artifact so user data is preserved if you were using the Claude artifact previously:
-
 | Key | Contents |
-|-----|----------|
-| `bay-events-cache-v1` | `{ events: [...], ts: <epoch ms> }` — raw event cache |
-| `bay-events-tags-v9` | `{ [eventId]: <epoch ms> }` — saved/starred events |
-| `bay-events-snap-v9` | `{ [eventId]: 1 }` — snapshot for NEW badges |
-| `bay-events-manual-v9` | `[...]` — manually added events |
-| `bay-prefs-v14` | `{ view, genres, regions, freeOnly, allAgesOnly, showSaved, subgenres }` |
-
-## Deploy to GitHub Pages
-
-```bash
-# 1. Create a new repo (or push to existing)
-git init
-git add .
-git commit -m "Bay Shows PWA"
-git remote add origin https://github.com/YOUR_USERNAME/bay-shows.git
-git push -u origin main
-
-# 2. Enable GitHub Pages
-# Go to repo → Settings → Pages → Source: Deploy from branch → main / (root)
-```
-
-Your app will be live at `https://YOUR_USERNAME.github.io/bay-shows/` within a minute.
-
-**Note**: If deploying to a subdirectory (e.g. `github.io/bay-shows/` not `github.io/`), update `start_url` and `scope` in `manifest.json` from `/` to `/bay-shows/`, and update the service worker registration path in `index.html` to `/bay-shows/sw.js`.
-
-## Install on iOS
-
-1. Open the GitHub Pages URL in Safari
-2. Tap the Share button → **Add to Home Screen**
-3. The app opens full-screen with offline support
-
-## Install on Android
-
-Chrome will automatically prompt "Add to Home Screen" after a few visits, or tap the browser menu → Install app.
-
-## Offline behavior
-
-- **Static shell** (HTML, React, fonts): always available after first load
-- **Event data**: served from the 6h cache when offline; shows "cached" indicator
-- **If cache is completely empty** (first load, no network): shows an error with retry button
-
-## Updating
-
-To push new events without touching the app: just run the Apps Script. The PWA will pick up new data on next fetch (or force-refresh).
-
-To update the app itself: edit the files and `git push`. The service worker will update on next page load (after the old SW is no longer controlling any tabs).
-
-To force all clients to update immediately, bump `CACHE_VERSION` in `sw.js`.
+|---|---|
+| `bay-events-cache-v1` | feed cache `{ events, meta, artistLinks, ts }` |
+| `bay-events-tags-v9` | saved events `{ [eventId]: epochMs }` |
+| `bay-events-snap-v9` | snapshot for NEW badges |
+| `bay-overrides-v1` | local event edits (migrated from `bay-events-manual-v9`) |
+| `bay-prefs-v18` | view and filter prefs |
+| `bay-hidden-v1`, `bay-tickets-v1`, `bay-dj-override-v1` | hidden events, ticket marks, DJ overrides |
+| `bay-gdrive-token-v1`, `bay-gdrive-user-v1`, `bay-gdrive-fileid-v1` | Drive sync session and file ids |

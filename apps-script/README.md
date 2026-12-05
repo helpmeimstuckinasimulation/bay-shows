@@ -1,8 +1,9 @@
 # Bay Shows Builder (Apps Script)
 
 Source for the Apps Script project that builds the event feed
-(riotlist, 19hz, Ticketmaster, SeatGeek, Eventbrite, MusicBrainz/Last.fm
-enrichment, taxonomy + venue registry) and serves the web app `index.html` calls.
+(The List via foopee with riotlist fallback, 19hz, Ticketmaster, SeatGeek,
+Eventbrite, Eventim, DICE, Yoshi's, Paramount, DNA Lounge; MusicBrainz/Last.fm
+enrichment; taxonomy + venue registry Sheets) and serves the web app `index.html` calls.
 
 - Script: https://script.google.com/home/projects/15angQa4VabIpdrEPN9jQVHGAgKZn-3g3gkHOphS3zASYBlkJHKpHK02_/edit
 - `src/` is the clasp `rootDir`; `src/appsscript.json` is the manifest.
