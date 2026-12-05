@@ -1,5 +1,18 @@
 /**
- * bay_shows_builder.gs  v2.27
+ * bay_shows_builder.gs  v2.28
+ *
+ * CHANGES IN v2.28:
+ *   - buildBayShows() refreshes bay_shows_venues_todo and bay_shows_taxonomy_todo
+ *     from the build's in-memory events after the feed is written. If the build
+ *     already ran past 4 min, the refresh moves to a one-shot trigger instead.
+ *     refreshTodoSheets() runs both by hand. Taxonomy gaps write in one batch.
+ *   - The feed now carries taxonomy {tops, subgenresByTop, colors} and
+ *     regions [{id, count}] so index.html stops hardcoding those lists.
+ *   - fetchDiceVenue() reads only DICE's "upcoming" section. Crybaby and
+ *     Continental Club have nothing on sale on DICE, so the old code parsed their
+ *     past events and dropped them all. Continental Club corrected to Oakland.
+ *     Sold-out flag now matches DICE's 'sold-out' status.
+ *   - probeDiceVenues(): manual diagnostic, logs each DICE venue's sections.
  *
  * CHANGES IN v2.27:
  *   - The List now comes from foopee.com (fetchFoopee/parseFoopeeByDate);
@@ -803,19 +816,27 @@ function setupTaxonomySheet(){const folder=DriveApp.getFolderById(FOLDER_ID);con
 
 function loadTaxonomy(){const folder=DriveApp.getFolderById(FOLDER_ID);const iter=folder.getFilesByName(TAXONOMY_SHEET_NAME);if(!iter.hasNext())return SG2G;const ss=SpreadsheetApp.openById(iter.next().getId());const sheet=ss.getSheetByName('Tag Mapping')||ss.getSheets()[0];const data=sheet.getDataRange().getValues();const numCols=data[0]?data[0].length:0;const topColIdx=(numCols>=3)?2:1;var taxonomy={};for(var i=1;i<data.length;i++){var tag=String(data[i][0]||'').trim().toLowerCase(),genre=String(data[i][topColIdx]||'').trim();if(tag&&genre)taxonomy[tag]=genre;}Object.keys(SG2G).forEach(function(k){if(!taxonomy[k])taxonomy[k]=SG2G[k];});Logger.log('Loaded taxonomy: '+Object.keys(taxonomy).length+' tags');return taxonomy;}
 
-function writeTaxonomyJSON(){const folder=DriveApp.getFolderById(FOLDER_ID);const iter=folder.getFilesByName(TAXONOMY_SHEET_NAME);if(!iter.hasNext()){Logger.log('writeTaxonomyJSON: taxonomy sheet not found');return;}const ss=SpreadsheetApp.openById(iter.next().getId());var tagToSub={},subToTop={},tops=[],migration={};var tagMappingSheet=ss.getSheetByName('Tag Mapping');if(tagMappingSheet){var tm=tagMappingSheet.getDataRange().getValues();for(var i=1;i<tm.length;i++){var tag=String(tm[i][0]||'').trim().toLowerCase(),sub=String(tm[i][1]||'').trim(),top=String(tm[i][2]||'').trim();if(tag&&sub)tagToSub[tag]=sub;if(sub&&top&&!subToTop[sub])subToTop[sub]=top;}}var subgenresSheet=ss.getSheetByName('Subgenres');if(subgenresSheet){var sg=subgenresSheet.getDataRange().getValues();for(var i=1;i<sg.length;i++){var sub=String(sg[i][0]||'').trim(),top=String(sg[i][1]||'').trim();if(sub&&top)subToTop[sub]=top;}}var topsSheet=ss.getSheetByName('Top-Level Genres');if(topsSheet){var tt=topsSheet.getDataRange().getValues();for(var i=1;i<tt.length;i++){var top=String(tt[i][0]||'').trim();if(top)tops.push(top);}}var migrationSheet=ss.getSheetByName('Migration Map');if(migrationSheet){var mm=migrationSheet.getDataRange().getValues();for(var i=1;i<mm.length;i++){var oldTop=String(mm[i][0]||'').trim(),newTop=String(mm[i][1]||'').trim(),defSub=String(mm[i][2]||'').trim();if(oldTop&&newTop&&newTop!=='(SPLIT)')migration[oldTop]={newTop:newTop,defaultSub:defSub};}}var GENRE_COLORS={'Electronic':'#5b6cff','Hip-Hop/R&B':'#e07b3d','Indie/Alt':'#9c6bd6','Rock':'#c2410c','Punk/HC':'#dc2626','Metal':'#525252','Folk/Americana':'#a16207','Jazz/Soul':'#0891b2','Latin':'#db2777','Reggae/Ska':'#16a34a','Noise/Experimental':'#7c3aed','Ambient':'#0d9488','Classical':'#7e22ce','Comedy':'#ca8a04'};
+function writeTaxonomyJSON(){const folder=DriveApp.getFolderById(FOLDER_ID);const iter=folder.getFilesByName(TAXONOMY_SHEET_NAME);if(!iter.hasNext()){Logger.log('writeTaxonomyJSON: taxonomy sheet not found');return null;}const ss=SpreadsheetApp.openById(iter.next().getId());var tagToSub={},subToTop={},tops=[],migration={};var tagMappingSheet=ss.getSheetByName('Tag Mapping');if(tagMappingSheet){var tm=tagMappingSheet.getDataRange().getValues();for(var i=1;i<tm.length;i++){var tag=String(tm[i][0]||'').trim().toLowerCase(),sub=String(tm[i][1]||'').trim(),top=String(tm[i][2]||'').trim();if(tag&&sub)tagToSub[tag]=sub;if(sub&&top&&!subToTop[sub])subToTop[sub]=top;}}var subgenresSheet=ss.getSheetByName('Subgenres');if(subgenresSheet){var sg=subgenresSheet.getDataRange().getValues();for(var i=1;i<sg.length;i++){var sub=String(sg[i][0]||'').trim(),top=String(sg[i][1]||'').trim();if(sub&&top)subToTop[sub]=top;}}var topsSheet=ss.getSheetByName('Top-Level Genres');if(topsSheet){var tt=topsSheet.getDataRange().getValues();for(var i=1;i<tt.length;i++){var top=String(tt[i][0]||'').trim();if(top)tops.push(top);}}var migrationSheet=ss.getSheetByName('Migration Map');if(migrationSheet){var mm=migrationSheet.getDataRange().getValues();for(var i=1;i<mm.length;i++){var oldTop=String(mm[i][0]||'').trim(),newTop=String(mm[i][1]||'').trim(),defSub=String(mm[i][2]||'').trim();if(oldTop&&newTop&&newTop!=='(SPLIT)')migration[oldTop]={newTop:newTop,defaultSub:defSub};}}var GENRE_COLORS={'Electronic':'#5b6cff','Hip-Hop/R&B':'#e07b3d','Indie/Alt':'#9c6bd6','Rock':'#c2410c','Punk/HC':'#dc2626','Metal':'#525252','Folk/Americana':'#a16207','Jazz/Soul':'#0891b2','Latin':'#db2777','Reggae/Ska':'#16a34a','Noise/Experimental':'#7c3aed','Ambient':'#0d9488','Classical':'#7e22ce','Comedy':'#ca8a04'};
 _trashGoogleDocIfExists(TAXONOMY_JSON_DOC_NAME);
 writeJsonFile(TAXONOMY_JSON_DOC_NAME, JSON.stringify({_meta:{version:'v2',generated_at:new Date().toISOString(),source_sheet:TAXONOMY_SHEET_NAME},tops:tops,subToTop:subToTop,tagToSub:tagToSub,colors:GENRE_COLORS,migration:migration}));
+// v2.28: return the display lists so buildBayShows can embed them in the feed.
+var subgenresByTop={};Object.keys(subToTop).forEach(function(sub){var top=subToTop[sub];if(tops.length&&tops.indexOf(top)===-1)return;(subgenresByTop[top]=subgenresByTop[top]||[]).push(sub);});Object.keys(subgenresByTop).forEach(function(t){subgenresByTop[t].sort();});
 // tagToSub counts tag→subgenre entries from the 'Tag Mapping' sheet only.
   // loadTaxonomy() reports a larger number because it also counts tags that have
   // a top-level genre assignment but no subgenre row — not data loss.
   Logger.log('writeTaxonomyJSON: wrote ' + Object.keys(tagToSub).length +
              ' tag→subgenre mappings (tags with top-level genre but no subgenre row are normal and excluded from this count)');
+  return {tops:tops,subgenresByTop:subgenresByTop,colors:GENRE_COLORS};
 }
 
-function extractVenueGaps(){Logger.log('extractVenueGaps: starting');const docText=readJsonFile(OUTPUT_DOC_NAME);if(!docText){Logger.log('ERROR: '+OUTPUT_DOC_NAME+' not found');return;}var data;try{data=JSON.parse(docText.slice(docText.indexOf('{')));}catch(e){Logger.log('ERROR: '+e);return;}const events=data.events||[];const venueRegistry=loadVenueRegistry();const registeredKeys=Object.keys(venueRegistry);var venueMap={};events.forEach(function(ev){var v=(ev.v||'').trim();if(!v)return;var k=v.toLowerCase();if(!venueMap[k])venueMap[k]={display:v,city:ev.c||'',region:ev.r||'',sources:{},count:0};venueMap[k].count++;venueMap[k].sources[ev.s||'unknown']=true;if(!venueMap[k].city&&ev.c)venueMap[k].city=ev.c;});var gaps=[];Object.keys(venueMap).forEach(function(k){var matched=registeredKeys.some(function(rk){return k===rk||k.indexOf(rk)!==-1||rk.indexOf(k)!==-1;});if(!matched)gaps.push(venueMap[k]);});gaps.sort(function(a,b){return b.count-a.count;});Logger.log('Found '+gaps.length+' unregistered venues');var folder=DriveApp.getFolderById(FOLDER_ID);var todoIter=folder.getFilesByName(VENUE_GAP_SHEET_NAME);var ss;if(todoIter.hasNext()){ss=SpreadsheetApp.openById(todoIter.next().getId());ss.getSheets()[0].clearContents();}else{ss=SpreadsheetApp.create(VENUE_GAP_SHEET_NAME);var file=DriveApp.getFileById(ss.getId());folder.addFile(file);try{DriveApp.getRootFolder().removeFile(file);}catch(e){}}var sheet=ss.getSheets()[0];sheet.setName('Unregistered Venues');var headers=['Venue Name','City','Region','Sources','Event Count','Genre','Notes'];sheet.getRange(1,1,1,headers.length).setValues([headers]);var hRange=sheet.getRange(1,1,1,headers.length);hRange.setBackground('#1a1a2e');hRange.setFontColor('#e8ff47');hRange.setFontWeight('bold');sheet.setFrozenRows(1);var rows=gaps.map(function(g){return[g.display,g.city,g.region,Object.keys(g.sources).join(', '),g.count,'',''];});if(rows.length)sheet.getRange(2,1,rows.length,headers.length).setValues(rows);var validGenres=Object.values(SG2G).filter(function(v,i,a){return a.indexOf(v)===i;}).sort();sheet.getRange(2,6,Math.max(rows.length,1),1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(validGenres,true).setAllowInvalid(true).build());[260,140,160,100,90,160,260].forEach(function(w,i){sheet.setColumnWidth(i+1,w);});Logger.log('extractVenueGaps complete: '+gaps.length+' venues. Sheet: '+ss.getUrl());}
+// v2.28: both extractors take optional in-memory events (+ registry/taxonomy) so
+// buildBayShows can run them without re-reading the feed file. Called with no
+// args (from the editor or refreshTodoSheets) they read bay_shows_merged as before.
+function readMergedEvents_(){const docText=readJsonFile(OUTPUT_DOC_NAME);if(!docText){Logger.log('ERROR: '+OUTPUT_DOC_NAME+' not found');return null;}try{return JSON.parse(docText.slice(docText.indexOf('{'))).events||[];}catch(e){Logger.log('ERROR: '+e);return null;}}
 
-function extractTaxonomyGaps(){Logger.log('extractTaxonomyGaps: starting');const docText=readJsonFile(OUTPUT_DOC_NAME);if(!docText){Logger.log('ERROR: '+OUTPUT_DOC_NAME+' not found');return;}var data;try{data=JSON.parse(docText.slice(docText.indexOf('{')));}catch(e){Logger.log('ERROR: '+e);return;}const events=data.events||[];const folder=DriveApp.getFolderById(FOLDER_ID);const taxonomy=loadTaxonomy();const junkTags={};const taxIter=folder.getFilesByName(TAXONOMY_SHEET_NAME);if(taxIter.hasNext()){const ss=SpreadsheetApp.openById(taxIter.next().getId());const tagSheet=ss.getSheetByName('Tag Mapping')||ss.getSheets()[0];const tagRows=tagSheet.getDataRange().getValues();const numCols=tagRows[0]?tagRows[0].length:0;const subColIdx=(numCols>=3)?1:-1,topColIdx=(numCols>=3)?2:1;for(var i=1;i<tagRows.length;i++){var tag=String(tagRows[i][0]||'').trim().toLowerCase(),sub=subColIdx>=0?String(tagRows[i][subColIdx]||'').trim():'',top=String(tagRows[i][topColIdx]||'').trim();if(tag&&!sub&&!top)junkTags[tag]=true;}}var gapMap={};events.forEach(function(ev){(ev.sg||[]).forEach(function(rawTag){var tag=String(rawTag||'').trim().toLowerCase();if(!tag)return;if(taxonomy[tag]||junkTags[tag])return;var matched=false,keys=Object.keys(taxonomy);for(var k=0;k<keys.length;k++){if(tag.indexOf(keys[k])!==-1||keys[k].indexOf(tag)!==-1){matched=true;break;}}if(matched)return;if(!gapMap[tag])gapMap[tag]={count:0,firstEventDate:ev.d||'',firstVenue:ev.v||'',source:ev.s||''};gapMap[tag].count++;});});var gaps=Object.keys(gapMap).map(function(t){return{tag:t,count:gapMap[t].count,firstEventDate:gapMap[t].firstEventDate,firstVenue:gapMap[t].firstVenue,source:gapMap[t].source};});gaps.sort(function(a,b){return b.count-a.count;});Logger.log('Found '+gaps.length+' unmapped tags');var todoIter=folder.getFilesByName(TAXONOMY_GAP_SHEET_NAME);var ss;if(todoIter.hasNext()){ss=SpreadsheetApp.openById(todoIter.next().getId());}else{ss=SpreadsheetApp.create(TAXONOMY_GAP_SHEET_NAME);var file=DriveApp.getFileById(ss.getId());folder.addFile(file);try{DriveApp.getRootFolder().removeFile(file);}catch(e){}}var sheet=ss.getSheets()[0];sheet.clear();sheet.appendRow(['Tag','Occurrences','First Seen Date','First Seen Venue','Source','Suggested Subgenre','Suggested Top-Level','Notes']);if(gaps.length===0){sheet.appendRow(['(no unmapped tags)',,,,,,,]);Logger.log('extractTaxonomyGaps: clean');return;}gaps.forEach(function(g){sheet.appendRow([g.tag,g.count,g.firstEventDate,g.firstVenue,g.source,'','','']);});styleHeader(sheet,8);sheet.setFrozenRows(1);[220,90,110,200,80,180,180,260].forEach(function(w,i){sheet.setColumnWidth(i+1,w);});Logger.log('extractTaxonomyGaps complete: '+gaps.length+' tags. Sheet: '+ss.getUrl());}
+function extractVenueGaps(eventsIn,registryIn){Logger.log('extractVenueGaps: starting');const events=eventsIn||readMergedEvents_();if(!events)return;const venueRegistry=registryIn||loadVenueRegistry();const registeredKeys=Object.keys(venueRegistry);var venueMap={};events.forEach(function(ev){var v=(ev.v||'').trim();if(!v)return;var k=v.toLowerCase();if(!venueMap[k])venueMap[k]={display:v,city:ev.c||'',region:ev.r||'',sources:{},count:0};venueMap[k].count++;venueMap[k].sources[ev.s||'unknown']=true;if(!venueMap[k].city&&ev.c)venueMap[k].city=ev.c;});var gaps=[];Object.keys(venueMap).forEach(function(k){var matched=registeredKeys.some(function(rk){return k===rk||k.indexOf(rk)!==-1||rk.indexOf(k)!==-1;});if(!matched)gaps.push(venueMap[k]);});gaps.sort(function(a,b){return b.count-a.count;});Logger.log('Found '+gaps.length+' unregistered venues');var folder=DriveApp.getFolderById(FOLDER_ID);var todoIter=folder.getFilesByName(VENUE_GAP_SHEET_NAME);var ss;if(todoIter.hasNext()){ss=SpreadsheetApp.openById(todoIter.next().getId());ss.getSheets()[0].clearContents();}else{ss=SpreadsheetApp.create(VENUE_GAP_SHEET_NAME);var file=DriveApp.getFileById(ss.getId());folder.addFile(file);try{DriveApp.getRootFolder().removeFile(file);}catch(e){}}var sheet=ss.getSheets()[0];sheet.setName('Unregistered Venues');var headers=['Venue Name','City','Region','Sources','Event Count','Genre','Notes'];sheet.getRange(1,1,1,headers.length).setValues([headers]);var hRange=sheet.getRange(1,1,1,headers.length);hRange.setBackground('#1a1a2e');hRange.setFontColor('#e8ff47');hRange.setFontWeight('bold');sheet.setFrozenRows(1);var rows=gaps.map(function(g){return[g.display,g.city,g.region,Object.keys(g.sources).join(', '),g.count,'',''];});if(rows.length)sheet.getRange(2,1,rows.length,headers.length).setValues(rows);var validGenres=Object.values(SG2G).filter(function(v,i,a){return a.indexOf(v)===i;}).sort();sheet.getRange(2,6,Math.max(rows.length,1),1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(validGenres,true).setAllowInvalid(true).build());[260,140,160,100,90,160,260].forEach(function(w,i){sheet.setColumnWidth(i+1,w);});Logger.log('extractVenueGaps complete: '+gaps.length+' venues. Sheet: '+ss.getUrl());}
+
+function extractTaxonomyGaps(eventsIn,taxonomyIn){Logger.log('extractTaxonomyGaps: starting');const events=eventsIn||readMergedEvents_();if(!events)return;const folder=DriveApp.getFolderById(FOLDER_ID);const taxonomy=taxonomyIn||loadTaxonomy();const junkTags={};const taxIter=folder.getFilesByName(TAXONOMY_SHEET_NAME);if(taxIter.hasNext()){const ss=SpreadsheetApp.openById(taxIter.next().getId());const tagSheet=ss.getSheetByName('Tag Mapping')||ss.getSheets()[0];const tagRows=tagSheet.getDataRange().getValues();const numCols=tagRows[0]?tagRows[0].length:0;const subColIdx=(numCols>=3)?1:-1,topColIdx=(numCols>=3)?2:1;for(var i=1;i<tagRows.length;i++){var tag=String(tagRows[i][0]||'').trim().toLowerCase(),sub=subColIdx>=0?String(tagRows[i][subColIdx]||'').trim():'',top=String(tagRows[i][topColIdx]||'').trim();if(tag&&!sub&&!top)junkTags[tag]=true;}}var gapMap={};events.forEach(function(ev){(ev.sg||[]).forEach(function(rawTag){var tag=String(rawTag||'').trim().toLowerCase();if(!tag)return;if(taxonomy[tag]||junkTags[tag])return;var matched=false,keys=Object.keys(taxonomy);for(var k=0;k<keys.length;k++){if(tag.indexOf(keys[k])!==-1||keys[k].indexOf(tag)!==-1){matched=true;break;}}if(matched)return;if(!gapMap[tag])gapMap[tag]={count:0,firstEventDate:ev.d||'',firstVenue:ev.v||'',source:ev.s||''};gapMap[tag].count++;});});var gaps=Object.keys(gapMap).map(function(t){return{tag:t,count:gapMap[t].count,firstEventDate:gapMap[t].firstEventDate,firstVenue:gapMap[t].firstVenue,source:gapMap[t].source};});gaps.sort(function(a,b){return b.count-a.count;});Logger.log('Found '+gaps.length+' unmapped tags');var todoIter=folder.getFilesByName(TAXONOMY_GAP_SHEET_NAME);var ss;if(todoIter.hasNext()){ss=SpreadsheetApp.openById(todoIter.next().getId());}else{ss=SpreadsheetApp.create(TAXONOMY_GAP_SHEET_NAME);var file=DriveApp.getFileById(ss.getId());folder.addFile(file);try{DriveApp.getRootFolder().removeFile(file);}catch(e){}}var sheet=ss.getSheets()[0];sheet.clear();var taxRows=[['Tag','Occurrences','First Seen Date','First Seen Venue','Source','Suggested Subgenre','Suggested Top-Level','Notes']];if(gaps.length===0){taxRows.push(['(no unmapped tags)','','','','','','','']);sheet.getRange(1,1,2,8).setValues(taxRows);Logger.log('extractTaxonomyGaps: clean');return;}gaps.forEach(function(g){taxRows.push([g.tag,g.count,g.firstEventDate,g.firstVenue,g.source,'','','']);});sheet.getRange(1,1,taxRows.length,8).setValues(taxRows);styleHeader(sheet,8);sheet.setFrozenRows(1);[220,90,110,200,80,180,180,260].forEach(function(w,i){sheet.setColumnWidth(i+1,w);});Logger.log('extractTaxonomyGaps complete: '+gaps.length+' tags. Sheet: '+ss.getUrl());}
 
 function enrichmentReminder(){const folder=DriveApp.getFolderById(FOLDER_ID);var taxCount=0,venCount=0,taxUrl='',venUrl='';var taxIter=folder.getFilesByName(TAXONOMY_GAP_SHEET_NAME);if(taxIter.hasNext()){var taxFile=taxIter.next();taxUrl=taxFile.getUrl();var taxSheet=SpreadsheetApp.openById(taxFile.getId()).getSheets()[0];var taxData=taxSheet.getDataRange().getValues();if(taxData.length>1&&String(taxData[1][0]||'').indexOf('(no unmapped tags')===-1)taxCount=taxData.length-1;}var venIter=folder.getFilesByName(VENUE_GAP_SHEET_NAME);if(venIter.hasNext()){var venFile=venIter.next();venUrl=venFile.getUrl();var venSheet=SpreadsheetApp.openById(venFile.getId()).getSheets()[0];var venData=venSheet.getDataRange().getValues();if(venData.length>1&&String(venData[1][0]||'').indexOf('(no ')===0)venCount=0;else if(venData.length>1)venCount=venData.length-1;}if(taxCount<REMINDER_THRESHOLD&&venCount<REMINDER_THRESHOLD){Logger.log('enrichmentReminder: below threshold, no email');return;}var subject='Bay Shows: enrichment review needed ('+taxCount+' tags, '+venCount+' venues)';var body='Time for a Bay Shows enrichment review.\n\n'+taxCount+' unmapped scene tags'+(taxCount>=REMINDER_THRESHOLD?' (over threshold)':'')+'\n'+venCount+' unclassified venues'+(venCount>=REMINDER_THRESHOLD?' (over threshold)':'')+'\n\n'+(taxUrl?'Taxonomy todo: '+taxUrl+'\n':'')+(venUrl?'Venues todo: '+venUrl+'\n':'');var email=Session.getActiveUser().getEmail();if(!email){Logger.log('enrichmentReminder: no email available');return;}MailApp.sendEmail(email,subject,body);Logger.log('enrichmentReminder: email sent to '+email);}
 
@@ -955,8 +976,9 @@ function migrateFromCommunitySheet(){var folder=DriveApp.getFolderById(FOLDER_ID
 // MB enrichment removed — build reads mbCache only, never writes.
 // All MB lookups run in backfillMusicBrainz() on its own 4-hour trigger.
 function buildBayShows() {
+  const buildStartMs = Date.now();
   const today = formatLocalDate(new Date());
-  Logger.log('buildBayShows v2.27 start ' + today);
+  Logger.log('buildBayShows v2.28 start ' + today);
 
   // 1. Fetch sources
   const rlList        = fetchListRaw();   // v2.27: foopee (The List), riotlist fallback
@@ -1073,7 +1095,14 @@ function buildBayShows() {
     venues: venuesMeta
   }));
 
-  // 10. Write merged events
+  // 10. Taxonomy JSON (v2.28: moved ahead of the feed write so the feed can carry
+  //     the genre/subgenre/region display lists; index.html keeps hardcoded fallbacks).
+  var taxonomyLists = null;
+  try { taxonomyLists = writeTaxonomyJSON(); }
+  catch (e) { Logger.log('writeTaxonomyJSON failed (feed ships without taxonomy lists): ' + e); }
+  const regionList = feedRegionList_(future);
+
+  // 11. Write merged events
   const payload = JSON.stringify({
     _meta: {
       built_at:         new Date().toISOString(),
@@ -1092,17 +1121,74 @@ function buildBayShows() {
       user_edits:       Object.keys(userChanges.edits).length,
       user_cancels:     Object.keys(userChanges.cancels).length,
     },
+    taxonomy: taxonomyLists && taxonomyLists.tops.length ? taxonomyLists : undefined,
+    regions:  regionList,
     artistLinks: buildArtistLinksMap(mbCache, future),
     events: future,
   });
   writeJsonFile(OUTPUT_DOC_NAME, payload);
   Logger.log('Done. Wrote ' + future.length + ' events (' + payload.length + ' chars)');
 
-  // 11. Stamp rebuilt dates on processed user changes rows
+  // 12. Stamp rebuilt dates on processed user changes rows
   stampRebuiltDates(userChanges.sheet, today);
 
-  // 12. Write taxonomy JSON
-  writeTaxonomyJSON();
+  // 13. Refresh the triage todo sheets from this build's events (v2.28).
+  refreshTodoSheetsAfterBuild_(future, venueRegistry, taxonomy, buildStartMs);
+}
+
+// ─── Todo-sheet refresh (v2.28) ───────────────────────────────────────────────
+// Apps Script kills a run at 6 min. The build takes ~2 min and the two extractors
+// add roughly 10-30 s, so they normally run inline. If the build itself ran long,
+// they're handed to a one-shot trigger instead so they get a fresh 6-min budget
+// and can't take the feed write down with them (the feed is already written above).
+const TODO_INLINE_BUDGET_MS = 4 * 60 * 1000;
+const TODO_TRIGGER_FN = 'refreshTodoSheets';
+
+function refreshTodoSheetsAfterBuild_(events, venueRegistry, taxonomy, buildStartMs) {
+  var elapsed = Date.now() - buildStartMs;
+  if (elapsed > TODO_INLINE_BUDGET_MS) {
+    Logger.log('refreshTodoSheets: build took ' + Math.round(elapsed / 1000) + 's; deferring to a one-shot trigger');
+    scheduleTodoRefresh_();
+    return;
+  }
+  try { extractVenueGaps(events, venueRegistry); }
+  catch (e) { Logger.log('extractVenueGaps failed after build: ' + e); }
+  try { extractTaxonomyGaps(events, taxonomy); }
+  catch (e) { Logger.log('extractTaxonomyGaps failed after build: ' + e); }
+  Logger.log('refreshTodoSheets: done inline, build total ' + Math.round((Date.now() - buildStartMs) / 1000) + 's');
+}
+
+function scheduleTodoRefresh_() {
+  try {
+    ScriptApp.getProjectTriggers().forEach(function(t) {
+      if (t.getHandlerFunction() === TODO_TRIGGER_FN) ScriptApp.deleteTrigger(t);
+    });
+    ScriptApp.newTrigger(TODO_TRIGGER_FN).timeBased().after(60 * 1000).create();
+  } catch (e) { Logger.log('scheduleTodoRefresh_: could not create trigger: ' + e); }
+}
+
+// Entry point for the one-shot trigger, and safe to run by hand from the editor.
+// Reads the last written feed, so it always reflects the most recent build.
+function refreshTodoSheets() {
+  ScriptApp.getProjectTriggers().forEach(function(t) {
+    if (t.getHandlerFunction() === TODO_TRIGGER_FN) ScriptApp.deleteTrigger(t);
+  });
+  extractVenueGaps();
+  extractTaxonomyGaps();
+}
+
+// Regions actually present in this build, in REGION_MAP order, with event counts.
+// index.html uses this for the region chips and header cycle.
+function feedRegionList_(events) {
+  var counts = {};
+  events.forEach(function(ev) { if (ev.r) counts[ev.r] = (counts[ev.r] || 0) + 1; });
+  var out = [];
+  REGION_MAP.forEach(function(entry) {
+    var id = entry[1];
+    if (counts[id]) { out.push({ id: id, count: counts[id] }); delete counts[id]; }
+  });
+  Object.keys(counts).sort().forEach(function(id) { out.push({ id: id, count: counts[id] }); });
+  return out;
 }
 
 function buildVenuesMeta(venueRegistry){var meta={};Object.keys(venueRegistry).forEach(function(key){var entry=venueRegistry[key];if(!entry||!entry.location)return;var loc=entry.location;if(!loc.address&&!loc.lat)return;meta[key]={address:loc.address||'',city:loc.city||'',state:loc.state||'',zip:loc.zip||'',lat:loc.lat||null,lng:loc.lng||null,region:entry.regionOverride||'',website:entry.website||''};});return meta;}
@@ -1966,7 +2052,7 @@ const DICE_VENUES = [
     source: 'halcyon' },
   { slug: 'crybaby-mxo7v',          name: 'Crybaby',           city: 'Oakland',
     genre_hint: 'house',
-    maps: 'https://maps.google.com/?q=Crybaby+Oakland+CA',
+    maps: 'https://maps.google.com/?q=1928+Telegraph+Ave+Oakland+CA+94612',
     source: 'crybaby' },
   { slug: 'kilowatt-v9v6',          name: 'Kilowatt',          city: 'San Francisco',
     genre_hint: 'punk',
@@ -1980,9 +2066,10 @@ const DICE_VENUES = [
     genre_hint: 'punk',
     maps: 'https://maps.google.com/?q=3223+Mission+St+San+Francisco+CA+94110',
     source: 'knockout' },
-  { slug: 'continental-club-nv3g8', name: 'Continental Club',  city: 'San Francisco',
+  // v2.28: this is the Oakland Continental Club (1658 12th St), not SF.
+  { slug: 'continental-club-nv3g8', name: 'Continental Club',  city: 'Oakland',
     genre_hint: null,
-    maps: 'https://maps.google.com/?q=Continental+Club+San+Francisco+CA',
+    maps: 'https://maps.google.com/?q=1658+12th+St+Oakland+CA+94607',
     source: 'continentalclub' },
 ];
 
@@ -2023,15 +2110,26 @@ function fetchDiceVenue(venueConfig, today) {
   try { data = JSON.parse(match[1]); }
   catch(e) { Logger.log('fetchDiceVenue: JSON parse error for ' + venueConfig.name + ': ' + e); return []; }
 
-  var events = null;
+  // v2.28: take only the "upcoming" section. The old loop took the first section
+  // with any events, so a venue with nothing on sale (Crybaby, Continental Club)
+  // fell through to "Past events" and every row was dropped as past-dated, which
+  // logged as 0/4 and 0/6 "parsed". Section keys seen 2026-12-05: 'upcoming', 'past'.
+  var events = null, sectionKeys = [];
   try {
-    var sections = data.props.pageProps.profile.sections;
+    var profile = data.props.pageProps.profile;
+    var sections = profile.sections || [];
     for (var i = 0; i < sections.length; i++) {
-      if (sections[i].events && sections[i].events.length) { events = sections[i].events; break; }
+      var key = String(sections[i].key || sections[i].title || '').toLowerCase();
+      sectionKeys.push(key + ':' + ((sections[i].events || []).length));
+      if (!events && /upcoming/.test(key) && sections[i].events) events = sections[i].events;
+    }
+    if (!events && profile.profile_has_events === false) {
+      Logger.log('fetchDiceVenue: ' + venueConfig.name + ' has no upcoming DICE events (sections ' + sectionKeys.join(', ') + ')');
+      return [];
     }
   } catch(e) { Logger.log('fetchDiceVenue: structure error for ' + venueConfig.name + ': ' + e); return []; }
 
-  if (!events || !events.length) { Logger.log('fetchDiceVenue: no events for ' + venueConfig.name); return []; }
+  if (!events || !events.length) { Logger.log('fetchDiceVenue: no upcoming section for ' + venueConfig.name + ' (sections ' + sectionKeys.join(', ') + '); page shape may have changed'); return []; }
 
   var parsed = [];
   events.forEach(function(item) {
@@ -2042,11 +2140,29 @@ function fetchDiceVenue(venueConfig, today) {
   return parsed;
 }
 
+// Manual diagnostic: run from the editor to see what each DICE venue page holds.
+function probeDiceVenues() {
+  DICE_VENUES.forEach(function(vc) {
+    var html = fetchUrl('https://dice.fm/venue/' + vc.slug);
+    if (!html) { Logger.log(vc.name + ': fetch failed'); return; }
+    var m = html.match(/<script\s+id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+    if (!m) { Logger.log(vc.name + ': no __NEXT_DATA__ (' + html.length + 'b)'); return; }
+    try {
+      var p = JSON.parse(m[1]).props.pageProps.profile;
+      var secs = (p.sections || []).map(function(s) {
+        var evs = s.events || [];
+        return (s.key || s.title) + ':' + evs.length + (evs[0] ? ' first=' + ((evs[0].dates || {}).event_start_date || '?') + ' ' + evs[0].status : '');
+      });
+      Logger.log(vc.name + ': has_events=' + p.profile_has_events + ' venue="' + (p.venue && p.venue.address) + '" | ' + secs.join(' | '));
+    } catch (e) { Logger.log(vc.name + ': parse error ' + e); }
+  });
+}
+
 function diceParseEvent(item, venueConfig, today) {
   if (!item) return null;
   var status = (item.status || '').toLowerCase();
   if (status === 'cancelled' || status === 'canceled') return null;
-  var soldOut = (status === 'sold_out' || status === 'soldout');
+  var soldOut = (status === 'sold-out' || status === 'sold_out' || status === 'soldout');  // v2.28: DICE uses 'sold-out'
 
   var startRaw = (item.dates && item.dates.event_start_date) || '';
   if (!startRaw) return null;
