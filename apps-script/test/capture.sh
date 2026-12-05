@@ -25,7 +25,7 @@ get 19hz.html               'https://19hz.info/eventlisting_BayArea.php'
 get paramount.html          'https://www.paramountoakland.org/events'
 get dice-halcyon-sf-mabv.html 'https://dice.fm/venue/halcyon-sf-mabv'
 get dice-crybaby-mxo7v.html   'https://dice.fm/venue/crybaby-mxo7v'
-node "$(dirname "$0")/../scrub.js" ./*.html
+node ../scrub.js ./*.html   # cwd is test/fixtures
 # Pacific time, since that's what the Apps Script project runs in.
 printf '{\n  "captured_at": "%s"\n}\n' "$(TZ=America/Los_Angeles date +%Y-%m-%dT%H:%M:%S%:z)" > manifest.json
 exit $fail
