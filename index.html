@@ -53,7 +53,14 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.5
+// BAY SHOWS PWA  v19.6
+//
+// Changes vs v19.5:
+//   - The feed and artist links load from the bay-shows-auth Worker's edge
+//     copy (/feed, pushed by Apps Script v2.32 after each build; ~0.1-0.3 s)
+//     instead of Apps Script /exec (~2.5 s). Falls back to /exec when the
+//     Worker copy is missing, errors, times out (EDGE_TIMEOUT_MS), is older
+//     than EDGE_MAX_AGE_MS, or is older than the feed already cached.
 //
 // Changes vs v19.4:
 //   - Feed v2 (needs Apps Script v2.31; falls back to the legacy feed if the
@@ -100,6 +107,11 @@ const OVERRIDES_KEY   = 'bay-overrides-v1';
 const TTL_MS       = 6 * 60 * 60 * 1000;   // after this the cached feed is refreshed in the background
 const FEED_URL     = WEB_APP_URL + '?v=2';
 const LINKS_URL    = WEB_APP_URL + '?part=links';
+// v19.6: edge copy on the Worker (same host as WORKER_BASE below).
+const EDGE_FEED_URL  = 'https://bay-shows-auth.dranahan.workers.dev/feed';
+const EDGE_LINKS_URL = EDGE_FEED_URL + '?part=links';
+const EDGE_TIMEOUT_MS = 5000;                  // then fall back to Apps Script
+const EDGE_MAX_AGE_MS = 26 * 60 * 60 * 1000;   // older edge copy = push is broken; use Apps Script
 
 const GOOG_CLIENT_ID  = '1030489561991-kbu11qmn3o58ahu69d27f3g09qhai1ns.apps.googleusercontent.com';
 const GOOG_SCOPE      = 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email';
@@ -758,6 +770,7 @@ function expandArtistLinks(payload) {
 }
 // FEED_V2_END
 
+// EDGE_FETCH_BEGIN (apps-script/test/edge-client.test.js runs this block)
 // Parse an Apps Script response body (tolerates a BOM or stray prefix, and the
 // very old bare-array format).
 function parseFeedText(text) {
@@ -797,18 +810,51 @@ function readCachedFeed() {
   try { return unpackFeed(c.feed, c.ts); } catch { return null; }
 }
 
+async function fetchText(url, timeoutMs) {
+  const ctl = timeoutMs && window.AbortController ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
+  try {
+    const resp = await fetch(url, ctl ? { signal: ctl.signal } : undefined);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    return await resp.text();
+  } finally { if (timer) clearTimeout(timer); }
+}
+
+// v19.6: try the Worker's edge copy, then Apps Script. The edge copy is used
+// only if it parses, is younger than EDGE_MAX_AGE_MS and is not older than
+// `notBefore` (built_at of what's already cached), so a broken push can't pin
+// the app to an old feed. Returns {parsed, via}.
+async function fetchEdgeFirst(edgeUrl, originUrl, notBefore) {
+  const t0 = performance.now();
+  try {
+    const parsed = parseFeedText(await fetchText(edgeUrl, EDGE_TIMEOUT_MS));
+    const built = Date.parse(parsed._meta && parsed._meta.built_at);
+    const floor = notBefore ? Date.parse(notBefore) : NaN;
+    if (built && Date.now() - built < EDGE_MAX_AGE_MS && !(floor && built < floor)) {
+      console.info(`[feed] edge ${edgeUrl.split('?')[1] || 'v2'} ${Math.round(performance.now() - t0)} ms, built ${parsed._meta.built_at}`);
+      return { parsed, via: 'edge' };
+    }
+    console.info(`[feed] edge copy stale (built ${parsed._meta && parsed._meta.built_at}); using Apps Script`);
+  } catch (e) { console.info(`[feed] edge failed (${e.message}); using Apps Script`); }
+  const t1 = performance.now();
+  const parsed = parseFeedText(await fetchText(originUrl));
+  console.info(`[feed] Apps Script ${Math.round(performance.now() - t1)} ms`);
+  return { parsed, via: 'origin' };
+}
+// EDGE_FETCH_END
+
 async function fetchFeed() {
   if (!WEB_APP_URL) throw new Error('WEB_APP_URL not configured in index.html');
-  const resp = await fetch(FEED_URL);
-  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-  const feed = parseFeedText(await resp.text());
+  const c = lsGet(CACHE_KEY);
+  const cachedBuilt = c && c.feed && c.feed._meta ? c.feed._meta.built_at : null;
+  const { parsed: feed, via } = await fetchEdgeFirst(EDGE_FEED_URL, FEED_URL, cachedBuilt);
   const ts = Date.now();
   // A legacy feed's artistLinks would double the stored size; they're kept in
   // the links cache instead.
   const stored = feed._meta && feed._meta.format === 2 ? feed : { ...feed, artistLinks: undefined };
   lsSet(CACHE_KEY, { feed: stored, ts });
   if (feed.artistLinks) lsSet(LINKS_CACHE_KEY, { payload: { artistLinks: feed.artistLinks }, ts });
-  return unpackFeed(feed, ts);
+  return { ...unpackFeed(feed, ts), via };
 }
 
 // Artist links (only ArtistPanel uses them) load after the list is on screen.
@@ -820,9 +866,8 @@ async function loadArtistLinks(onUpdate, force = false) {
   if (c && c.payload) onUpdate(expandArtistLinks(c.payload));
   if (fresh) return;
   try {
-    const resp = await fetch(LINKS_URL);
-    if (!resp.ok) return;
-    const parsed = parseFeedText(await resp.text());
+    const cachedBuilt = c && c.payload && c.payload._meta ? c.payload._meta.built_at : null;
+    const { parsed } = await fetchEdgeFirst(EDGE_LINKS_URL, LINKS_URL, cachedBuilt);
     // Old Apps Script ignores ?part=links and returns the whole legacy feed.
     const payload = parsed.prefixes ? parsed : { artistLinks: parsed.artistLinks || {} };
     lsSet(LINKS_CACHE_KEY, { payload, ts: Date.now() });

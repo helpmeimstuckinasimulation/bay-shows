@@ -22,6 +22,12 @@ API keys are read from **Script Properties** (Project Settings > Script properti
 Optional: `ALERT_EMAIL` (recipient for build health alerts; defaults to the
 account the build runs as).
 
+`FEED_PUSH_SECRET` (v2.32): shared with the `bay-shows-auth` Worker secret of the
+same name. Each build pushes the v2 feed and artist links to the Worker
+(`pushFeedToEdge_` in `FeedV2.js`); unset = no push, and the app keeps loading
+from `/exec`. Run `pushFeedToEdge()` from the editor to push the current copy
+without a rebuild.
+
 A missing property disables that source (the code already guards on an empty key).
 Never add a key back as a literal; add a property and read it from `SCRIPT_SECRETS_`.
 

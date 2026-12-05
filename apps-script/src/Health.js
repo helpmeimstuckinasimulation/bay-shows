@@ -18,7 +18,11 @@ const BUILD_HEALTH_RENOTIFY_MS = 20 * 60 * 60 * 1000;  // repeat an unchanged al
 
 // Sources that must be non-empty every build. 'total' is the final feed size.
 // Seasonal sources (sjz) and recurring expansions are deliberately left out.
-const BUILD_HEALTH_SOURCES = ['rl', 'hz', 'yoshis', 'paramount', 'tm', 'sg', 'eb', 'eventim', 'dice', 'total'];
+const BUILD_HEALTH_SOURCES = ['rl', 'hz', 'yoshis', 'paramount', 'tm', 'sg', 'eb', 'eventim', 'dice', 'total', 'edge'];
+// Checked only when the caller reports them (undefined = not reported, so older
+// callers and tests don't see a spurious 'disabled'). edge (v2.32) is the Worker
+// feed push: 1 ok, 0 failed, null = FEED_PUSH_SECRET not set.
+const BUILD_HEALTH_OPTIONAL = ['edge'];
 
 function median_(xs) {
   var s = xs.slice().sort(function(a, b) { return a - b; });
@@ -38,6 +42,7 @@ function evaluateBuildHealth_(counts, history) {
       .map(function(h) { return h.counts ? h.counts[src] : null; })
       .filter(function(v) { return typeof v === 'number'; });
     var baseline = median_(past);
+    if (n === undefined && BUILD_HEALTH_OPTIONAL.indexOf(src) !== -1) return;
     if (n === null || n === undefined) {
       problems.push({ source: src, kind: 'disabled', count: null, baseline: baseline });
     } else if (n === 0) {
@@ -65,6 +70,11 @@ function buildHealthDecision_(problems, state, nowMs) {
 
 function describeProblem_(p) {
   var base = p.baseline === null ? 'no history yet' : 'usual ~' + Math.round(p.baseline);
+  if (p.source === 'edge') {
+    return p.kind === 'disabled'
+      ? 'edge: feed not pushed to the Cloudflare Worker (Script Property FEED_PUSH_SECRET not set); the app is loading from Apps Script'
+      : 'edge: feed push to the Cloudflare Worker failed; the app falls back to Apps Script (slower) until a push succeeds';
+  }
   if (p.kind === 'disabled') return p.source + ': skipped (API key missing from Script Properties?)';
   if (p.kind === 'zero')     return p.source + ': 0 events (' + base + ')';
   return p.source + ': ' + p.count + ' events, down from ' + base;
@@ -140,7 +150,7 @@ function checkBuildHealth_(counts, extraLines, skipHistory) {
 // same dedupe, so a stuck trigger doesn't spam).
 function reportBuildAbort_(reason) {
   var counts = {};
-  BUILD_HEALTH_SOURCES.forEach(function(s) { counts[s] = 0; });
+  BUILD_HEALTH_SOURCES.forEach(function(s) { if (BUILD_HEALTH_OPTIONAL.indexOf(s) === -1) counts[s] = 0; });
   checkBuildHealth_(counts, ['Build ABORTED: ' + reason, 'The feed was not rewritten; the PWA is serving the previous build.'], true);
 }
 

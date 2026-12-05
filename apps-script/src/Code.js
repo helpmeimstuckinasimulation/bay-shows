@@ -1,5 +1,13 @@
 /**
- * bay_shows_builder.gs  v2.31
+ * bay_shows_builder.gs  v2.32
+ *
+ * CHANGES IN v2.32:
+ *   - Edge copy: after writing the v2 docs, the build PUTs them to the
+ *     bay-shows-auth Cloudflare Worker (/feed), which serves them from KV in
+ *     ~100 ms instead of doGet's ~2.5 s. Needs Script Property FEED_PUSH_SECRET
+ *     (same value as the Worker secret). Push health is reported as source
+ *     "edge" in build health alerts. pushFeedToEdge() re-pushes by hand.
+ *   - The build start log line reads BUILD_VERSION instead of a stale literal.
  *
  * CHANGES IN v2.31:
  *   - Feed v2 (FeedV2.js): each build also writes bay_shows_feed_v2 (compact
@@ -112,6 +120,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
+const BUILD_VERSION     = 'v2.32';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1017,7 +1026,7 @@ function migrateFromCommunitySheet(){var folder=DriveApp.getFolderById(FOLDER_ID
 function buildBayShows() {
   const buildStartMs = Date.now();
   const today = formatLocalDate(new Date());
-  Logger.log('buildBayShows v2.29 start ' + today);
+  Logger.log('buildBayShows ' + BUILD_VERSION + ' start ' + today);
 
   // 1. Fetch sources
   const rlList        = fetchListRaw();   // v2.27: foopee (The List), riotlist fallback
@@ -1176,15 +1185,16 @@ function buildBayShows() {
   writeJsonFile(OUTPUT_DOC_NAME, payload);
   Logger.log('Done. Wrote ' + future.length + ' events (' + payload.length + ' chars)');
 
-  // 11a. Compact feed + separate artist links for index.html v19.5+ (v2.31, FeedV2.js).
-  writeFeedV2Docs_(feedObj);
+  // 11a. Compact feed + separate artist links for index.html v19.5+ (v2.31, FeedV2.js),
+  //      pushed to the Worker edge copy (v2.32).
+  const edgePush = writeFeedV2Docs_(feedObj);
 
   // 11b. Build health alerts (v2.29). null = source disabled (no API key).
   checkBuildHealth_({
     rl: rlRaw.length, hz: hzRaw.length, yoshis: yoshisRaw.length, paramount: paramountRaw.length,
     tm: tmEvents ? tmRaw.length : null, sg: sgEvents ? sgRaw.length : null,
     eb: ebEvents ? ebRaw.length : null, eventim: eventimRaw.length, dice: diceRaw.length,
-    total: future.length
+    total: future.length, edge: edgePush
   });
 
   // 12. Stamp rebuilt dates on processed user changes rows

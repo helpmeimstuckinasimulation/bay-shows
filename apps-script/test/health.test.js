@@ -34,3 +34,12 @@ test('dedupe, daily repeat, recovery', () => {
   assert.equal(s.buildHealthDecision_([], { lastSig: sig }, now), 'recovered');
   assert.equal(s.buildHealthDecision_([], {}, now), 'none');
 });
+
+test('edge push (v2.32): only checked when reported; failure and missing secret alert', () => {
+  const s = loadScript();
+  assert.equal(s.evaluateBuildHealth_({ ...healthy, edge: 1 }, hist).length, 0);
+  const kinds = (c) => plain(s.evaluateBuildHealth_({ ...healthy, edge: c }, hist)).map((x) => x.source + ':' + x.kind);
+  assert.deepEqual(kinds(0), ['edge:zero']);
+  assert.deepEqual(kinds(null), ['edge:disabled']);
+  assert.match(s.describeProblem_({ source: 'edge', kind: 'zero' }), /falls back to Apps Script/);
+});
