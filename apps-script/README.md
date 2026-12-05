@@ -48,12 +48,56 @@ clasp deployments               # find the production web app deployment id
 clasp redeploy <deploymentId> -d "describe change"   # keeps the same /exec URL
 ```
 
+On main, the push/redeploy steps are automatic (see below); run them by hand only
+to test a branch against the HEAD deployment or if the Action is down.
+
 The production `/exec` URL in `index.html` is pinned to a deployment version, so a
 `clasp push` alone does not change what the PWA sees. Always `redeploy` the
 **existing** deployment id; `clasp deploy` would mint a new URL.
 
 Treat GitHub as the source of truth: if you edit in the online editor, `clasp pull`
 and commit promptly, or the next `clasp push` will overwrite those edits.
+
+## Auto-deploy on merge (`.github/workflows/deploy-apps-script.yml`)
+
+Merging a PR that touches `apps-script/src/**` (or `.clasp.json` / `.claspignore`)
+into main runs the parser tests, then `clasp push --force` and
+`clasp redeploy <production id>`. Merging is the whole deploy; `~/deploy.sh` is
+only a fallback. The run's summary shows the new version number, and a warning
+appears once the project nears Apps Script's 200-version cap (delete old versions
+in the editor: Project history > Bulk delete versions).
+
+The job authenticates with the same clasp token Cloud Shell uses, stored only as
+the `CLASPRC_JSON` secret of the `apps-script-prod` environment (main branch only).
+
+### One-time setup (Cloud Shell)
+
+```bash
+gh auth login                       # GitHub.com > HTTPS > Login with a web browser
+REPO=helpmeimstuckinasimulation/bay-shows
+
+# Environment that only main can use
+gh api -X PUT repos/$REPO/environments/apps-script-prod --input - <<'JSON'
+{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
+JSON
+gh api -X POST repos/$REPO/environments/apps-script-prod/deployment-branch-policies \
+  -f name=main -f type=branch
+
+# Store the clasp token as the environment secret (read from stdin, never echoed)
+gh secret set CLASPRC_JSON --env apps-script-prod --repo $REPO < ~/.clasprc.json
+gh secret list --env apps-script-prod --repo $REPO   # should list CLASPRC_JSON
+```
+
+No `gh`? Settings > Environments > New environment `apps-script-prod`; Deployment
+branches: Selected branches, add `main`; Add environment secret `CLASPRC_JSON` with
+the full contents of `~/.clasprc.json` (`cat ~/.clasprc.json` in Cloud Shell).
+
+### Rotating or revoking the token
+
+`clasp logout` does not revoke anything. To cut off access, remove "clasp" at
+https://myaccount.google.com/permissions (this also logs out Cloud Shell), then
+`clasp login --no-localhost` in Cloud Shell and re-run the `gh secret set` line.
+Redo the `gh secret set` line any time you log clasp in again.
 
 ## Build health alerts (`src/Health.js`)
 
