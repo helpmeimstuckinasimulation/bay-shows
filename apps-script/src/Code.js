@@ -2565,7 +2565,8 @@ function rlClusterKey(name) {
   return (ALIAS_LOOKUP && ALIAS_LOOKUP[s]) || s;
 }
  
-function rlBandKey(b) { return artistCacheKey(b || '').replace(/[^a-z0-9]/g, ''); }
+// v2.27: '&' == 'and' (The List spells the same act both ways: "Union Jack & / And The Rippers").
+function rlBandKey(b) { return artistCacheKey(String(b || '').replace(/\s*&\s*/g, ' and ')).replace(/[^a-z0-9]/g, ''); }
  
 function rlBandMatch(a, b) {
   if (!a || !b) return false;
