@@ -51,4 +51,6 @@ jobs:
         run: node --test apps-script/test/*.test.js
       - name: Fail if any page could not be captured
         if: steps.capture.outcome == 'failure'
-        run: { echo "One or more pages failed to download; see the Capture pages step."; exit 1; }
+        run: |
+          echo "One or more pages failed to download; see the Capture pages step."
+          exit 1

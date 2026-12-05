@@ -9,6 +9,8 @@
  *   ALERT_EMAIL). Deduped: one email per change, daily repeat, all-clear on
  *   recovery. Fixed the 'Parsed ...' log line dropping its sjz count.
  *   parseDiceVenueHtml split out of fetchDiceVenue so tests can run it on saved pages.
+ *   The List events from foopee are labeled s:"foopee" (was "riotlist"); riotlist
+ *   fallback events keep s:"riotlist". Event ids are unchanged ("riotlist-..." prefix).
  *
  * CHANGES IN v2.28:
  *   - buildBayShows() refreshes bay_shows_venues_todo and bay_shows_taxonomy_todo
@@ -1016,6 +1018,9 @@ function buildBayShows() {
 
   // 2. Parse primary sources
   const rlRaw        = rlList.length ? consolidateRiotlist(rlList) : [];
+  // v2.29: label The List events by origin (feed s:"foopee"). Event ids keep the
+  // historical "riotlist-" prefix (assignEventIds), so saved tags/edits still match.
+  rlRaw.forEach(function(ev) { ev._listOrigin = rlList.origin || 'riotlist'; });
   const hzParsed     = hzHtml        ? parse19hz(hzHtml)             : { oneOff: [], recurring: [] };
   const yoshisRaw    = yoshisHtml    ? parseYoshis(yoshisHtml)       : [];
   const paramountRaw = paramountHtml ? parseParamount(paramountHtml) : [];
@@ -1510,7 +1515,7 @@ var finalPrice = priceRef.value || price;
   const seenTags={};
   const dedupedTags=rawTags.filter(function(t){const k=t.toLowerCase().trim();if(!k||seenTags[k])return false;seenTags[k]=true;return true;});
  
-  const source=isHz?'19hz':(ev._source||'riotlist');
+  const source=isHz?'19hz':(ev._source||ev._listOrigin||'riotlist');
   const id=ev._communityId||ev._id||eventId(source,date,venue,'',false);
   const mkey=isHz?metaKey('hz',ev):(isCommunity?('comm|'+date+'|'+venueSlug(venue)):metaKey('rl',ev));
   const mentry=(meta&&meta.events&&meta.events[mkey])||{};
@@ -1525,7 +1530,7 @@ var finalPrice = priceRef.value || price;
   // Build structured links object. Source for merged rl+hz records is 'riotlist'
   // but the lk came from 19hz, so route it through the 19hz heuristic.
   var linkSource=source;
-  if(source==='riotlist'&&ev._hzPromoter!==undefined&&rawLk)linkSource='19hz';
+  if((source==='riotlist'||source==='foopee')&&ev._hzPromoter!==undefined&&rawLk)linkSource='19hz';
   var links=buildEventLinks(linkSource,rawLk);
  
   // Flat lk for PWA backward compat: highest-priority link wins.
@@ -2654,11 +2659,15 @@ function parseFoopeeByDate(html, todayOpt) {
 }
 
 // Primary "The List" feed for the build: foopee, then riotlist if foopee is empty.
+// v2.29: the returned array carries .origin ('foopee' | 'riotlist') so events can
+// be labeled with where they really came from (feed field s).
 function fetchListRaw() {
   var ev = fetchFoopee();
-  if (ev.length) return ev;
+  if (ev.length) { ev.origin = 'foopee'; return ev; }
   var html = fetchUrl(RL_URL);
-  return html ? parseRiotlist(html) : [];
+  var rl = html ? parseRiotlist(html) : [];
+  rl.origin = 'riotlist';
+  return rl;
 }
 
 // Manual check (Run > testFoopee): runs the full multi-page fetch, logs page/event
