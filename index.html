@@ -53,7 +53,12 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.3
+// BAY SHOWS PWA  v19.4
+//
+// Changes vs v19.3:
+//   - Genre, subgenre and region lists come from the feed (Apps Script
+//     v2.28 `taxonomy` / `regions`) via applyFeedLists(); the hardcoded
+//     lists remain as fallback and are unioned with feed genres.
 //
 // Changes vs v19.2:
 //   - Added OTHER_ET_TYPES constant for non-music event types
@@ -445,6 +450,9 @@ const artistArray = (a) => {
 };
 
 // ── Genre taxonomy ───────────────────────────────────────────────
+// These hardcoded lists are the FALLBACK. When the feed carries `taxonomy` and
+// `regions` (Apps Script v2.28+), applyFeedLists() rewrites them in place on load,
+// so new mappings in the bay_shows_taxonomy Sheet show up without editing this file.
 const GENRES = {
   'Electronic':           { label: 'Electronic',        color: '#5b6cff' },
   'Hip-Hop/R&B':          { label: 'Hip-Hop / R&B',     color: '#e07b3d' },
@@ -503,6 +511,67 @@ const REGIONS = {
   'Santa Cruz':         'Santa Cruz',
 };
 const fmtRegion = (r) => REGIONS[r] || r || '';
+
+// ── Feed-supplied lists (Apps Script v2.28+) ─────────────────────
+// Mutates GENRES / SUBGENRES_BY_TOP / GENRE_KEYS / GENRE_KEYS_SET / REGIONS /
+// HEADER_REGIONS in place. Everything reads those at render time, so applying
+// before the first setEvents() is enough. Bad or missing data leaves the fallbacks.
+const CORE_REGION_IDS = ['SF', 'East Bay', 'Peninsula/South Bay', 'North Bay', 'Santa Cruz'];
+const REGION_ABBR = { 'Napa/Sonoma': 'NS', 'Sacramento': 'SAC', 'Central Valley': 'CV',
+                      'Los Angeles': 'LA', 'Fresno': 'FRE', 'Chico': 'CHI' };
+// Non-core regions join the header's tap-to-cycle only above this many events,
+// so a stray LA show doesn't add a tap for everyone. They always appear as filter chips.
+const HEADER_REGION_MIN_EVENTS = 10;
+const FALLBACK_COLORS = ['#64748b', '#0ea5e9', '#84cc16', '#f43f5e', '#a855f7', '#f97316'];
+
+function applyFeedLists(taxonomy, regions) {
+  try {
+    if (taxonomy && Array.isArray(taxonomy.tops)) {
+      const feedTops = taxonomy.tops.filter(t => typeof t === 'string' && t.trim()).map(t => t.trim());
+      // Union with the hardcoded tops: a genre missing from the Sheet's tab would
+      // otherwise silently bucket its events as "Other". Removing a genre therefore
+      // still needs an edit here; adding one doesn't.
+      const tops = feedTops.concat(GENRE_KEYS.filter(k => !feedTops.includes(k)));
+      if (feedTops.length >= 3) {
+        const colors = taxonomy.colors || {};
+        const subs = taxonomy.subgenresByTop || {};
+        const old = { ...GENRES };
+        const oldSubs = { ...SUBGENRES_BY_TOP };
+        Object.keys(GENRES).forEach(k => delete GENRES[k]);
+        Object.keys(SUBGENRES_BY_TOP).forEach(k => delete SUBGENRES_BY_TOP[k]);
+        tops.forEach((t, i) => {
+          GENRES[t] = {
+            label: (old[t] && old[t].label) || t.replace(/\s*\/\s*/g, ' / '),
+            color: colors[t] || (old[t] && old[t].color) || FALLBACK_COLORS[i % FALLBACK_COLORS.length],
+          };
+          const list = Array.isArray(subs[t]) ? subs[t].filter(x => typeof x === 'string' && x) : [];
+          SUBGENRES_BY_TOP[t] = list.length ? list : (oldSubs[t] || []);
+        });
+        GENRES.other = old.other || { label: 'Other', color: '#888899' };
+        GENRE_KEYS.length = 0;
+        tops.forEach(t => GENRE_KEYS.push(t));
+        GENRE_KEYS_SET.clear();
+        tops.forEach(t => GENRE_KEYS_SET.add(t));
+      }
+    }
+    if (Array.isArray(regions) && regions.length) {
+      const feed = regions.filter(r => r && typeof r.id === 'string' && r.id);
+      const counts = Object.fromEntries(feed.map(r => [r.id, r.count || 0]));
+      const extras = feed.map(r => r.id).filter(id => !CORE_REGION_IDS.includes(id));
+      const oldLabels = { ...REGIONS };
+      Object.keys(REGIONS).forEach(k => delete REGIONS[k]);
+      CORE_REGION_IDS.concat(extras).forEach(id => { REGIONS[id] = oldLabels[id] || id; });
+      const header = HEADER_REGIONS.filter(r => r.id === 'all' || CORE_REGION_IDS.includes(r.id));
+      extras.filter(id => counts[id] >= HEADER_REGION_MIN_EVENTS).forEach(id => {
+        header.push({ id, abbr: REGION_ABBR[id] || id.replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase(), fullName: id });
+      });
+      HEADER_REGIONS.length = 0;
+      header.forEach(h => HEADER_REGIONS.push(h));
+    }
+  } catch (e) {
+    console.warn('applyFeedLists: keeping hardcoded lists', e);
+  }
+}
 const fmtSg = (sg) => {
   if (!sg) return '';
   if (Array.isArray(sg)) return sg.filter(Boolean).map(s => String(s).trim()).filter(Boolean).join(', ');
@@ -640,6 +709,7 @@ function midpointMins(event) {
 async function fetchEvents() {
   const cached = lsGet(CACHE_KEY);
   if (cached && cached.ts && Date.now() - cached.ts < TTL_MS && Array.isArray(cached.events)) {
+    applyFeedLists(cached.taxonomy, cached.regions);
     return { events: cached.events, meta: cached.meta || null, artistLinks: cached.artistLinks || {}, fromCache: true, ts: cached.ts };
   }
   if (!WEB_APP_URL) throw new Error('WEB_APP_URL not configured in index.html');
@@ -647,13 +717,13 @@ async function fetchEvents() {
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   const text = await resp.text();
   const trimmed = text.replace(/^\uFEFF/, '').trim();
-  let events, meta = null, artistLinks = {};
+  let events, meta = null, artistLinks = {}, taxonomy = null, regions = null;
   const objStart = trimmed.indexOf('{');
   if (objStart !== -1) {
     try {
       const parsed = JSON.parse(trimmed.slice(objStart));
       if (parsed.error) throw new Error('Web App error: ' + parsed.error);
-      if (parsed._meta && Array.isArray(parsed.events)) { meta = parsed._meta; events = parsed.events; artistLinks = parsed.artistLinks || {}; }
+      if (parsed._meta && Array.isArray(parsed.events)) { meta = parsed._meta; events = parsed.events; artistLinks = parsed.artistLinks || {}; taxonomy = parsed.taxonomy || null; regions = parsed.regions || null; }
     } catch(e) { if (String(e.message).startsWith('Web App')) throw e; }
   }
   if (!events) {
@@ -663,7 +733,8 @@ async function fetchEvents() {
     events = JSON.parse(trimmed.slice(arrStart, arrEnd + 1));
   }
   const ts = Date.now();
-  lsSet(CACHE_KEY, { events, meta, artistLinks, ts });
+  lsSet(CACHE_KEY, { events, meta, artistLinks, taxonomy, regions, ts });
+  applyFeedLists(taxonomy, regions);
   return { events, meta, artistLinks, fromCache: false, ts };
 }
 

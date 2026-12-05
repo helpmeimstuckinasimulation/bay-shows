@@ -34,11 +34,15 @@ network-first with a cache fallback, and never caches Google auth or Worker call
 
 The app fetches the feed from the Apps Script web app (`WEB_APP_URL` in
 `index.html`) and keeps a 6-hour `localStorage` cache. The feed is
-`{ _meta: { built_at, … }, events: [...], artistLinks: {...} }`.
+`{ _meta: { built_at, … }, events: [...], artistLinks: {...}, taxonomy: {...}, regions: [...] }`.
 
 Genre, subgenre and region display lists (`GENRES`, `SUBGENRES_BY_TOP`,
-`REGIONS`) are currently hardcoded in `index.html` and must be kept in sync with
-the taxonomy Sheet by hand.
+`REGIONS`, `HEADER_REGIONS`) come from the feed's `taxonomy` (built from the
+taxonomy Sheet's Top-Level Genres and Subgenres tabs) and `regions` (regions with
+events in the current build). `applyFeedLists()` rewrites them on load; the
+hardcoded copies in `index.html` are the fallback. Feed genres are unioned with
+the hardcoded ones, so adding a genre needs only the Sheet, but removing one also
+needs an edit to `index.html`.
 
 ### Feed builder (Apps Script)
 
@@ -64,7 +68,7 @@ Google Sheets in the project Drive folder:
 | `bay_shows_taxonomy` | source tag → genre / subgenre mapping |
 | `bay_shows_venues` | venue registry: region, coordinates, default genre |
 | `bay_shows_overrides` | manual artist / venue corrections |
-| `bay_shows_taxonomy_todo`, `bay_shows_venues_todo` | gaps for triage, written by `extractTaxonomyGaps` / `extractVenueGaps` |
+| `bay_shows_taxonomy_todo`, `bay_shows_venues_todo` | gaps for triage, rewritten at the end of every build (or by `refreshTodoSheets()` by hand) |
 | `bay_shows_user_changes`, `bay_shows_allowlist` | community edits and who may submit them |
 
 ### Auth Worker
