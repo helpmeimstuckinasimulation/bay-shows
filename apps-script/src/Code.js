@@ -1,5 +1,13 @@
 /**
- * bay_shows_builder.gs  v2.28
+ * bay_shows_builder.gs  v2.29
+ *
+ * CHANGES IN v2.29:
+ *   Build health alerts (Health.js): after each build, per-source counts are
+ *   compared with the median of the last 7 runs (Script Property BUILD_HEALTH).
+ *   A source at 0, a source below 50% of a baseline of 20+, a disabled API
+ *   source, or an aborted build emails the trigger owner (or Script Property
+ *   ALERT_EMAIL). Deduped: one email per change, daily repeat, all-clear on
+ *   recovery. Fixed the 'Parsed ...' log line dropping its sjz count.
  *
  * CHANGES IN v2.28:
  *   - buildBayShows() refreshes bay_shows_venues_todo and bay_shows_taxonomy_todo
@@ -978,7 +986,7 @@ function migrateFromCommunitySheet(){var folder=DriveApp.getFolderById(FOLDER_ID
 function buildBayShows() {
   const buildStartMs = Date.now();
   const today = formatLocalDate(new Date());
-  Logger.log('buildBayShows v2.28 start ' + today);
+  Logger.log('buildBayShows v2.29 start ' + today);
 
   // 1. Fetch sources
   const rlList        = fetchListRaw();   // v2.27: foopee (The List), riotlist fallback
@@ -999,7 +1007,11 @@ function buildBayShows() {
     ' yoshis='  + (yoshisHtml    ? yoshisHtml.length    + 'b' : 'FAIL') +
     ' paramount='+(paramountHtml ? paramountHtml.length + 'b' : 'FAIL'));
 
-  if (!rlList.length && !hzHtml) { Logger.log('Both primary fetches failed – aborting'); return; }
+  if (!rlList.length && !hzHtml) {
+    Logger.log('Both primary fetches failed – aborting');
+    reportBuildAbort_('both primary fetches (The List and 19hz) failed');
+    return;
+  }
 
   // 2. Parse primary sources
   const rlRaw        = rlList.length ? consolidateRiotlist(rlList) : [];
@@ -1029,8 +1041,8 @@ function buildBayShows() {
     ' dice:' + diceRaw.length +
     ' adds:' + communityRaw.length +
     ' edits:' + Object.keys(userChanges.edits).length +
-    ' cancels:' + Object.keys(userChanges.cancels).length)+
-    ' sjz:' + sjzEvents.length ;
+    ' cancels:' + Object.keys(userChanges.cancels).length +
+    ' sjz:' + sjzEvents.length);
 
   // 3. Load metadata, caches, registries
   const meta           = loadMeta();
@@ -1128,6 +1140,14 @@ function buildBayShows() {
   });
   writeJsonFile(OUTPUT_DOC_NAME, payload);
   Logger.log('Done. Wrote ' + future.length + ' events (' + payload.length + ' chars)');
+
+  // 11b. Build health alerts (v2.29). null = source disabled (no API key).
+  checkBuildHealth_({
+    rl: rlRaw.length, hz: hzRaw.length, yoshis: yoshisRaw.length, paramount: paramountRaw.length,
+    tm: tmEvents ? tmRaw.length : null, sg: sgEvents ? sgRaw.length : null,
+    eb: ebEvents ? ebRaw.length : null, eventim: eventimRaw.length, dice: diceRaw.length,
+    total: future.length
+  });
 
   // 12. Stamp rebuilt dates on processed user changes rows
   stampRebuiltDates(userChanges.sheet, today);
