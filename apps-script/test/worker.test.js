@@ -65,7 +65,8 @@ test('push auth: wrong, missing, or unset secret is refused', async () => {
   assert.equal((await put(worker, env, at, undefined, { secret: WRONG })).status, 401);
   const noSecret = await worker.fetch(new Request(BASE + '/feed', { method: 'PUT', body: feed(at), headers: { 'X-Built-At': at } }), env, ctx());
   assert.equal(noSecret.status, 401);
-  assert.equal((await put(worker, { BAY_SHOWS_KV: env.BAY_SHOWS_KV }, at)).status, 401);
+  assert.equal((await put(worker, { BAY_SHOWS_KV: env.BAY_SHOWS_KV }, at)).status, 503);
+  assert.equal((await put(worker, { BAY_SHOWS_KV: env.BAY_SHOWS_KV, FEED_PUSH_SECRET: ' \n' }, at)).status, 503);
   assert.equal(env.BAY_SHOWS_KV.m.size, 0);
 });
 
@@ -77,6 +78,12 @@ test('push validation: bad built_at, body not matching it, unknown part', async 
   assert.equal((await put(worker, env, '2026-12-05T23:27:00.000Z', 'not json')).status, 400);
   assert.equal((await put(worker, env, '2026-12-05T23:27:00.000Z', undefined, { part: 'secrets' })).status, 404);
   assert.equal(env.BAY_SHOWS_KV.m.size, 0);
+});
+
+test('surrounding whitespace on the Worker secret is ignored', async () => {
+  const { default: worker } = await import(WORKER);
+  const env = { BAY_SHOWS_KV: fakeKV(), FEED_PUSH_SECRET: '  ' + SECRET + '\n' };
+  assert.equal((await put(worker, env, '2026-12-05T23:27:00.000Z')).status, 200);
 });
 
 test('an older push never replaces a newer copy; same build re-push is fine', async () => {

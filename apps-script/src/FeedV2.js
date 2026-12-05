@@ -178,7 +178,9 @@ var EDGE_FEED_URL = 'https://bay-shows-auth.dranahan.workers.dev/feed';
 // parts: {v2: text, links: text}. Never throws.
 function pushFeedToEdge_(parts, builtAt) {
   try {
-    var secret = PropertiesService.getScriptProperties().getProperty('FEED_PUSH_SECRET');
+    var raw = PropertiesService.getScriptProperties().getProperty('FEED_PUSH_SECRET') || '';
+    var secret = raw.trim();   // the Worker trims too; pasted values pick up whitespace
+    if (raw && raw !== secret) Logger.log('Edge push: FEED_PUSH_SECRET had surrounding whitespace (trimmed)');
     if (!secret) { Logger.log('Edge push skipped: Script Property FEED_PUSH_SECRET not set'); return null; }
     if (!builtAt) { Logger.log('Edge push skipped: feed has no _meta.built_at'); return 0; }
     var names = Object.keys(parts).filter(function(k) { return parts[k]; });
@@ -196,6 +198,8 @@ function pushFeedToEdge_(parts, builtAt) {
     resps.forEach(function(r, i) {
       var code = r.getResponseCode();
       if (code !== 200) { ok = false; Logger.log('Edge push ' + names[i] + ': HTTP ' + code + ' ' + r.getContentText().slice(0, 200)); }
+      if (code === 503) Logger.log('  -> the Worker has no FEED_PUSH_SECRET: add it in Cloudflare as type Secret (a Text variable is wiped by the next deploy)');
+      if (code === 401) Logger.log('  -> the Worker secret and this Script Property differ (secret is ' + secret.length + ' chars here)');
     });
     Logger.log('Edge push ' + (ok ? 'OK' : 'FAILED') + ' (' + names.join(', ') + ', built_at ' + builtAt + ')');
     return ok ? 1 : 0;
