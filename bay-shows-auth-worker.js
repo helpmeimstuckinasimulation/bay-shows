@@ -373,8 +373,13 @@ async function handleFeedGet(request, env, ctx) {
 }
 
 async function handleFeedPut(request, env) {
-  const m = (request.headers.get('Authorization') || '').match(/^Bearer (\S{16,256})$/);
-  if (!env.FEED_PUSH_SECRET || !m || !(await secretMatches(m[1], env.FEED_PUSH_SECRET))) {
+  // Trimmed on both ends: a pasted secret easily picks up a space or newline.
+  // Unset and mismatched are told apart (503 vs 401) so setup is debuggable;
+  // that reveals only whether pushing is configured, never the value.
+  const expected = String(env.FEED_PUSH_SECRET || '').trim();
+  if (!expected) return json({ error: 'push_not_configured' }, 503);
+  const m = (request.headers.get('Authorization') || '').trim().match(/^Bearer\s+(\S{16,256})$/);
+  if (!m || !(await secretMatches(m[1], expected))) {
     return json({ error: 'unauthorized' }, 401);
   }
   const part = feedPart(new URL(request.url));

@@ -1,5 +1,9 @@
 /**
- * bay_shows_builder.gs  v2.32
+ * bay_shows_builder.gs  v2.33
+ *
+ * CHANGES IN v2.33:
+ *   - Edge push trims FEED_PUSH_SECRET and logs a hint on 401 (secrets differ)
+ *     or 503 (Worker secret not set).
  *
  * CHANGES IN v2.32:
  *   - Edge copy: after writing the v2 docs, the build PUTs them to the
@@ -120,7 +124,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.32';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.33';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
