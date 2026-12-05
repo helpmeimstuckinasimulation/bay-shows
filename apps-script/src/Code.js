@@ -1,5 +1,11 @@
 /**
- * bay_shows_builder.gs  v2.24
+ * bay_shows_builder.gs  v2.26
+ *
+ * CHANGES IN v2.26:
+ *   - parseParamount(): rewritten for the current carbonhouse markup (keys on
+ *     /events/detail/ links and "Mon. D | YYYY" dates, not <article class="event">).
+ *   - fetchUrl(): logs Cloudflare managed challenges explicitly (riotlist.com/sf).
+ *   - probeListSources(): new manual diagnostic for riotlist / The List candidates.
  *
  * CHANGES IN v2.22 vs v2.21:
  *   - fetchUrl(): upgraded User-Agent to full Chrome desktop string (riotlist.com
@@ -945,7 +951,7 @@ function migrateFromCommunitySheet(){var folder=DriveApp.getFolderById(FOLDER_ID
 // All MB lookups run in backfillMusicBrainz() on its own 4-hour trigger.
 function buildBayShows() {
   const today = formatLocalDate(new Date());
-  Logger.log('buildBayShows v2.24 start ' + today);
+  Logger.log('buildBayShows v2.26 start ' + today);
 
   // 1. Fetch sources
   const rlHtml        = fetchUrl(RL_URL);
@@ -976,7 +982,7 @@ function buildBayShows() {
   if (paramountHtml && paramountHtml.length > 10000 && paramountRaw.length === 0) {
     Logger.log('WARNING: parseParamount returned 0 events despite ' +
                paramountHtml.length + 'b of content — site HTML structure ' +
-               'may have changed. Check <article class="event"> selector.');
+               'may have changed. parseParamount keys on /events/detail/ links + "Mon. D | YYYY" dates.');
   }
   const tmRaw        = tmEvents      ? tmEvents : [];
   const sgRaw        = sgEvents      ? sgEvents : [];
@@ -2300,10 +2306,61 @@ function parseYoshis(html) {
 }
 
 // ─── Paramount parser ─────────────────────────────────────────────────────────
-function parseParamount(html){if(!html)return[];var events=[];var eventRegex=/<article[^>]*class="[^"]*event[^"]*"[^>]*>([\s\S]*?)<\/article>/gi;var match;while((match=eventRegex.exec(html))!==null){var block=match[1];var titleMatch=block.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i)||block.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i);if(!titleMatch)continue;var title=stripHtml(titleMatch[1]).trim();if(!title)continue;var dateMatch=block.match(/datetime="([^"]+)"/i)||block.match(/(\w+\s+\d+,?\s+\d{4})/);if(!dateMatch)continue;var iso=parseRiotlistDate(dateMatch[1]);if(!iso)continue;var urlMatch=block.match(/href="([^"]+)"/i);var url=urlMatch?urlMatch[1]:'';
-if(url&&!url.startsWith('http'))url='https://www.paramountoakland.org'+url;
-events.push({date:iso,venue:'Paramount Theatre',maps_url:'https://maps.google.com/?q=2025+Broadway+Oakland+CA+94612',_city:'Oakland',meta:'',bands:[title],lk:url,so:false,_source:'paramount'});
-}Logger.log('parseParamount: '+events.length+' events');return events;}
+// v2.26: rewritten. The site (carbonhouse CMS) no longer emits <article class="event">.
+// Instead of keying on class names, anchor on what is stable in the rendered page:
+//   - every card links to /events/detail/<slug> (image, title and "More Info" links)
+//   - every card shows its date as "Dec. 5 | 2026" (often split across <span>s)
+//   - title is the card's <h3>; time is "Event Starts 3:00 PM"
+// Each card is the HTML between the last detail link of the previous card and the
+// last detail link of this one, so a featured slider repeating the same URLs earlier
+// in the page cannot misalign cards.
+var PARAMOUNT_BASE = 'https://www.paramountoakland.org';
+// Tags -> spaces so "<span>Dec.</span><span>5</span>" still reads "Dec. 5".
+function paramountText_(h){return decodeHtml(String(h||'').replace(/<(script|style)\b[\s\S]*?<\/\1>/gi,' ').replace(/<[^>]+>/g,' ')).replace(/\s+/g,' ');}
+function parseParamount(html){
+  if(!html)return[];
+  var linkRe=/href\s*=\s*["']((?:https?:\/\/(?:www\.)?paramountoakland\.org)?\/events\/detail\/[^"'#?]+)[^"']*["']/gi;
+  var lastPos={},order=[],m;
+  while((m=linkRe.exec(html))!==null){
+    var path=m[1].replace(/^https?:\/\/(?:www\.)?paramountoakland\.org/i,'');
+    if(!(path in lastPos))order.push(path);
+    lastPos[path]=m.index+m[0].length;
+  }
+  order.sort(function(a,b){return lastPos[a]-lastPos[b];});
+  var MONTHS={jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12};
+  // "Dec. 5 | 2026", "December 5, 2026", or a run "Dec. 19 - 20 | 2026" (start date kept).
+  var dateRe=/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*[-\u2013]\s*(?:[a-z]{3,9}\.?\s+)?\d{1,2}(?:st|nd|rd|th)?)?\s*(?:\||,)?\s*(\d{4})\b/i;
+  var events=[],prevEnd=0,seen={};
+  order.forEach(function(path){
+    var end=lastPos[path],block=html.substring(prevEnd,end);prevEnd=end;
+    // Prefer the first date after this card's first detail link (its image link); fall
+    // back to the last date before it (cards whose image is not linked).
+    var cut=block.indexOf(path),last=null;
+    if(cut<0)cut=0;
+    var tailText=paramountText_(block.substring(cut)),headText=paramountText_(block.substring(0,cut));
+    last=tailText.match(dateRe);
+    if(!last){var hd,hre=new RegExp(dateRe.source,'ig');while((hd=hre.exec(headText))!==null)last=hd;}
+    if(!last)return;
+    var text=tailText;
+    var mo=MONTHS[last[1].toLowerCase()],day=parseInt(last[2],10);
+    if(!mo||day<1||day>31)return;
+    var iso=last[3]+'-'+pad2(mo)+'-'+pad2(day);
+    var title='',hm=block.match(/<h3\b[^>]*>[\s\S]*?<\/h3>/gi);
+    if(hm)title=stripHtml(hm[hm.length-1].replace(/^<h3\b[^>]*>|<\/h3>$/gi,''));
+    if(!title){
+      var esc=path.replace(/[.*+?^${}()|[\]\\\/]/g,'\\$&');
+      var aRe=new RegExp('<a\\b[^>]*'+esc+'[^>]*>([\\s\\S]*?)<\\/a>','gi'),am;
+      while((am=aRe.exec(block))!==null){var t=stripHtml(am[1]);if(t&&!/^(more info|buy tickets|tickets)$/i.test(t)){title=t;break;}}
+    }
+    if(!title)return;
+    var key=iso+'|'+path;if(seen[key])return;seen[key]=true;
+    var tm=text.match(/Event Starts\s+(\d{1,2}(?::\d{2})?\s*[AP]M)/i)||text.match(/\b(\d{1,2}:\d{2}\s*[AP]M)\b/i);
+    events.push({date:iso,venue:'Paramount Theatre',maps_url:'https://maps.google.com/?q=2025+Broadway+Oakland+CA+94612',_city:'Oakland',
+      meta:tm?tm[1].toLowerCase().replace(/\s+/g,''):'',bands:[title],lk:PARAMOUNT_BASE+path,so:false,_source:'paramount'});
+  });
+  Logger.log('parseParamount: '+events.length+' events');
+  return events;
+}
 
 function fetchDnaLounge(){var url='https://www.dnalounge.com/calendar/ical.ics';try{var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200){Logger.log('fetchDnaLounge: HTTP '+resp.getResponseCode());return[];}var ics=resp.getContentText();var events=[],eventBlocks=ics.split('BEGIN:VEVENT');eventBlocks.slice(1).forEach(function(block){var endIdx=block.indexOf('END:VEVENT');if(endIdx>0)block=block.substring(0,endIdx);var summary=(block.match(/SUMMARY:([^\r\n]+)/)||[])[1]||'';var dtstart=(block.match(/DTSTART(?:;[^:]+)?:([^\r\n]+)/)||[])[1]||'';var url=(block.match(/URL:([^\r\n]+)/)||[])[1]||'';if(!summary||!dtstart)return;var iso=dtstart.length>=8?(dtstart.substring(0,4)+'-'+dtstart.substring(4,6)+'-'+dtstart.substring(6,8)):'';if(!iso)return;var bands=summary.split(/\s*(?:,|&|with|feat\.?|vs\.?|\+)\s*/i).map(function(b){return b.trim();}).filter(Boolean);
 events.push({date:iso,venue:'DNA Lounge',maps_url:'https://maps.google.com/?q=375+Eleventh+St+San+Francisco+CA+94103',_city:'San Francisco',meta:'',bands:bands,lk:url,so:false,_source:'dnalounge'});
@@ -2857,7 +2914,15 @@ function fetchUrl(url) {
     });
     var code = resp.getResponseCode();
     if (code !== 200) {
-      var snippet = resp.getContentText().substring(0, 200).replace(/\s+/g, ' ');
+      var body = resp.getContentText();
+      // v2.26: name a Cloudflare managed challenge explicitly. Apps Script cannot run
+      // the challenge JS, so retrying or changing headers will not get past it; the
+      // fix is a feed or allowlist from the site owner, or another source.
+      if (isCloudflareChallenge_(resp.getAllHeaders(), body)) {
+        Logger.log('fetchUrl HTTP ' + code + ': ' + url + ' | Cloudflare challenge (bot protection); not retryable from Apps Script');
+        return '';
+      }
+      var snippet = body.substring(0, 200).replace(/\s+/g, ' ');
       Logger.log('fetchUrl HTTP ' + code + ': ' + url + ' | body: ' + snippet);
       return '';
     }
@@ -2866,6 +2931,56 @@ function fetchUrl(url) {
     Logger.log('fetchUrl error: ' + e + ' url: ' + url);
     return '';
   }
+}
+
+function isCloudflareChallenge_(headers, body) {
+  var h = headers || {};
+  var mitigated = h['cf-mitigated'] || h['Cf-Mitigated'] || '';
+  if (/challenge/i.test(String(mitigated))) return true;
+  return /<title>\s*Just a moment\.\.\.\s*<\/title>|challenge-platform|cf_chl_/i.test(String(body || '').substring(0, 5000));
+}
+
+// ─── probeListSources (v2.26, diagnostic) ────────────────────────────────────
+// Run by hand from the editor (Run > probeListSources) and read the log. It fetches
+// each candidate for the riotlist / "The List" data once with the build's normal
+// headers and once with an honest bot User-Agent, and reports status, size, content
+// type, whether Cloudflare challenged it, and the page title. Read-only: it writes
+// nothing and is not called by buildBayShows().
+var LIST_SOURCE_CANDIDATES = [
+  'https://riotlist.com/sf/',
+  'https://riotlist.com/',
+  'https://riotlist.com/robots.txt',
+  'https://riotlist.com/sf/feed',
+  'https://riotlist.com/sf/rss',
+  'https://riotlist.com/sf.ics',
+  'https://riotlist.com/sf.json',
+  'https://jon.luini.com/list',
+  'https://jon.luini.com/list/',
+  'http://www.foopee.com/punk/the-list/',
+];
+function probeListSources() {
+  var uas = {
+    browser: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    bot: 'BayShowsBuilder/2.26 (+https://github.com/helpmeimstuckinasimulation/bay-shows)',
+  };
+  LIST_SOURCE_CANDIDATES.forEach(function(url) {
+    Object.keys(uas).forEach(function(k) {
+      try {
+        var r = UrlFetchApp.fetch(url, { muteHttpExceptions: true, followRedirects: false,
+          headers: { 'User-Agent': uas[k], 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' } });
+        var h = r.getAllHeaders(), body = r.getContentText() || '';
+        var title = (body.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '';
+        Logger.log('probe ' + k + ' ' + r.getResponseCode() + ' ' + url +
+          ' | ' + body.length + 'b | type=' + (h['Content-Type'] || h['content-type'] || '') +
+          ' | location=' + (h['Location'] || h['location'] || '') +
+          ' | cf=' + (isCloudflareChallenge_(h, body) ? 'CHALLENGE' : 'no') +
+          ' | title=' + stripHtml(title).substring(0, 80) +
+          ' | head=' + stripHtml(body.substring(0, 400)).substring(0, 120));
+      } catch (e) {
+        Logger.log('probe ' + k + ' ERROR ' + url + ' | ' + e);
+      }
+    });
+  });
 }
 
 // ─── Utilities ────────────────────────────────────────────────────────────────
