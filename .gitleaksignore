@@ -1,0 +1,5 @@
+# False positives only. Each line is a fingerprint gitleaks printed.
+# PR 12: fake test secrets in worker.test.js in the first commit; the tests now
+# generate them at runtime.
+715223ca7340d6fe44e8119e153766608c814eec:apps-script/test/worker.test.js:generic-api-key:11
+715223ca7340d6fe44e8119e153766608c814eec:apps-script/test/worker.test.js:generic-api-key:62

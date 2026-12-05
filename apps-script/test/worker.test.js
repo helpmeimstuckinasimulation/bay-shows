@@ -5,10 +5,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
 const { pathToFileURL } = require('url');
+const crypto = require('crypto');
 
 const WORKER = pathToFileURL(path.join(__dirname, '..', '..', 'bay-shows-auth-worker.js')).href;
 const BASE = 'https://bay-shows-auth.dranahan.workers.dev';
-const SECRET = 'test-secret-0123456789abcdef';
+// Random per run: a literal here trips the repo's gitleaks check.
+const SECRET = crypto.randomBytes(24).toString('base64url');
+const WRONG = crypto.randomBytes(24).toString('base64url');
 
 function fakeKV() {
   const m = new Map();
@@ -59,7 +62,7 @@ test('push auth: wrong, missing, or unset secret is refused', async () => {
   const { default: worker } = await import(WORKER);
   const at = '2026-12-05T23:27:00.000Z';
   const env = { BAY_SHOWS_KV: fakeKV(), FEED_PUSH_SECRET: SECRET };
-  assert.equal((await put(worker, env, at, undefined, { secret: 'wrong-secret-0123456789abcdef' })).status, 401);
+  assert.equal((await put(worker, env, at, undefined, { secret: WRONG })).status, 401);
   const noSecret = await worker.fetch(new Request(BASE + '/feed', { method: 'PUT', body: feed(at), headers: { 'X-Built-At': at } }), env, ctx());
   assert.equal(noSecret.status, 401);
   assert.equal((await put(worker, { BAY_SHOWS_KV: env.BAY_SHOWS_KV }, at)).status, 401);
