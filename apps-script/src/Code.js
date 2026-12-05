@@ -1,5 +1,10 @@
 /**
- * bay_shows_builder.gs  v2.26
+ * bay_shows_builder.gs  v2.27
+ *
+ * CHANGES IN v2.27:
+ *   - The List now comes from foopee.com (fetchFoopee/parseFoopeeByDate);
+ *     riotlist.com is Cloudflare-challenged and is only a fallback.
+ *   - testFoopee(): manual parser check.
  *
  * CHANGES IN v2.26:
  *   - parseParamount(): rewritten for the current carbonhouse markup (keys on
@@ -951,10 +956,10 @@ function migrateFromCommunitySheet(){var folder=DriveApp.getFolderById(FOLDER_ID
 // All MB lookups run in backfillMusicBrainz() on its own 4-hour trigger.
 function buildBayShows() {
   const today = formatLocalDate(new Date());
-  Logger.log('buildBayShows v2.26 start ' + today);
+  Logger.log('buildBayShows v2.27 start ' + today);
 
   // 1. Fetch sources
-  const rlHtml        = fetchUrl(RL_URL);
+  const rlList        = fetchListRaw();   // v2.27: foopee (The List), riotlist fallback
   const hzHtml        = fetchUrl(HZ_URL);
   const yoshisHtml    = fetchUrl(YOSHIS_URL);
   const paramountHtml = fetchUrl(PARAMOUNT_URL);
@@ -967,15 +972,15 @@ function buildBayShows() {
 
   // 1b. Log fetch results explicitly (v2.23)
   Logger.log('fetchUrl results: ' +
-    'rl='       + (rlHtml        ? rlHtml.length        + 'b' : 'FAIL') +
+    'rl='       + (rlList.length ? rlList.length + 'ev' : 'FAIL') +
     ' hz='      + (hzHtml        ? hzHtml.length        + 'b' : 'FAIL') +
     ' yoshis='  + (yoshisHtml    ? yoshisHtml.length    + 'b' : 'FAIL') +
     ' paramount='+(paramountHtml ? paramountHtml.length + 'b' : 'FAIL'));
 
-  if (!rlHtml && !hzHtml) { Logger.log('Both primary fetches failed – aborting'); return; }
+  if (!rlList.length && !hzHtml) { Logger.log('Both primary fetches failed – aborting'); return; }
 
   // 2. Parse primary sources
-  const rlRaw        = rlHtml        ? consolidateRiotlist(parseRiotlist(rlHtml))         : [];
+  const rlRaw        = rlList.length ? consolidateRiotlist(rlList) : [];
   const hzParsed     = hzHtml        ? parse19hz(hzHtml)             : { oneOff: [], recurring: [] };
   const yoshisRaw    = yoshisHtml    ? parseYoshis(yoshisHtml)       : [];
   const paramountRaw = paramountHtml ? parseParamount(paramountHtml) : [];
@@ -1479,9 +1484,9 @@ function backfillMusicBrainz() {
   const retryDate = offsetDate(-MB_RETRY_DAYS), refreshDate = offsetDate(-MB_REFRESH_DAYS);
   var mbCache = loadMbCache();
 
-  const rlHtml  = fetchUrl(RL_URL);
+  const rlList  = fetchListRaw();
   const hzHtml  = fetchUrl(HZ_URL);
-  const rlRaw   = rlHtml ? parseRiotlist(rlHtml) : [];
+  const rlRaw   = rlList;
   const hzParsed = hzHtml ? parse19hz(hzHtml) : { oneOff: [], recurring: [] };
   const hzAll   = hzParsed.oneOff.concat(hzParsed.recurring);
   const tmRaw   = TM_API_KEY ? fetchTicketmaster() : [];
@@ -2407,6 +2412,107 @@ function parseRiotlist(html) {
   }
   Logger.log('parseRiotlist: ' + events.length + ' events');
   return events;
+}
+
+// ─── The List via foopee.com (v2.27) ──────────────────────────────────────────
+// riotlist.com sits behind a Cloudflare managed challenge that Apps Script cannot
+// pass (see probeListSources). foopee.com is Graham Spencer's long-running WWW
+// mirror of Steve Koepke's "The List" (the Koepke feed riotlist itself merged), and
+// it serves plain HTML. The index links by-date.N.html pages, one per week; each
+// page is a list of day headers ("Fri Dec 5") followed by show lines:
+//   <li><a href="by-club.N.html#..">Bottom of the Hill, S.F.</a>
+//       <a href="by-band.N.html#..">Band A</a>, <a ..>Band B</a> a/a $15 7:30pm/8pm
+// Output matches parseRiotlist() ({date, venue, maps_url, meta, bands}), so the
+// rest of the pipeline (consolidateRiotlist, merge, event ids) is unchanged.
+var FOOPEE_BASE = 'http://www.foopee.com/punk/the-list/';
+var FOOPEE_MAX_PAGES = 12;
+var FOOPEE_CITY = { 's.f.': 'San Francisco', 'sf': 'San Francisco', 's.f': 'San Francisco',
+                    'oakland': 'Oakland', 'berkeley': 'Berkeley', 'san jose': 'San Jose' };
+
+function fetchFoopee() {
+  var idx = fetchUrl(FOOPEE_BASE);
+  if (!idx) return [];
+  var pages = [], seen = {}, m, re = /href\s*=\s*["']?(by-date\.\d+\.html)/gi;
+  while ((m = re.exec(idx)) !== null) {
+    if (!seen[m[1]]) { seen[m[1]] = true; pages.push(m[1]); }
+  }
+  if (!pages.length) { Logger.log('fetchFoopee: no by-date pages linked from index'); return []; }
+  var events = [];
+  pages.slice(0, FOOPEE_MAX_PAGES).forEach(function(p) {
+    var html = fetchUrl(FOOPEE_BASE + p);
+    if (html) events = events.concat(parseFoopeeByDate(html));
+  });
+  Logger.log('fetchFoopee: ' + pages.length + ' pages, ' + events.length + ' events');
+  return events;
+}
+
+function parseFoopeeByDate(html, todayOpt) {
+  var MON = { jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12 };
+  var today = todayOpt || new Date(), curYear = today.getFullYear(), curMonth = today.getMonth() + 1;
+  var events = [], curDate = null;
+  var chunks = String(html || '').split(/<li\b[^>]*>/i);
+  for (var i = 1; i < chunks.length; i++) {
+    var chunk = chunks[i].split(/<\/li>|<ul\b|<\/ul>/i)[0];
+    var club = chunk.match(/<a\b[^>]*href\s*=\s*["']?[^"'>]*by-club[^>]*>([\s\S]*?)<\/a>/i);
+    if (!club) {
+      var dm = stripHtml(chunk).match(/^(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})\b/i);
+      if (dm) {
+        var mo = MON[dm[1].toLowerCase()], day = parseInt(dm[2], 10);
+        // The List has no years: a month more than one behind the current one is next year.
+        var yr = (mo < curMonth - 1) ? curYear + 1 : curYear;
+        curDate = yr + '-' + pad2(mo) + '-' + pad2(day);
+      }
+      continue;
+    }
+    if (!curDate) continue;
+    var full = stripHtml(club[1]), comma = full.lastIndexOf(',');
+    var venue = comma > 0 ? full.substring(0, comma).trim() : full;
+    var cityRaw = comma > 0 ? full.substring(comma + 1).trim() : '';
+    var city = FOOPEE_CITY[cityRaw.toLowerCase()] || cityRaw;
+    var rest = chunk.substring(club.index + club[0].length);
+    var bands = [], bm, bre = /<a\b[^>]*by-band[^>]*>([\s\S]*?)<\/a>/gi, lastEnd = 0;
+    while ((bm = bre.exec(rest)) !== null) {
+      var b = stripHtml(bm[1]);
+      if (b) bands.push(b);
+      lastEnd = bm.index + bm[0].length;
+    }
+    var tail = stripHtml(rest.substring(lastEnd));
+    if (!bands.length) {
+      // No band links: "Band A, Band B a/a $10 8pm" — split names off before the details.
+      var dIdx = tail.search(/\s(?:a\/a|\d{1,2}\+|\$|free\b|\d{1,2}(?::\d{2})?\s*(?:am|pm))/i);
+      var names = dIdx >= 0 ? tail.substring(0, dIdx) : tail;
+      bands = names.split(/\s*,\s*/).map(function(s) { return s.trim(); }).filter(Boolean);
+      tail = dIdx >= 0 ? tail.substring(dIdx) : '';
+    }
+    var meta = tail.replace(/^[\s,]+/, '').replace(/(?:\s+[#@$^*]+)+\s*$/, '').trim();
+    if (!venue || !bands.length) continue;
+    events.push({ date: curDate, venue: venue,
+      maps_url: 'https://maps.google.com/?q=' + encodeURIComponent(venue + (city ? ', ' + city : '')),
+      meta: meta, bands: bands });
+  }
+  return events;
+}
+
+// Primary "The List" feed for the build: foopee, then riotlist if foopee is empty.
+function fetchListRaw() {
+  var ev = fetchFoopee();
+  if (ev.length) return ev;
+  var html = fetchUrl(RL_URL);
+  return html ? parseRiotlist(html) : [];
+}
+
+// Manual check (Run > testFoopee): counts, a few samples, and raw markup if 0 parse.
+function testFoopee() {
+  var idx = fetchUrl(FOOPEE_BASE);
+  var page = (idx.match(/by-date\.\d+\.html/i) || [])[0];
+  if (!page) { Logger.log('testFoopee: no by-date link. index head: ' + idx.substring(0, 1500)); return; }
+  var html = fetchUrl(FOOPEE_BASE + page), ev = parseFoopeeByDate(html);
+  Logger.log('testFoopee: ' + page + ' ' + html.length + 'b -> ' + ev.length + ' events');
+  ev.slice(0, 5).forEach(function(e) { Logger.log(JSON.stringify(e)); });
+  if (!ev.length) {
+    var at = Math.max(0, html.search(/<li\b/i));
+    Logger.log('raw sample: ' + html.substring(at, at + 2500));
+  }
 }
 
 // parseRiotlistDate: expects "D Mon YYYY" format e.g. "17 May 2026"
