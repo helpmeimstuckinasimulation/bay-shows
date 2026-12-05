@@ -53,7 +53,17 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.4
+// BAY SHOWS PWA  v19.5
+//
+// Changes vs v19.4:
+//   - Feed v2 (needs Apps Script v2.31; falls back to the legacy feed if the
+//     script is older): requests ?v=2, a compact feed (no unread fields,
+//     defaults omitted, venue table) decoded by hydrateFeedEvents(). Artist
+//     links come from ?part=links after first render, cached separately.
+//   - Stale-while-revalidate: a cached feed renders immediately at any age;
+//     past TTL_MS it is refreshed in the background.
+//   - localStorage now holds the compact feed (~0.77 M chars vs 2.1 M); the
+//     old bay-events-cache-v1 entry is removed.
 //
 // Changes vs v19.3:
 //   - Genre, subgenre and region lists come from the feed (Apps Script
@@ -76,7 +86,9 @@ const {
 
 // ── Constants ────────────────────────────────────────────────────
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
-const CACHE_KEY    = 'bay-events-cache-v1';
+const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
+const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
+const LINKS_CACHE_KEY  = 'bay-artist-links-v1';
 const TAGS_KEY     = 'bay-events-tags-v9';
 const SNAP_KEY     = 'bay-events-snap-v9';
 const MANUAL_KEY   = 'bay-events-manual-v9';
@@ -85,7 +97,9 @@ const HIDDEN_KEY   = 'bay-hidden-v1';
 const TICKETS_KEY  = 'bay-tickets-v1';
 const DJ_OVERRIDE_KEY = 'bay-dj-override-v1';
 const OVERRIDES_KEY   = 'bay-overrides-v1';
-const TTL_MS       = 6 * 60 * 60 * 1000;
+const TTL_MS       = 6 * 60 * 60 * 1000;   // after this the cached feed is refreshed in the background
+const FEED_URL     = WEB_APP_URL + '?v=2';
+const LINKS_URL    = WEB_APP_URL + '?part=links';
 
 const GOOG_CLIENT_ID  = '1030489561991-kbu11qmn3o58ahu69d27f3g09qhai1ns.apps.googleusercontent.com';
 const GOOG_SCOPE      = 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email';
@@ -706,36 +720,114 @@ function midpointMins(event) {
 }
 
 // ── Data fetch ────────────────────────────────────────────────────
-async function fetchEvents() {
-  const cached = lsGet(CACHE_KEY);
-  if (cached && cached.ts && Date.now() - cached.ts < TTL_MS && Array.isArray(cached.events)) {
-    applyFeedLists(cached.taxonomy, cached.regions);
-    return { events: cached.events, meta: cached.meta || null, artistLinks: cached.artistLinks || {}, fromCache: true, ts: cached.ts };
+// FEED_V2_BEGIN: feed v2 decoding (Apps Script FeedV2.js; tested by apps-script/test/feedv2.test.js)
+// v2 feed: events carry only what differs from `defaults` and from their venue's
+// entry in `venues`; null means "absent". Legacy feeds (no _meta.format) pass through.
+function hydrateFeedEvents(feed) {
+  if (!feed || !Array.isArray(feed.events)) return [];
+  if (!(feed._meta && feed._meta.format === 2)) return feed.events;
+  const defaults = feed.defaults || {};
+  const venues = feed.venues || {};
+  const lkOrder = feed.lkOrder || ['ticket', 'resale', 'venue', 'promoter'];
+  return feed.events.map(c => {
+    const e = {};
+    for (const k in defaults) { const d = defaults[k]; e[k] = Array.isArray(d) ? d.slice() : d; }
+    Object.assign(e, venues[c.v || ''] || {}, c);
+    if (e.lk === undefined) {
+      const l = e.links || {};
+      const k = lkOrder.find(k => l[k]);
+      e.lk = k ? l[k] : '';
+    }
+    for (const k in e) if (e[k] === null) delete e[k];
+    return e;
+  });
+}
+// ?part=links payload: {prefixes, artistLinks} with prefixes stripped from URLs.
+// A legacy full feed (old Apps Script) also works: its artistLinks are full URLs.
+function expandArtistLinks(payload) {
+  if (!payload || !payload.artistLinks) return {};
+  const pre = payload.prefixes;
+  if (!pre) return payload.artistLinks;
+  const out = {};
+  for (const a in payload.artistLinks) {
+    const src = payload.artistLinks[a], o = {};
+    for (const k in src) { const v = src[k]; o[k] = pre[k] && !/^https?:/i.test(v) ? pre[k] + v : v; }
+    out[a] = o;
   }
-  if (!WEB_APP_URL) throw new Error('WEB_APP_URL not configured in index.html');
-  const resp = await fetch(WEB_APP_URL);
-  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-  const text = await resp.text();
+  return out;
+}
+// FEED_V2_END
+
+// Parse an Apps Script response body (tolerates a BOM or stray prefix, and the
+// very old bare-array format).
+function parseFeedText(text) {
   const trimmed = text.replace(/^\uFEFF/, '').trim();
-  let events, meta = null, artistLinks = {}, taxonomy = null, regions = null;
   const objStart = trimmed.indexOf('{');
   if (objStart !== -1) {
     try {
       const parsed = JSON.parse(trimmed.slice(objStart));
       if (parsed.error) throw new Error('Web App error: ' + parsed.error);
-      if (parsed._meta && Array.isArray(parsed.events)) { meta = parsed._meta; events = parsed.events; artistLinks = parsed.artistLinks || {}; taxonomy = parsed.taxonomy || null; regions = parsed.regions || null; }
+      if (parsed._meta && Array.isArray(parsed.events)) return parsed;
+      if (parsed.artistLinks) return parsed;
     } catch(e) { if (String(e.message).startsWith('Web App')) throw e; }
   }
-  if (!events) {
-    const arrStart = trimmed.indexOf('[');
-    const arrEnd = trimmed.lastIndexOf(']');
-    if (arrStart === -1 || arrEnd === -1) throw new Error('No JSON found in Web App response');
-    events = JSON.parse(trimmed.slice(arrStart, arrEnd + 1));
-  }
+  const arrStart = trimmed.indexOf('[');
+  const arrEnd = trimmed.lastIndexOf(']');
+  if (arrStart === -1 || arrEnd === -1) throw new Error('No JSON found in Web App response');
+  return { _meta: null, events: JSON.parse(trimmed.slice(arrStart, arrEnd + 1)) };
+}
+
+// Decode a stored or fetched feed into what the app uses. `inlineLinks` is set
+// only for a legacy feed (Apps Script older than v2.31 answering ?v=2), which
+// still carries artistLinks; a v2 feed's links come from loadArtistLinks().
+function unpackFeed(feed, ts) {
+  const legacy = !(feed._meta && feed._meta.format === 2);
+  return {
+    events: hydrateFeedEvents(feed), meta: feed._meta || null, ts,
+    taxonomy: feed.taxonomy || null, regions: feed.regions || null,
+    inlineLinks: legacy ? (feed.artistLinks || {}) : null,
+  };
+}
+
+// Cached feed at any age (the caller decides whether it needs refreshing).
+function readCachedFeed() {
+  try { localStorage.removeItem(LEGACY_CACHE_KEY); } catch {}
+  const c = lsGet(CACHE_KEY);
+  if (!c || !c.ts || !c.feed) return null;
+  try { return unpackFeed(c.feed, c.ts); } catch { return null; }
+}
+
+async function fetchFeed() {
+  if (!WEB_APP_URL) throw new Error('WEB_APP_URL not configured in index.html');
+  const resp = await fetch(FEED_URL);
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const feed = parseFeedText(await resp.text());
   const ts = Date.now();
-  lsSet(CACHE_KEY, { events, meta, artistLinks, taxonomy, regions, ts });
-  applyFeedLists(taxonomy, regions);
-  return { events, meta, artistLinks, fromCache: false, ts };
+  // A legacy feed's artistLinks would double the stored size; they're kept in
+  // the links cache instead.
+  const stored = feed._meta && feed._meta.format === 2 ? feed : { ...feed, artistLinks: undefined };
+  lsSet(CACHE_KEY, { feed: stored, ts });
+  if (feed.artistLinks) lsSet(LINKS_CACHE_KEY, { payload: { artistLinks: feed.artistLinks }, ts });
+  return unpackFeed(feed, ts);
+}
+
+// Artist links (only ArtistPanel uses them) load after the list is on screen.
+// Stale-while-revalidate like the feed: a cached copy is returned at once and,
+// if older than TTL_MS, refreshed; onUpdate gets the fresh map.
+async function loadArtistLinks(onUpdate, force = false) {
+  const c = lsGet(LINKS_CACHE_KEY);
+  const fresh = !force && c && c.ts && Date.now() - c.ts < TTL_MS;
+  if (c && c.payload) onUpdate(expandArtistLinks(c.payload));
+  if (fresh) return;
+  try {
+    const resp = await fetch(LINKS_URL);
+    if (!resp.ok) return;
+    const parsed = parseFeedText(await resp.text());
+    // Old Apps Script ignores ?part=links and returns the whole legacy feed.
+    const payload = parsed.prefixes ? parsed : { artistLinks: parsed.artistLinks || {} };
+    lsSet(LINKS_CACHE_KEY, { payload, ts: Date.now() });
+    onUpdate(expandArtistLinks(payload));
+  } catch {}
 }
 
 // ── Date helpers ──────────────────────────────────────────────────
@@ -2354,6 +2446,7 @@ function ShareModal({ events: savedEvents, onClose }) {
 function App() {
   const [events, setEvents] = useState([]);
   const [artistLinks, setArtistLinks] = useState({});
+  const eventsShownRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [cacheInfo, setCacheInfo] = useState(null);
@@ -2545,29 +2638,60 @@ function App() {
   };
   const saveManual = m => { setManual(m); lsSet(MANUAL_KEY, m); setOverridesTick(t => t + 1); };
 
-  const load = useCallback(async (force = false) => {
-    if (force) { lsSet(CACHE_KEY, null); setRefreshing(true); }
-    setError(null);
-    try {
-      const { events: fetched, meta, artistLinks: fetchedLinks, fromCache, ts } = await fetchEvents();
-      if (!snapRef.current) {
-        const snap = lsGet(SNAP_KEY, null);
-        if (!snap) {
-          const newSnap = {};
-          fetched.forEach(e => { newSnap[e.id] = 1; });
-          lsSet(SNAP_KEY, newSnap);
-        }
-        snapRef.current = true;
+  // Stale-while-revalidate (v19.5): a cached feed of any age renders at once;
+  // if it's older than TTL_MS (or on a manual refresh) the network fetch runs
+  // in the background and swaps the new data in. The ~2.5 s Apps Script wait
+  // only blocks the screen on a first visit with nothing cached.
+  const applyFeed = useCallback((data, fromCache, stale = false) => {
+    applyFeedLists(data.taxonomy, data.regions);
+    if (!snapRef.current) {
+      const snap = lsGet(SNAP_KEY, null);
+      if (!snap) {
+        const newSnap = {};
+        data.events.forEach(e => { newSnap[e.id] = 1; });
+        lsSet(SNAP_KEY, newSnap);
       }
-      setEvents(fetched);
-      setArtistLinks(fetchedLinks || {});
-      setCacheInfo({ fromCache, ts, meta });
+      snapRef.current = true;
+    }
+    setEvents(data.events);
+    if (data.inlineLinks) setArtistLinks(data.inlineLinks);
+    setCacheInfo({ fromCache, ts: data.ts, meta: data.meta, stale });
+  }, []);
+
+  const load = useCallback(async (force = false) => {
+    setError(null);
+    let shown = false;
+    const cached = readCachedFeed();
+    if (cached && cached.events.length) {
+      const expired = Date.now() - cached.ts >= TTL_MS;
+      if (!force || !eventsShownRef.current) applyFeed(cached, true);
+      shown = true;
+      eventsShownRef.current = true;
+      setLoading(false);
+      if (!force && !expired) return;
+    }
+    setRefreshing(true);
+    try {
+      const fresh = await fetchFeed();
+      applyFeed(fresh, false);
+      eventsShownRef.current = true;
+      if (force && !fresh.inlineLinks) loadArtistLinks(links => setArtistLinks(links), true);
     } catch (err) {
       setError(err.message);
-      const stale = lsGet(CACHE_KEY);
-      if (stale && stale.events) { setEvents(stale.events); setArtistLinks(stale.artistLinks || {}); setCacheInfo({ fromCache: true, ts: stale.ts, stale: true }); }
+      if (shown) setCacheInfo(ci => ci ? { ...ci, stale: true } : ci);
     } finally { setLoading(false); setRefreshing(false); }
-  }, []);
+  }, [applyFeed]);
+
+  // Artist links after the list has rendered (idle time), and again after a
+  // manual refresh. Skipped when a legacy feed already carried them.
+  const linksRequestedRef = useRef(false);
+  useEffect(() => {
+    if (!events.length || linksRequestedRef.current) return;
+    linksRequestedRef.current = true;
+    const run = () => loadArtistLinks(links => setArtistLinks(links));
+    if (window.requestIdleCallback) window.requestIdleCallback(run, { timeout: 3000 });
+    else setTimeout(run, 1000);
+  }, [events]);
 
   useEffect(() => { load(); }, []);
 

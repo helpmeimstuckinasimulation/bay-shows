@@ -5,9 +5,9 @@ name: Apps Script tests
 on:
   push:
     branches: ["**"]
-    paths: ["apps-script/**", ".github/workflows/apps-script-tests.yml"]
+    paths: ["apps-script/**", "index.html", ".github/workflows/apps-script-tests.yml"]
   pull_request:
-    paths: ["apps-script/**", ".github/workflows/apps-script-tests.yml"]
+    paths: ["apps-script/**", "index.html", ".github/workflows/apps-script-tests.yml"]
   workflow_dispatch:
 
 permissions:

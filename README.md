@@ -33,8 +33,20 @@ precaches the shell and the React files, serves the Apps Script feed
 network-first with a cache fallback, and never caches Google auth or Worker calls.
 
 The app fetches the feed from the Apps Script web app (`WEB_APP_URL` in
-`index.html`) and keeps a 6-hour `localStorage` cache. The feed is
-`{ _meta: { built_at, … }, events: [...], artistLinks: {...}, taxonomy: {...}, regions: [...] }`.
+`index.html`). A plain `/exec` request returns the legacy feed
+`{ _meta: { built_at, … }, events: [...], artistLinks: {...}, taxonomy: {...}, regions: [...] }`
+(kept unchanged for older clients). Since v19.5 / Apps Script v2.31 the app asks for:
+
+- `?v=2`: compact feed (`_meta.format: 2`, `defaults`, `venues`, compact `events`, no
+  `artistLinks`), about 37% of the legacy size. `hydrateFeedEvents()` in `index.html`
+  rebuilds the legacy event objects; `apps-script/test/feedv2.test.js` checks the
+  round trip against the decoder in `index.html` (the `FEED_V2_BEGIN/END` block).
+- `?part=links`: artist links for the artist panel (only the platforms it shows,
+  URL prefixes stripped), fetched once the list has rendered.
+
+Both fall back to the legacy feed if the v2 docs are missing, and the app accepts
+either shape. Loading is stale-while-revalidate: a cached feed renders at once and,
+if older than 6 hours, is refreshed in the background.
 
 Genre, subgenre and region display lists (`GENRES`, `SUBGENRES_BY_TOP`,
 `REGIONS`, `HEADER_REGIONS`) come from the feed's `taxonomy` (built from the
@@ -106,7 +118,8 @@ URL, which would orphan the one hardcoded in `index.html`.
 
 | Key | Contents |
 |---|---|
-| `bay-events-cache-v1` | feed cache `{ events, meta, artistLinks, ts }` |
+| `bay-events-cache-v2` | feed cache `{ feed, ts }` (compact v2 feed as served; `bay-events-cache-v1` is deleted on load) |
+| `bay-artist-links-v1` | artist links cache `{ payload, ts }` |
 | `bay-events-tags-v9` | saved events `{ [eventId]: epochMs }` |
 | `bay-events-snap-v9` | snapshot for NEW badges |
 | `bay-overrides-v1` | local event edits (migrated from `bay-events-manual-v9`) |

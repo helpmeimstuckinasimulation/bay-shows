@@ -1,0 +1,2453 @@
+{
+ "_meta": {
+  "built_at": "2026-12-05T22:28:23.630Z",
+  "event_count": 2216,
+  "rl_raw": 910,
+  "hz_raw": 375,
+  "hz_recurring": 190,
+  "yoshis_raw": 61,
+  "paramount_raw": 6,
+  "ticketmaster_raw": 573,
+  "seatgeek_raw": 156,
+  "eventbrite_raw": 238,
+  "eventim_raw": 203,
+  "dice_raw": 83,
+  "user_adds": 0,
+  "user_edits": 0,
+  "user_cancels": 0
+ },
+ "regions": [
+  {
+   "id": "SF",
+   "count": 1373
+  },
+  {
+   "id": "East Bay",
+   "count": 457
+  },
+  {
+   "id": "Peninsula/South Bay",
+   "count": 135
+  },
+  {
+   "id": "North Bay",
+   "count": 86
+  },
+  {
+   "id": "Sacramento",
+   "count": 86
+  },
+  {
+   "id": "Santa Cruz",
+   "count": 55
+  },
+  {
+   "id": "Fresno",
+   "count": 2
+  },
+  {
+   "id": "Chico",
+   "count": 1
+  },
+  {
+   "id": "Napa/Sonoma",
+   "count": 19
+  },
+  {
+   "id": "Central Valley",
+   "count": 1
+  },
+  {
+   "id": "Out of Area",
+   "count": 1
+  }
+ ],
+ "artistLinks": {
+  "11": {
+   "bandcamp": "https://area11.bandcamp.com/",
+   "discogs": "https://www.discogs.com/artist/4233932",
+   "twitter": "https://twitter.com/area11band",
+   "soundcloud": "https://soundcloud.com/area-11",
+   "youtube": "https://www.youtube.com/channel/UCsYcVlne3cKmQZfMyQIZaQg",
+   "musicbrainz": "https://musicbrainz.org/artist/e2b0db3d-7b89-4d52-b901-37fc70e98b5d"
+  },
+  "18": {
+   "discogs": "https://www.discogs.com/artist/2572055",
+   "homepage": "http://18plus18plus18plus.tumblr.com/",
+   "twitter": "https://twitter.com/18plus18plus",
+   "facebook": "https://www.facebook.com/18plus18plus",
+   "soundcloud": "https://soundcloud.com/18plus18plus18plus",
+   "youtube": "https://www.youtube.com/channel/UCk9f_GhxpSU0yO2U32PsbLw",
+   "musicbrainz": "https://musicbrainz.org/artist/d5c1f700-af63-44bb-956b-d1586a83280c"
+  },
+  "24": {
+   "discogs": "https://www.discogs.com/artist/1025541",
+   "spotify": "https://open.spotify.com/artist/3aEc0sswNXn2Mteu8YlVIS",
+   "apple_music": "https://music.apple.com/us/artist/258261159",
+   "musicbrainz": "https://musicbrainz.org/artist/6a762755-1de6-45c6-ada8-721cc7b13c6e"
+  },
+  "26": {
+   "musicbrainz": "https://musicbrainz.org/artist/3d6c8a94-fef8-49c4-974c-beff39d09af5"
+  },
+  "30": {
+   "spotify": "https://open.spotify.com/artist/3F0k8llOe3j1qhSEA6yeoe",
+   "youtube": "https://www.youtube.com/@user-iq2fi9iu6u",
+   "musicbrainz": "https://musicbrainz.org/artist/3f531ec4-e5e1-4b05-b098-0791580f4bb4"
+  },
+  "555": {
+   "musicbrainz": "https://musicbrainz.org/artist/20a98245-b619-40c5-94f5-a40e7f43e937"
+  },
+  "dagmar zuniga": {
+   "lastfm": "https://www.last.fm/music/Dagmar+Zuniga"
+  },
+  "jon holliday": {
+   "musicbrainz": "https://musicbrainz.org/artist/f0c14460-6ba6-49e6-b9e0-859de9b61ffc"
+  },
+  "eklektik": {
+   "musicbrainz": "https://musicbrainz.org/artist/7e89f6c2-d440-454c-b61a-dfb44634fb75"
+  },
+  "dj bunz": {
+   "musicbrainz": "https://musicbrainz.org/artist/e45fc7b8-0530-4e8d-9a43-ce241d738aa5"
+  },
+  "king most": {
+   "musicbrainz": "https://musicbrainz.org/artist/55c6e9e8-4c65-4a2c-b4ef-d80460c90417"
+  },
+  "kevin burt": {
+   "discogs": "https://www.discogs.com/artist/6230445",
+   "homepage": "https://www.kevinburtmusic.net/",
+   "musicbrainz": "https://musicbrainz.org/artist/887a93a6-e005-4658-9a29-2f3f82ac7708"
+  },
+  "tommy fleece": {
+   "lastfm": "https://www.last.fm/music/Tommy+Fleece"
+  },
+  "domestic": {
+   "discogs": "https://www.discogs.com/artist/18935",
+   "musicbrainz": "https://musicbrainz.org/artist/7deaad1b-82e1-4412-ad77-d610551b4858"
+  },
+  "kyle kinane": {
+   "lastfm": "https://www.last.fm/music/Kyle+Kinane"
+  },
+  "scott arford": {
+   "discogs": "https://www.discogs.com/artist/227907",
+   "homepage": "http://www.7hz.org/",
+   "musicbrainz": "https://musicbrainz.org/artist/344e56da-cf99-4b9d-8327-b65e1e96b0b5"
+  },
+  "sam burton": {
+   "musicbrainz": "https://musicbrainz.org/artist/c20fd948-fb2b-482d-9582-1fe53f15d546"
+  },
+  "the wizard of oz": {
+   "musicbrainz": "https://musicbrainz.org/artist/51f0f338-6067-469d-83bb-46875c37b94d"
+  },
+  "jake shimabukuro": {
+   "allmusic": "https://www.allmusic.com/artist/mn0000131075",
+   "discogs": "https://www.discogs.com/artist/356333",
+   "spotify": "https://open.spotify.com/artist/69NjH5MsRLr0CX0zSlGmN3",
+   "deezer": "https://www.deezer.com/artist/382003",
+   "homepage": "http://jakeshimabukuro.com/",
+   "apple_music": "https://music.apple.com/gb/artist/11936963",
+   "tidal": "https://tidal.com/artist/3548170",
+   "youtube": "https://www.youtube.com/channel/UCHvWv6d-IWyWquyq_xuFAuQ",
+   "musicbrainz": "https://musicbrainz.org/artist/f6c6ff48-5198-47dc-a7c5-fd733dc379a2"
+  },
+  "triumph": {
+   "allmusic": "https://www.allmusic.com/artist/mn0000032401",
+   "discogs": "https://www.discogs.com/artist/267495",
+   "spotify": "https://open.spotify.com/artist/4YfnJEbTz8QLD5FusYFwV6",
+   "deezer": "https://www.deezer.com/artist/385142",
+   "homepage": "http://triumphmusic.com/",
+   "twitter": "https://twitter.com/triumphforces",
+   "facebook": "https://www.facebook.com/TriumphMusic",
+   "tidal": "https://tidal.com/artist/3686347",
+   "youtube": "https://www.youtube.com/user/TriumphAlliedForces",
+   "musicbrainz": "https://musicbrainz.org/artist/5ba43ff1-f124-4b94-aed8-6428bd90bdd4"
+  },
+  "april wine": {
+   "lastfm": "https://www.last.fm/music/April+Wine"
+  },
+  "bea arthur: the documentary -  “i've done everything except porn\"": {
+   "allmusic": "https://www.allmusic.com/artist/mn0004210490",
+   "discogs": "https://www.discogs.com/artist/7122521",
+   "spotify": "https://open.spotify.com/artist/6RHTUrRF63xao58xh9FXYJ",
+   "deezer": "https://www.deezer.com/artist/153042292",
+   "lastfm": "https://www.last.fm/music/%EC%95%84%EC%9D%B4%EB%B8%8C",
+   "lyrics": "https://genius.com/artists/Ive",
+   "homepage": "https://cafe.daum.net/IVEstarship",
+   "twitter": "https://twitter.com/IVEstarship",
+   "facebook": "https://www.facebook.com/IVEstarship",
+   "instagram": "https://www.instagram.com/IVEstarship/",
+   "apple_music": "https://music.apple.com/us/artist/1594159996",
+   "tidal": "https://tidal.com/artist/31695881",
+   "youtube": "https://www.youtube.com/channel/UC-Fnix71vRP64WXeo0ikd0Q",
+   "musicbrainz": "https://musicbrainz.org/artist/b2f2216a-d7a9-4ce0-8b8f-f494d9a8c196"
+  },
+  "matteo lane": {
+   "homepage": "https://www.matteolanecomedy.com/",
+   "instagram": "https://www.instagram.com/matteolane/",
+   "musicbrainz": "https://musicbrainz.org/artist/2b2d9f50-83c2-421c-93a9-100bdadbf4ea"
+  },
+  "june mcdoom": {
+   "allmusic": "https://www.allmusic.com/artist/mn0004338938",
+   "bandcamp": "https://junemcdoom.bandcamp.com/",
+   "discogs": "https://www.discogs.com/artist/12736652",
+   "spotify": "https://open.spotify.com/artist/01dkMVgxs4d9pNMIOgyXVV",
+   "deezer": "https://www.deezer.com/artist/174775257",
+   "lastfm": "https://www.last.fm/music/June+McDoom",
+   "lyrics": "https://genius.com/artists/June-mcdoom",
+   "instagram": "https://www.instagram.com/junemcdoom/",
+   "apple_music": "https://music.apple.com/us/artist/1631901642",
+   "tidal": "https://tidal.com/artist/32918106",
+   "youtube": "https://www.youtube.com/channel/UCOavZmcLj3vG1ESCsBFaKGQ",
+   "musicbrainz": "https://musicbrainz.org/artist/192fdc2a-8719-4cff-bbb4-6c1064ecad53"
+  },
+  "op": {
+   "lastfm": "https://www.last.fm/music/Op"
+  },
+  "san francisco 49ers": {
+   "lastfm": "https://www.last.fm/music/San+Francisco+49ers"
+  },
+  "pluko": {
+   "musicbrainz": "https://musicbrainz.org/artist/71fe93a9-4ea9-4995-80a4-6a92b2972d1a"
+  },
+  "umru": {
+   "bandcamp": "https://umru.bandcamp.com/",
+   "discogs": "https://www.discogs.com/artist/5081393",
+   "spotify": "https://open.spotify.com/artist/2Ub06wAIR1hERODcCkKhzx",
+   "deezer": "https://www.deezer.com/artist/12042424",
+   "homepage": "https://umru.dj/",
+   "twitter": "https://twitter.com/umru_",
+   "facebook": "https://www.facebook.com/umrumusic",
+   "instagram": "https://www.instagram.com/umru/",
+   "soundcloud": "https://soundcloud.com/umru",
+   "apple_music": "https://music.apple.com/us/artist/1146820029",
+   "tidal": "https://tidal.com/artist/8084956",
+   "lastfm": "https://www.last.fm/music/umru",
+   "musicbrainz": "https://musicbrainz.org/artist/088ea12a-cb0a-4965-8b9b-c5b996a29dba"
+  },
+  "field of flames": {
+   "bandcamp": "https://fieldofflames.bandcamp.com/",
+   "discogs": "https://www.discogs.com/artist/9198592",
+   "twitter": "https://twitter.com/FieldOfFlames",
+   "instagram": "https://www.instagram.com/fieldofflames/",
+   "musicbrainz": "https://musicbrainz.org/artist/66fba020-ba7a-4d11-9501-ab6f8bddeeda"
+  },
+  "fakemink": {
+   "spotify": "https://open.spotify.com/artist/0qc4BFxcwRFZfevTck4fOi",
+   "deezer": "https://www.deezer.com/artist/264541262",
+   "lyrics": "https://genius.com/artists/Fakemink",
+   "apple_music": "https://music.apple.com/gb/artist/1744500063",
+   "twitter": "https://twitter.com/londonssaviour",
+   "instagram": "https://www.instagram.com/fakemink/",
+   "soundcloud": "https://soundcloud.com/fakemink",
+   "tidal": "https://tidal.com/artist/47512891",
+   "musicbrainz": "https://musicbrainz.org/artist/968847c6-2150-419d-b14b-68c672dcde99"
+  },
+  "spin doctors": {
+   "allmusic": "https://www.allmusic.com/artist/mn0000010412",
+   "discogs": "https://www.discogs.com/artist/141900",
+   "spotify": "https://open.spotify.com/artist/2PSiyldxmJze7xiqbz658m",
+   "deezer": "https://www.deezer.com/artist/1950",
+   "lastfm": "https://www.last.fm/music/Spin+Doctors",
+   "lyrics": "http://muzikum.eu/en/122-5364/spin-doctors/lyrics.html",
+   "homepage": "http://www.spindoctors.com/",
+   "twitter": "https://twitter.com/SpinDoctorsBand",
+   "facebook": "https://www.facebook.com/spindoctorsband",
+   "instagram": "https://www.instagram.com/spindoctorsband/",
+   "soundcloud": "https://soundcloud.com/spin-doctors",
+   "apple_music": "https://music.apple.com/gb/artist/358709",
+   "tidal": "https://tidal.com/artist/2528",
+   "youtube": "https://www.youtube.com/channel/UCBher5_IvSnvgbTpAKo7Iyg",
+   "musicbrainz": "https://musicbrainz.org/artist/1bcb61f3-ca9c-4a26-b16e-0547ad6c21be"
+  },
+  "mystery science theater 3000 live!": {
+   "discogs": "https://www.discogs.com/artist/3593365",
+   "homepage": "http://www.mst3k.com/",
+   "twitter": "https://twitter.com/MST3K",
+   "musicbrainz": "https://musicbrainz.org/artist/75366099-1067-43f4-85de-febfd64f3936"
+  },
+  "d-program": {
+   "lastfm": "https://www.last.fm/music/D+Program"
+  },
+  "kinetik": {
+   "bandcamp": "https://iamkinetik.bandcamp.com/",
+   "spotify": "https://open.spotify.com/artist/2IB45GdJtHBk5tARLa3lyg",
+   "twitter": "https://twitter.com/iamkinetik",
+   "facebook": "https://www.facebook.com/iamkinetik",
+   "instagram": "https://www.instagram.com/iamkinetik/",
+   "soundcloud": "https://soundcloud.com/iamkinetik",
+   "apple_music": "https://music.apple.com/gb/artist/879236330",
+   "youtube": "https://www.youtube.com/channel/UCmaHGiN2RFWLSZ8a2onMxag",
+   "musicbrainz": "https://musicbrainz.org/artist/455d6ee7-557e-45aa-a6b0-2627aec8c3ba"
+  }
+ },
+ "events": [
+  {
+   "id": "19hz-2026-12-05-2311-warring",
+   "d": "2026-12-05",
+   "v": "2311 Warring",
+   "c": "Berkeley",
+   "r": "East Bay",
+   "p": "",
+   "t": "9:00pm",
+   "t_show": "",
+   "te": "1:00am",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Poc Haus"
+   ],
+   "g": [
+    "Hip-Hop/R&B",
+    "Electronic"
+   ],
+   "s": "19hz",
+   "sg": [
+    "hip-hop",
+    "synthpop",
+    "electropop"
+   ],
+   "lk": "https://doorlist.app/e/vLKk6yO?s=06HIlC1RVE",
+   "ln": "",
+   "pr": "Instagram Page",
+   "links": {
+    "promoter": "https://doorlist.app/e/vLKk6yO?s=06HIlC1RVE"
+   },
+   "n": [],
+   "da": "2026-12-04",
+   "dm": "2026-12-04",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": ""
+  },
+  {
+   "id": "riotlist-2026-12-05-4-star-theater",
+   "d": "2026-12-05",
+   "v": "4 Star Theater",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "",
+   "t": "7pm",
+   "t_show": "8pm",
+   "te": "",
+   "age": "all ages",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Dagmar Zuniga"
+   ],
+   "g": [
+    "Folk/Americana"
+   ],
+   "s": "foopee",
+   "sg": [
+    "Folk"
+   ],
+   "lk": "",
+   "ln": "",
+   "pr": "",
+   "n": [],
+   "da": "2026-07-18",
+   "dm": "2026-12-05",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=4%20Star%20Theater%2C%20San%20Francisco",
+   "addr": "2200 Fillmore St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94115",
+   "lat": 37.7891,
+   "lng": -122.4344,
+   "website": "https://4starsf.com",
+   "region": "SF"
+  },
+  {
+   "id": "19hz-2026-12-05-7121-governors-cir",
+   "d": "2026-12-05",
+   "v": "7121 Governors Cir",
+   "c": "Sacramento",
+   "r": "Sacramento",
+   "p": "",
+   "t": "9:00pm",
+   "t_show": "",
+   "te": "2:00am",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Jon Holliday",
+    "Be1ng",
+    "Eklektik",
+    "Sickarelli",
+    "DJ Bunz",
+    "OG Zus"
+   ],
+   "g": [
+    "Electronic",
+    "Hip-Hop/R&B"
+   ],
+   "s": "19hz",
+   "sg": [
+    "dubstep",
+    "bass music",
+    "trap",
+    "bassline",
+    "uk garage",
+    "bass house"
+   ],
+   "lk": "https://www.eventbrite.com/e/bass-invasion-tickets-2003248774009",
+   "ln": "",
+   "pr": "Instagram Page",
+   "links": {
+    "ticket": "https://www.eventbrite.com/e/bass-invasion-tickets-2003248774009"
+   },
+   "n": [],
+   "da": "2026-10-16",
+   "dm": "2026-10-16",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": ""
+  },
+  {
+   "id": "riotlist-2026-12-05-924-gilman-street--punk-yoga",
+   "d": "2026-12-05",
+   "v": "924 Gilman Street",
+   "c": "Berkeley",
+   "r": "East Bay",
+   "p": "$5",
+   "t": "10noon",
+   "t_show": "",
+   "te": "",
+   "age": "all ages",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Punk Yoga"
+   ],
+   "g": [],
+   "s": "foopee",
+   "sg": [],
+   "lk": "",
+   "ln": "",
+   "pr": "",
+   "n": [],
+   "da": "2026-11-07",
+   "dm": "2026-12-05",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=924%20Gilman%20Street%2C%20Berkeley",
+   "addr": "924 Gilman St",
+   "city": "Berkeley",
+   "state": "CA",
+   "zip": "94710",
+   "lat": 37.879,
+   "lng": -122.2944,
+   "website": "https://924gilman.org",
+   "region": "East Bay"
+  },
+  {
+   "id": "19hz-2026-12-05-arcana",
+   "d": "2026-12-05",
+   "v": "Arcana",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "$11.25-16.85",
+   "t": "9:30pm",
+   "t_show": "",
+   "te": "1:30am",
+   "age": "21+",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Travie Bobbito",
+    "bella d.",
+    "KING MOST"
+   ],
+   "g": [
+    "Electronic",
+    "Reggae/Ska",
+    "Hip-Hop/R&B",
+    "Latin"
+   ],
+   "s": "19hz",
+   "sg": [
+    "afrobeats",
+    "amapiano",
+    "baile funk",
+    "dancehall",
+    "dembow",
+    "house",
+    "r&b",
+    "reggaeton",
+    "hip-hop"
+   ],
+   "lk": "https://ra.co/events/2593404",
+   "ln": "",
+   "pr": "Alternate Link",
+   "links": {
+    "promoter": "https://ra.co/events/2593404"
+   },
+   "n": [],
+   "da": "2026-12-03",
+   "dm": "2026-12-03",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "",
+   "addr": "69 Natoma St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94105",
+   "lat": 37.7883,
+   "lng": -122.3989,
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-05-biscuits-blues",
+   "d": "2026-12-05",
+   "v": "Biscuits & Blues",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "$35",
+   "t": "6:30pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Kevin Burt"
+   ],
+   "g": [],
+   "s": "biscuitsblues",
+   "sg": [],
+   "lk": "https://www.eventbrite.com/e/kevin-burt-tickets-2003380478942",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.eventbrite.com/e/kevin-burt-tickets-2003380478942"
+   },
+   "n": [],
+   "da": "2026-10-14",
+   "dm": "2026-12-05",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=401+Mason+St+San+Francisco+CA+94102",
+   "addr": "401 Mason St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94102",
+   "lat": 37.7873,
+   "lng": -122.4101,
+   "region": "SF"
+  },
+  {
+   "id": "19hz-2026-12-05-brick-mortar-music-hall",
+   "d": "2026-12-05",
+   "v": "Brick & Mortar Music Hall",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "",
+   "t": "9:00pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Tommy Fleece + Reserv"
+   ],
+   "g": [
+    "Electronic"
+   ],
+   "s": "19hz",
+   "sg": [
+    "electro house",
+    "synthpop",
+    "hyperpop"
+   ],
+   "lk": "https://www.ticketweb.com/event/tommy-fleece-reserv-brick-and-mortar-music-hall-tickets/14307074?REFERRAL_ID=twfb",
+   "ln": "",
+   "pr": "Facebook Page",
+   "links": {
+    "ticket": "https://www.ticketweb.com/event/tommy-fleece-reserv-brick-and-mortar-music-hall-tickets/14307074?REFERRAL_ID=twfb"
+   },
+   "n": [],
+   "da": "2026-11-28",
+   "dm": "2026-11-28",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "",
+   "addr": "1710 Mission St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94103",
+   "lat": 37.7693,
+   "lng": -122.4194,
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-05-brick-mortar-music-hall",
+   "d": "2026-12-05",
+   "v": "Brick & Mortar Music Hall",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "",
+   "t": "9pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Tommy Fleece"
+   ],
+   "g": [
+    "Indie/Alt"
+   ],
+   "s": "eventim",
+   "sg": [
+    "indie"
+   ],
+   "lk": "https://www.eventim.com/event/tommy-fleece-brick-mortar-music-hall-22079562/",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.eventim.com/event/tommy-fleece-brick-mortar-music-hall-22079562/"
+   },
+   "n": [],
+   "da": "2026-09-09",
+   "dm": "2026-10-09",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=Brick%20%26%20Mortar%20Music%20Hall%2C%20San%20Francisco%20CA%2094103",
+   "addr": "1710 Mission St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94103",
+   "lat": 37.7693,
+   "lng": -122.4194,
+   "region": "SF"
+  },
+  {
+   "id": "19hz-2026-12-05-cardiff-cocktails",
+   "d": "2026-12-05",
+   "v": "Cardiff & Cocktails",
+   "c": "San Jose",
+   "r": "Peninsula/South Bay",
+   "p": "",
+   "t": "9:00pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Spectrum Saturdays with Julius Papp & Friends"
+   ],
+   "g": [
+    "Electronic"
+   ],
+   "s": "19hz",
+   "sg": [
+    "house",
+    "nu-disco",
+    "classics"
+   ],
+   "lk": "https://www.instagram.com/juliuspapp/",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "promoter": "https://www.instagram.com/juliuspapp/"
+   },
+   "n": [],
+   "da": "2026-10-11",
+   "dm": "2026-10-11",
+   "rec": true,
+   "dj": false,
+   "community": false,
+   "maps_url": "",
+   "addr": "30 N 1st St",
+   "city": "Campbell",
+   "state": "CA",
+   "zip": "95008",
+   "lat": 37.2871,
+   "lng": -121.9451,
+   "region": "Peninsula/South Bay"
+  },
+  {
+   "id": "riotlist-2026-12-05-center-for-new-music",
+   "d": "2026-12-05",
+   "v": "Center for New Music",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "$10",
+   "t": "7:30pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "GOODBYE 55: FOREIGN",
+    "DOMESTIC"
+   ],
+   "g": [
+    "Trance"
+   ],
+   "s": "cnm",
+   "sg": [
+    "Trance/Hard Dance"
+   ],
+   "lk": "https://www.eventbrite.com/e/goodbye-55-foreigndomestic-tickets-2003775493441",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.eventbrite.com/e/goodbye-55-foreigndomestic-tickets-2003775493441"
+   },
+   "n": [],
+   "da": "2026-11-18",
+   "dm": "2026-11-18",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=55+Taylor+St+San+Francisco+CA+94102",
+   "addr": "55 Taylor St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94102",
+   "lat": 37.783,
+   "lng": -122.4108,
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-05-cobbs-comedy-club",
+   "d": "2026-12-05",
+   "v": "Cobbs Comedy Club",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "",
+   "t": "9:15pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "comedy",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Kyle Kinane"
+   ],
+   "g": [],
+   "s": "cobbscomedyclub",
+   "sg": [],
+   "lk": "https://www.ticketmaster.com/kyle-kinane-san-francisco-california-12-05-2026/event/1C0064CA21AA07E1",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.ticketmaster.com/kyle-kinane-san-francisco-california-12-05-2026/event/1C0064CA21AA07E1"
+   },
+   "n": [],
+   "da": "2026-10-06",
+   "dm": "2026-11-29",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.app.goo.gl/pUpsZUs3GMuPyVDp8",
+   "addr": "915 Columbus Ave",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94133",
+   "lat": 37.8041,
+   "lng": -122.4134,
+   "region": "SF"
+  },
+  {
+   "id": "19hz-2026-12-05-el-rio--get-busy-w-dj-baysik",
+   "d": "2026-12-05",
+   "v": "El Rio",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "",
+   "t": "9:00pm",
+   "t_show": "",
+   "te": "2:00am",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Get Busy w/DJ Baysik + Zmo + Cold SF"
+   ],
+   "g": [
+    "Hip-Hop/R&B",
+    "Electronic",
+    "Latin"
+   ],
+   "s": "19hz",
+   "sg": [
+    "hip-hop",
+    "house",
+    "latin"
+   ],
+   "lk": "https://www.elriosf.com/calendar",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "promoter": "https://www.elriosf.com/calendar"
+   },
+   "n": [],
+   "da": "2026-10-11",
+   "dm": "2026-12-05",
+   "rec": true,
+   "dj": false,
+   "community": false,
+   "maps_url": "",
+   "addr": "3158 Mission St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94110",
+   "lat": 37.7415,
+   "lng": -122.4205,
+   "website": "https://elriosf.com",
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-05-historic-bal-theatre",
+   "d": "2026-12-05",
+   "v": "Historic BAL Theatre",
+   "c": "San Leandro",
+   "r": "East Bay",
+   "p": "",
+   "t": "7pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "4 Lads From Liverpool"
+   ],
+   "g": [],
+   "s": "historicbaltheatre",
+   "sg": [],
+   "lk": "https://www.ticketmaster.com/4-lads-from-liverpool-san-leandro-california-12-05-2026/event/1C00650A18D4E6BF",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.ticketmaster.com/4-lads-from-liverpool-san-leandro-california-12-05-2026/event/1C00650A18D4E6BF"
+   },
+   "n": [],
+   "da": "2026-10-06",
+   "dm": "2026-10-06",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.app.goo.gl/R1jNVqGxx9BW7Ztv7",
+   "addr": "14808 E 14th St",
+   "city": "San Leandro",
+   "state": "CA",
+   "zip": "94578",
+   "lat": 37.7088,
+   "lng": -122.1329,
+   "region": "East Bay"
+  },
+  {
+   "id": "riotlist-2026-12-05-make-out-room",
+   "d": "2026-12-05",
+   "v": "Make Out Room",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "$20",
+   "t": "6:30pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Sam Burton"
+   ],
+   "g": [],
+   "s": "makeoutroom",
+   "sg": [
+    "captured tracks"
+   ],
+   "lk": "https://www.eventbrite.com/e/sam-burton-captured-tracks-with-special-guest-mia-wilson-tickets-2003120185397",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.eventbrite.com/e/sam-burton-captured-tracks-with-special-guest-mia-wilson-tickets-2003120185397"
+   },
+   "n": [],
+   "da": "2026-10-08",
+   "dm": "2026-10-08",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=3225+22nd+St+San+Francisco+CA+94110",
+   "addr": "3225 22nd St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94110",
+   "lat": 37.7548,
+   "lng": -122.4212,
+   "website": "https://makeoutroom.com",
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-05-monarch",
+   "d": "2026-12-05",
+   "v": "Monarch",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "$15",
+   "t": "10pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "dj",
+   "so": false,
+   "pit": false,
+   "a": [
+    "FRYTM"
+   ],
+   "g": [
+    "Electronic"
+   ],
+   "s": "monarch",
+   "sg": [
+    "club",
+    "maccabi house"
+   ],
+   "lk": "https://www.eventbrite.com/e/frytm-presents-sagmo-maccabi-house-tickets-2004462367901",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.eventbrite.com/e/frytm-presents-sagmo-maccabi-house-tickets-2004462367901"
+   },
+   "n": [],
+   "da": "2026-11-06",
+   "dm": "2026-11-06",
+   "rec": false,
+   "dj": true,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=101+6th+St+San+Francisco+CA+94103",
+   "addr": "101 6th St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94103",
+   "lat": 37.7799,
+   "lng": -122.4046,
+   "website": "https://monarchsf.com",
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-05-monarch-upstairs-lounge",
+   "d": "2026-12-05",
+   "v": "Monarch - Upstairs Lounge",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "free",
+   "t": "9pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "dj",
+   "so": false,
+   "pit": false,
+   "a": [
+    "SUMMER FOREST in the lounge"
+   ],
+   "g": [
+    "Electronic"
+   ],
+   "s": "monarch",
+   "sg": [
+    "club"
+   ],
+   "lk": "https://www.eventbrite.com/e/summer-forest-in-the-lounge-tickets-2005612945309",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.eventbrite.com/e/summer-forest-in-the-lounge-tickets-2005612945309"
+   },
+   "n": [],
+   "da": "2026-11-30",
+   "dm": "2026-11-30",
+   "rec": false,
+   "dj": true,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=101+6th+St+San+Francisco+CA+94103",
+   "addr": "101 6th St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94103",
+   "lat": 37.7799,
+   "lng": -122.4046,
+   "website": "https://monarchsf.com",
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-05-mystic-theatre",
+   "d": "2026-12-05",
+   "v": "Mystic Theatre",
+   "c": "Petaluma",
+   "r": "North Bay",
+   "p": "",
+   "t": "8:30pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Purple Musicology: A Tribute to Prince"
+   ],
+   "g": [
+    "Rock"
+   ],
+   "s": "mystictheatre",
+   "sg": [
+    "rock"
+   ],
+   "lk": "https://www.eventim.com/event/purple-musicology-a-tribute-to-prince-mystic-theatre-22440398/",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.eventim.com/event/purple-musicology-a-tribute-to-prince-mystic-theatre-22440398/"
+   },
+   "n": [],
+   "da": "2026-11-25",
+   "dm": "2026-11-25",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=23+Petaluma+Blvd+N+Petaluma+CA+94952",
+   "addr": "21 Petaluma Blvd N",
+   "city": "Petaluma",
+   "state": "CA",
+   "zip": "94952",
+   "lat": 38.2334,
+   "lng": -122.6396,
+   "region": "North Bay"
+  },
+  {
+   "id": "riotlist-2026-12-05-paramount-theatre",
+   "d": "2026-12-05",
+   "v": "Paramount Theatre",
+   "c": "Oakland",
+   "r": "East Bay",
+   "p": "",
+   "t": "3:00pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "The Wizard of Oz"
+   ],
+   "g": [],
+   "s": "paramount",
+   "sg": [],
+   "lk": "https://www.paramountoakland.org/events/detail/the-wizard-of-oz",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "venue": "https://www.paramountoakland.org/events/detail/the-wizard-of-oz"
+   },
+   "n": [],
+   "da": "2026-10-31",
+   "dm": "2026-12-04",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=2025+Broadway+Oakland+CA+94612",
+   "addr": "2025 Broadway",
+   "city": "Oakland",
+   "state": "CA",
+   "zip": "94612",
+   "lat": 37.8099,
+   "lng": -122.2687,
+   "region": "East Bay"
+  },
+  {
+   "id": "riotlist-2026-12-05-public-works-loft",
+   "d": "2026-12-05",
+   "v": "Public Works Loft",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "",
+   "t": "9pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "dj",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Studio de Laune: Regularfantasy",
+    "Max Sprauer"
+   ],
+   "g": [
+    "Electronic"
+   ],
+   "s": "publicworks",
+   "sg": [
+    "club"
+   ],
+   "lk": "https://www.eventbrite.com/e/studio-de-laune-regularfantasy-max-sprauer-tickets-2005063002415",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.eventbrite.com/e/studio-de-laune-regularfantasy-max-sprauer-tickets-2005063002415"
+   },
+   "n": [],
+   "da": "2026-11-19",
+   "dm": "2026-11-19",
+   "rec": false,
+   "dj": true,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=161+Erie+St+San+Francisco+CA+94103",
+   "addr": "161 Erie St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94103",
+   "lat": 37.7693,
+   "lng": -122.4185,
+   "website": "https://publicsf.com",
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-05-sap-center",
+   "d": "2026-12-05",
+   "v": "SAP Center",
+   "c": "San Jose",
+   "r": "Peninsula/South Bay",
+   "p": "",
+   "t": "4pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "sports",
+   "so": false,
+   "pit": false,
+   "a": [
+    "San Jose Sea Lions",
+    "Minnesota Frost"
+   ],
+   "g": [],
+   "s": "sapcenter",
+   "sg": [],
+   "lk": "https://www.ticketmaster.com/san-jose-sea-lions-vs-minnesota-san-jose-california-12-05-2026/event/1C006539D4C8CBF0",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.ticketmaster.com/san-jose-sea-lions-vs-minnesota-san-jose-california-12-05-2026/event/1C006539D4C8CBF0"
+   },
+   "n": [],
+   "da": "2026-11-12",
+   "dm": "2026-11-12",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=525+W+Santa+Clara+St+San+Jose+CA+95113",
+   "addr": "525 W Santa Clara St",
+   "city": "San Jose",
+   "state": "CA",
+   "zip": "95113",
+   "lat": 37.3326,
+   "lng": -121.9014,
+   "region": "Peninsula/South Bay"
+  },
+  {
+   "id": "riotlist-2026-12-05-sfjazz-center",
+   "d": "2026-12-05",
+   "v": "SFJAZZ Center",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "",
+   "t": "7:30pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Jake Shimabukuro"
+   ],
+   "g": [
+    "Folk/Americana"
+   ],
+   "s": "sfjazz",
+   "sg": [
+    "Folk"
+   ],
+   "lk": "https://seatgeek.com/jake-shimabukuro-tickets/san-francisco-california-miner-auditorium-at-sfjazz-center-2026-12-05-7-30-pm/concert/18833551",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://seatgeek.com/jake-shimabukuro-tickets/san-francisco-california-miner-auditorium-at-sfjazz-center-2026-12-05-7-30-pm/concert/18833551"
+   },
+   "n": [],
+   "da": "2026-11-19",
+   "dm": "2026-11-19",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=201+Franklin+St+San+Francisco+CA+94102",
+   "addr": "201 Franklin St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94102",
+   "lat": 37.7764,
+   "lng": -122.4216,
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-05-smiley-s-schooner-saloon-hotel-kitchen",
+   "d": "2026-12-05",
+   "v": "Smiley's Schooner Saloon, Hotel & Kitchen",
+   "c": "Bolinas",
+   "r": "North Bay",
+   "p": "$10",
+   "t": "8:30pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Prog Frog",
+    "CHIROMANCER"
+   ],
+   "g": [],
+   "s": "smileys",
+   "sg": [],
+   "lk": "https://www.eventbrite.com/e/prog-frog-chiromancer-inside-tickets-2003328542599",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.eventbrite.com/e/prog-frog-chiromancer-inside-tickets-2003328542599"
+   },
+   "n": [],
+   "da": "2026-10-22",
+   "dm": "2026-10-22",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=41+Wharf+Rd+Bolinas+CA+94924",
+   "addr": "41 Wharf Rd",
+   "city": "Bolinas",
+   "state": "CA",
+   "zip": "94924",
+   "lat": 37.9099,
+   "lng": -122.6854,
+   "region": "North Bay"
+  },
+  {
+   "id": "riotlist-2026-12-05-the-great-northern",
+   "d": "2026-12-05",
+   "v": "The Great Northern",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "$10",
+   "t": "9:30pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Opulent Temple",
+    "Mioli’s 4th Annual Holiday Party",
+    "MARTEN HØRGER!"
+   ],
+   "g": [
+    "Pop/EDM"
+   ],
+   "s": "greatnorthern",
+   "sg": [],
+   "lk": "https://www.eventbrite.com/e/opulent-temple-miolis-4th-annual-holiday-party-w-marten-hrger-tickets-2003331959820",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.eventbrite.com/e/opulent-temple-miolis-4th-annual-holiday-party-w-marten-hrger-tickets-2003331959820"
+   },
+   "n": [],
+   "da": "2026-10-14",
+   "dm": "2026-10-14",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=119+Utah+St+San+Francisco+CA+94103",
+   "addr": "119 Utah St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94103",
+   "lat": 37.77,
+   "lng": -122.4082,
+   "website": "https://thegreatnorthernsf.com",
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-05-the-knockout--matinee-show-transie",
+   "d": "2026-12-05",
+   "v": "The Knockout",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "$11",
+   "t": "5pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "MATINEE SHOW : TRANSIENT",
+    "QUINCALLERO",
+    "SCOTT ARFORD"
+   ],
+   "g": [
+    "Punk/HC"
+   ],
+   "s": "knockout",
+   "sg": [
+    "punk"
+   ],
+   "lk": "https://dice.fm/event/6add3b9cf0914a0001c8e282",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://dice.fm/event/6add3b9cf0914a0001c8e282"
+   },
+   "n": [],
+   "da": "2026-11-07",
+   "dm": "2026-11-27",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=3223+Mission+St+San+Francisco+CA+94110",
+   "addr": "3223 Mission St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94110",
+   "lat": 37.7414,
+   "lng": -122.4209,
+   "website": "https://knockoutsf.com",
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-05-the-sound-room",
+   "d": "2026-12-05",
+   "v": "The Sound Room",
+   "c": "Oakland",
+   "r": "East Bay",
+   "p": "$35",
+   "t": "7:30pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Saúl Sierra Quintet celebrate the Holidays"
+   ],
+   "g": [
+    "Jazz/Soul"
+   ],
+   "s": "soundroom",
+   "sg": [],
+   "lk": "https://www.eventbrite.com/e/saul-sierra-quintet-celebrate-the-holidays-tickets-2003307445497",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.eventbrite.com/e/saul-sierra-quintet-celebrate-the-holidays-tickets-2003307445497"
+   },
+   "n": [],
+   "da": "2026-10-13",
+   "dm": "2026-10-13",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=The+Sound+Room+Oakland+CA",
+   "addr": "2147 Broadway",
+   "city": "Oakland",
+   "state": "CA",
+   "zip": "94612",
+   "lat": 37.8108,
+   "lng": -122.2676,
+   "region": "East Bay"
+  },
+  {
+   "id": "riotlist-2026-12-05-yoshi-s",
+   "d": "2026-12-05",
+   "v": "Yoshi's",
+   "c": "Oakland",
+   "r": "East Bay",
+   "p": "",
+   "t": "7:30pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Demola The Violinist"
+   ],
+   "g": [],
+   "s": "yoshis",
+   "sg": [],
+   "lk": "https://yoshis.com/events/sold-out/demola-the-violinist-6/detail",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "venue": "https://yoshis.com/events/sold-out/demola-the-violinist-6/detail"
+   },
+   "n": [],
+   "da": "2026-09-30",
+   "dm": "2026-11-24",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=510+Embarcadero+West+Oakland+CA",
+   "addr": "510 Embarcadero W",
+   "city": "Oakland",
+   "state": "CA",
+   "zip": "94607",
+   "lat": 37.7957,
+   "lng": -122.2822,
+   "website": "https://yoshis.com",
+   "region": "East Bay"
+  },
+  {
+   "id": "riotlist-2026-12-06-hometown-bowl",
+   "d": "2026-12-06",
+   "v": "Hometown Bowl",
+   "c": "South San Francisco",
+   "r": "SF",
+   "p": "$10",
+   "t": "5pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "dj",
+   "so": false,
+   "pit": false,
+   "a": [
+    "UTA x Afrobeats University: Afrobeats Bowling Night | Sweater Weather Edition"
+   ],
+   "g": [
+    "Hip-Hop/R&B"
+   ],
+   "s": "uta",
+   "sg": [
+    "soul"
+   ],
+   "lk": "https://www.eventbrite.com/e/uta-x-afrobeats-university-afrobeats-bowling-night-sweater-weather-edition-tickets-2005526401454",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.eventbrite.com/e/uta-x-afrobeats-university-afrobeats-bowling-night-sweater-weather-edition-tickets-2005526401454"
+   },
+   "n": [],
+   "da": "2026-11-30",
+   "dm": "2026-11-30",
+   "rec": false,
+   "dj": true,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=130%20Northwood%20Dr%20South%20San%20Francisco%20CA%2094080"
+  },
+  {
+   "id": "riotlist-2026-12-06-the-faight-collective",
+   "d": "2026-12-06",
+   "v": "The Faight Collective",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "$10",
+   "t": "2pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Freedom for Immigrants Fundraiser: Live Music and Makers Market"
+   ],
+   "g": [],
+   "s": "faight",
+   "sg": [],
+   "lk": "https://www.eventbrite.com/e/freedom-for-immigrants-fundraiser-live-music-and-makers-market-tickets-2005583210371",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.eventbrite.com/e/freedom-for-immigrants-fundraiser-live-music-and-makers-market-tickets-2005583210371"
+   },
+   "n": [],
+   "da": "2026-11-30",
+   "dm": "2026-11-30",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=473A%20Haight%20Street%20San%20Francisco%20CA%2094117",
+   "addr": "473A Haight St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94117",
+   "lat": 37.7721,
+   "lng": -122.43,
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-07-thee-stork-club",
+   "d": "2026-12-07",
+   "v": "Thee Stork Club",
+   "c": "Oakland",
+   "r": "East Bay",
+   "p": "",
+   "t": "8pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Freakyoke 12/7"
+   ],
+   "g": [],
+   "s": "storkclub",
+   "sg": [],
+   "lk": "https://www.eventim.com/event/freakyoke-127-thee-stork-club-21798338/",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.eventim.com/event/freakyoke-127-thee-stork-club-21798338/"
+   },
+   "n": [],
+   "da": "2026-10-14",
+   "dm": "2026-10-14",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=2330+Telegraph+Ave+Oakland+CA+94612",
+   "addr": "2330 Telegraph Ave",
+   "city": "Oakland",
+   "state": "CA",
+   "zip": "94612",
+   "lat": 37.8114,
+   "lng": -122.2685,
+   "website": "https://storkcluboak.com",
+   "region": "East Bay"
+  },
+  {
+   "id": "riotlist-2026-12-08-kilowatt",
+   "d": "2026-12-08",
+   "v": "Kilowatt",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "",
+   "t": "9pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "karaoke",
+   "so": false,
+   "pit": false,
+   "a": [
+    "KILOWATT KARAOKE"
+   ],
+   "g": [
+    "Punk/HC"
+   ],
+   "s": "kilowatt",
+   "sg": [
+    "punk"
+   ],
+   "lk": "https://dice.fm/event/6aa85a39ff46e90001c5af50",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://dice.fm/event/6aa85a39ff46e90001c5af50"
+   },
+   "n": [],
+   "da": "2026-11-09",
+   "dm": "2026-11-09",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=3160+16th+St+San+Francisco+CA+94103",
+   "addr": "3160 16th St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94103",
+   "lat": 37.7648,
+   "lng": -122.4208,
+   "website": "https://kilowattbar.com",
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-08-oakland-arena",
+   "d": "2026-12-08",
+   "v": "Oakland Arena",
+   "c": "Oakland",
+   "r": "East Bay",
+   "p": "",
+   "t": "8pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Triumph",
+    "April Wine"
+   ],
+   "g": [
+    "Rock"
+   ],
+   "s": "oaklandarena",
+   "sg": [
+    "Reggae/Dancehall"
+   ],
+   "lk": "https://www.ticketmaster.com/triumph-the-rock-roll-machine-reloaded-oakland-california-12-08-2026/event/1C006512C4345DA4",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.ticketmaster.com/triumph-the-rock-roll-machine-reloaded-oakland-california-12-08-2026/event/1C006512C4345DA4"
+   },
+   "n": [],
+   "da": "2026-10-26",
+   "dm": "2026-10-26",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=7000+Coliseum+Way+Oakland+CA+94621",
+   "addr": "7000 Coliseum Way",
+   "city": "Oakland",
+   "state": "CA",
+   "zip": "94621",
+   "lat": 37.7503,
+   "lng": -122.2031,
+   "region": "East Bay"
+  },
+  {
+   "id": "riotlist-2026-12-09-castro-theatre",
+   "d": "2026-12-09",
+   "v": "Castro Theatre",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "$27.75",
+   "t": "7:30pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "film",
+   "so": false,
+   "pit": false,
+   "a": [
+    "BEA ARTHUR: THE DOCUMENTARY -  “I've Done Everything Except Porn\""
+   ],
+   "g": [
+    "Pop/EDM"
+   ],
+   "s": "castro",
+   "sg": [],
+   "lk": "https://www.ticketweb.com/event/bea-arthur-the-documentary-the-castro-theatre-tickets/14440634",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.ticketweb.com/event/bea-arthur-the-documentary-the-castro-theatre-tickets/14440634"
+   },
+   "n": [],
+   "da": "2026-11-12",
+   "dm": "2026-11-12",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=429+Castro+St+San+Francisco+CA+94114",
+   "addr": "429 Castro St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94114",
+   "lat": 37.7621,
+   "lng": -122.435,
+   "website": "https://castrotheatre.com",
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-10-chase-center",
+   "d": "2026-12-10",
+   "v": "Chase Center",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "",
+   "t": "7pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "sports",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Golden State Warriors",
+    "Denver Nuggets"
+   ],
+   "g": [],
+   "s": "chasecenter",
+   "sg": [],
+   "lk": "https://www.ticketmaster.com/golden-state-warriors-vs-denver-nuggets-san-francisco-california-12-10-2026/event/1C00650AD43D35C2",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.ticketmaster.com/golden-state-warriors-vs-denver-nuggets-san-francisco-california-12-10-2026/event/1C00650AD43D35C2"
+   },
+   "n": [],
+   "da": "2026-11-29",
+   "dm": "2026-11-29",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=Chase+Center+San+Francisco+CA",
+   "addr": "1 Warriors Way",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94158",
+   "lat": 37.768,
+   "lng": -122.3877,
+   "website": "https://chasecenter.com",
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-10-golden-1-center",
+   "d": "2026-12-10",
+   "v": "Golden 1 Center",
+   "c": "Sacramento",
+   "r": "Sacramento",
+   "p": "",
+   "t": "7pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "sports",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Sacramento Kings",
+    "Minnesota Timberwolves"
+   ],
+   "g": [],
+   "s": "golden1",
+   "sg": [],
+   "lk": "https://www.ticketmaster.com/sacramento-kings-vs-minnesota-timberwolves-sacramento-california-12-10-2026/event/1C0064DABE007AF8",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.ticketmaster.com/sacramento-kings-vs-minnesota-timberwolves-sacramento-california-12-10-2026/event/1C0064DABE007AF8"
+   },
+   "n": [],
+   "da": "2026-11-29",
+   "dm": "2026-11-29",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=500+David+J+Stern+Walk+Sacramento+CA+95814",
+   "addr": "500 David J Stern Walk",
+   "city": "Sacramento",
+   "state": "CA",
+   "zip": "95814",
+   "lat": 38.5801,
+   "lng": -121.4995,
+   "region": "Sacramento"
+  },
+  {
+   "id": "riotlist-2026-12-10-the-lab",
+   "d": "2026-12-10",
+   "v": "The Lab",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "$15",
+   "t": "7pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Flaming Creatures: The Films of Jack Smith"
+   ],
+   "g": [
+    "Noise/Experimental"
+   ],
+   "s": "thelab",
+   "sg": [
+    "experimental"
+   ],
+   "lk": "https://dice.fm/event/6ad70359fa2b1b00012b1323",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://dice.fm/event/6ad70359fa2b1b00012b1323"
+   },
+   "n": [],
+   "da": "2026-10-20",
+   "dm": "2026-10-20",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=2948+16th+St+San+Francisco+CA+94103",
+   "addr": "2948 16th St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94103",
+   "lat": 37.7653,
+   "lng": -122.4184,
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-11-rio-theatre",
+   "d": "2026-12-11",
+   "v": "Rio Theatre",
+   "c": "Santa Cruz",
+   "r": "Santa Cruz",
+   "p": "$42",
+   "t": "8pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Jonathan Richman  :: Rio Theatre :: Santa Cruz 12",
+    "11"
+   ],
+   "g": [
+    "Indie/Alt"
+   ],
+   "s": "folkyeah",
+   "sg": [
+    "Punk"
+   ],
+   "lk": "https://www.eventbrite.com/e/jonathan-richman-rio-theatre-santa-cruz-1211-tickets-1995504072398",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.eventbrite.com/e/jonathan-richman-rio-theatre-santa-cruz-1211-tickets-1995504072398"
+   },
+   "n": [],
+   "da": "2026-12-01",
+   "dm": "2026-12-01",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=1205%20Soquel%20Avenue%20Santa%20Cruz%20CA%2095062",
+   "addr": "1205 Soquel Ave",
+   "city": "Santa Cruz",
+   "state": "CA",
+   "zip": "95062",
+   "lat": 36.9784,
+   "lng": -122.0195,
+   "region": "Santa Cruz"
+  },
+  {
+   "id": "riotlist-2026-12-12-4-star-theater",
+   "d": "2026-12-12",
+   "v": "4 Star Theater",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "$20",
+   "t": "7pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "June McDoom"
+   ],
+   "g": [],
+   "s": "throwinbos",
+   "sg": [],
+   "lk": "https://www.eventbrite.com/e/june-mcdoom-tickets-1996177913876",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.eventbrite.com/e/june-mcdoom-tickets-1996177913876"
+   },
+   "n": [],
+   "da": "2026-10-06",
+   "dm": "2026-10-06",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=2200%20Clement%20St%20San%20Francisco%20CA%2094121",
+   "addr": "2200 Fillmore St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94115",
+   "lat": 37.7891,
+   "lng": -122.4344,
+   "website": "https://4starsf.com",
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-12-masonic",
+   "d": "2026-12-12",
+   "v": "Masonic",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "",
+   "t": "8pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Matteo Lane"
+   ],
+   "g": [],
+   "s": "masonic",
+   "sg": [],
+   "lk": "https://www.ticketmaster.com/matteo-lane-we-gotta-catch-up-san-francisco-california-12-12-2026/event/1C0064960AC76F7F",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.ticketmaster.com/matteo-lane-we-gotta-catch-up-san-francisco-california-12-12-2026/event/1C0064960AC76F7F"
+   },
+   "n": [],
+   "da": "2026-11-11",
+   "dm": "2026-11-11",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=1111+California+St+San+Francisco+CA+94108",
+   "addr": "1111 California St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94108",
+   "lat": 37.7914,
+   "lng": -122.4127,
+   "website": "https://themasonic.com",
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-13-hotel-via",
+   "d": "2026-12-13",
+   "v": "Hotel VIA",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "$20",
+   "t": "1pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "dj",
+   "so": false,
+   "pit": false,
+   "a": [
+    "MARTEN LOU | Day Party at Hotel VIA Roo",
+    "op"
+   ],
+   "g": [
+    "Electronic"
+   ],
+   "s": "alldayallnight",
+   "sg": [
+    "club"
+   ],
+   "lk": "https://www.eventbrite.com/e/marten-lou-day-party-at-hotel-via-rooftop-tickets-2002576464112",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.eventbrite.com/e/marten-lou-day-party-at-hotel-via-rooftop-tickets-2002576464112"
+   },
+   "n": [],
+   "da": "2026-12-01",
+   "dm": "2026-12-01",
+   "rec": false,
+   "dj": true,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=Audio+Nightclub+San+Francisco+CA",
+   "addr": "138 King St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94107",
+   "lat": 37.7793,
+   "lng": -122.3909,
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-13-levis-stadium",
+   "d": "2026-12-13",
+   "v": "Levis Stadium",
+   "c": "Santa Clara",
+   "r": "Peninsula/South Bay",
+   "p": "",
+   "t": "1:25pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "sports",
+   "so": false,
+   "pit": false,
+   "a": [
+    "San Francisco 49ers",
+    "Los Angeles Rams"
+   ],
+   "g": [],
+   "s": "levisstadium",
+   "sg": [],
+   "lk": "https://www.ticketmaster.com/san-francisco-49ers-vs-los-angeles-santa-clara-california-12-13-2026/event/1C006463D0A04500",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.ticketmaster.com/san-francisco-49ers-vs-los-angeles-santa-clara-california-12-13-2026/event/1C006463D0A04500"
+   },
+   "n": [],
+   "da": "2026-10-06",
+   "dm": "2026-10-06",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.app.goo.gl/6bJ8wkjiuYij59mu7",
+   "addr": "4900 Marie P DeBartolo Way",
+   "city": "Santa Clara",
+   "state": "CA",
+   "zip": "95054",
+   "lat": 37.403,
+   "lng": -121.9696,
+   "region": "Peninsula/South Bay"
+  },
+  {
+   "id": "riotlist-2026-12-17-bill-graham-civic-auditorium",
+   "d": "2026-12-17",
+   "v": "Bill Graham Civic Auditorium",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "",
+   "t": "9pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Victoria Monét"
+   ],
+   "g": [
+    "Hip-Hop/R&B"
+   ],
+   "s": "billgraham",
+   "sg": [
+    "R&B/Soul"
+   ],
+   "lk": "https://www.ticketmaster.com/victoria-monet-frequency-of-love-tour-san-francisco-california-12-17-2026/event/1C006523E4C75D1A",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.ticketmaster.com/victoria-monet-frequency-of-love-tour-san-francisco-california-12-17-2026/event/1C006523E4C75D1A"
+   },
+   "n": [],
+   "da": "2026-09-11",
+   "dm": "2026-11-27",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=99+Grove+St+San+Francisco+CA+94102",
+   "addr": "99 Grove St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94102",
+   "lat": 37.7785,
+   "lng": -122.4186,
+   "website": "https://billgrahamcivic.com",
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-26-halcyon",
+   "d": "2026-12-26",
+   "v": "Halcyon",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "$12",
+   "t": "10pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "SILVER PANDA"
+   ],
+   "g": [
+    "Electronic"
+   ],
+   "s": "halcyon",
+   "sg": [
+    "techno"
+   ],
+   "lk": "https://dice.fm/event/6b11b310a12b630001b32568",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://dice.fm/event/6b11b310a12b630001b32568"
+   },
+   "n": [],
+   "da": "2026-12-04",
+   "dm": "2026-12-04",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=114+Natoma+St+San+Francisco+CA+94105",
+   "addr": "314 11th St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94103",
+   "lat": 37.7702,
+   "lng": -122.4155,
+   "website": "https://halcyonsf.com",
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2026-12-30-warehouse",
+   "d": "2026-12-30",
+   "v": "WAREHOUSE",
+   "c": "San Jose",
+   "r": "Peninsula/South Bay",
+   "p": "$55",
+   "t": "8pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "dj",
+   "so": false,
+   "pit": false,
+   "a": [
+    "BUNT. - San Jose  Warehouse - 12",
+    "30"
+   ],
+   "g": [
+    "Electronic"
+   ],
+   "s": "15utah",
+   "sg": [
+    "house"
+   ],
+   "lk": "https://www.eventbrite.com/e/bunt-san-jose-warehouse-1230-tickets-2003488243268",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.eventbrite.com/e/bunt-san-jose-warehouse-1230-tickets-2003488243268"
+   },
+   "n": [],
+   "da": "2026-10-21",
+   "dm": "2026-10-24",
+   "rec": false,
+   "dj": true,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=15+Utah+St+San+Francisco+CA+94103"
+  },
+  {
+   "id": "riotlist-2027-01-03-concord-pavilion",
+   "d": "2027-01-03",
+   "v": "Concord Pavilion",
+   "c": "Concord",
+   "r": "East Bay",
+   "p": "",
+   "t": "5:30pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Magic Of Lights: Gloey Adventure Pack"
+   ],
+   "g": [],
+   "s": "concordpavilion",
+   "sg": [],
+   "lk": "https://www.ticketmaster.com/magic-of-lights-gloey-adventure-pack-concord-california-01-03-2027/event/1C006547E8307D82",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.ticketmaster.com/magic-of-lights-gloey-adventure-pack-concord-california-01-03-2027/event/1C006547E8307D82"
+   },
+   "n": [],
+   "da": "2026-11-21",
+   "dm": "2026-11-21",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=2000+Kirker+Pass+Rd+Concord+CA+94521",
+   "addr": "2000 Kirker Pass Rd",
+   "city": "Concord",
+   "state": "CA",
+   "zip": "94521",
+   "lat": 37.9627,
+   "lng": -121.9694,
+   "website": "https://livenation.com/venue/KovZpZAE6eJA",
+   "region": "East Bay"
+  },
+  {
+   "id": "riotlist-2027-01-08-1015-folsom",
+   "d": "2027-01-08",
+   "v": "1015 Folsom",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "$20",
+   "t": "10pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Pluko",
+    "Umru"
+   ],
+   "g": [
+    "Pop/EDM",
+    "Electronic/Synth"
+   ],
+   "s": "1015folsom",
+   "sg": [
+    "Hip-Hop"
+   ],
+   "lk": "https://www.eventbrite.com/e/pluko-umru-tickets-2005042745827",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.eventbrite.com/e/pluko-umru-tickets-2005042745827"
+   },
+   "n": [],
+   "da": "2026-11-19",
+   "dm": "2026-11-19",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=1015+Folsom+St+San+Francisco+CA+94103",
+   "addr": "1015 Folsom St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94103",
+   "lat": 37.7769,
+   "lng": -122.4046,
+   "website": "https://1015.com",
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2027-01-17-924-gilman-street",
+   "d": "2027-01-17",
+   "v": "924 Gilman Street",
+   "c": "San Francisco",
+   "r": "East Bay",
+   "p": "$15",
+   "t": "7pm",
+   "t_show": "7:30pm",
+   "te": "",
+   "age": "all ages",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Field Of Flames",
+    "Dare",
+    "Firestarter",
+    "Alive",
+    "xMagdalenex"
+   ],
+   "g": [],
+   "s": "foopee",
+   "sg": [],
+   "lk": "",
+   "ln": "",
+   "pr": "",
+   "n": [],
+   "da": "2026-12-04",
+   "dm": "2026-12-04",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=924%20Gilman%20Street%2C%20San%20Francisco",
+   "addr": "924 Gilman St",
+   "city": "Berkeley",
+   "state": "CA",
+   "zip": "94710",
+   "lat": 37.879,
+   "lng": -122.2944,
+   "website": "https://924gilman.org",
+   "region": "East Bay"
+  },
+  {
+   "id": "riotlist-2027-01-23-warfield",
+   "d": "2027-01-23",
+   "v": "Warfield",
+   "c": "San Francisco",
+   "r": "SF",
+   "p": "",
+   "t": "8pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "fakemink"
+   ],
+   "g": [
+    "Hip-Hop/R&B"
+   ],
+   "s": "warfield",
+   "sg": [
+    "hip-hop"
+   ],
+   "lk": "https://www.ticketmaster.com/event/Z7r9jZ1AAv67S",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.ticketmaster.com/event/Z7r9jZ1AAv67S"
+   },
+   "n": [],
+   "da": "2026-10-08",
+   "dm": "2026-10-08",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=982+Market+St+San+Francisco+CA+94102",
+   "addr": "982 Market St",
+   "city": "San Francisco",
+   "state": "CA",
+   "zip": "94102",
+   "lat": 37.7825,
+   "lng": -122.4103,
+   "website": "https://thewarfieldtheatre.com",
+   "region": "SF"
+  },
+  {
+   "id": "riotlist-2027-02-25-uc-theatre",
+   "d": "2027-02-25",
+   "v": "UC Theatre",
+   "c": "Berkeley",
+   "r": "East Bay",
+   "p": "",
+   "t": "8pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Spin Doctors"
+   ],
+   "g": [
+    "Indie/Alt"
+   ],
+   "s": "uctheatre",
+   "sg": [
+    "Disco/Funk"
+   ],
+   "lk": "https://www.ticketmaster.com/moved-to-uc-theatre-spin-doctors-berkeley-california-02-25-2027/event/1C006529C3162AAF",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.ticketmaster.com/moved-to-uc-theatre-spin-doctors-berkeley-california-02-25-2027/event/1C006529C3162AAF"
+   },
+   "n": [],
+   "da": "2026-11-12",
+   "dm": "2026-11-12",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.app.goo.gl/o35FbUXbbP223F4a8",
+   "addr": "2036 University Ave",
+   "city": "Berkeley",
+   "state": "CA",
+   "zip": "94704",
+   "lat": 37.8697,
+   "lng": -122.2713,
+   "website": "https://theuctheatre.org",
+   "region": "East Bay"
+  },
+  {
+   "id": "riotlist-2027-03-19-fox-theater",
+   "d": "2027-03-19",
+   "v": "Fox Theater",
+   "c": "Oakland",
+   "r": "East Bay",
+   "p": "",
+   "t": "8pm",
+   "t_show": "",
+   "te": "",
+   "age": "",
+   "et": "live",
+   "so": false,
+   "pit": false,
+   "a": [
+    "Mystery Science Theater 3000 Live!"
+   ],
+   "g": [],
+   "s": "fox",
+   "sg": [],
+   "lk": "https://www.ticketmaster.com/mst3k-live-the-returnening-tour-oakland-california-03-19-2027/event/1C006570D616CFC7",
+   "ln": "",
+   "pr": "",
+   "links": {
+    "ticket": "https://www.ticketmaster.com/mst3k-live-the-returnening-tour-oakland-california-03-19-2027/event/1C006570D616CFC7"
+   },
+   "n": [],
+   "da": "2026-11-18",
+   "dm": "2026-11-18",
+   "rec": false,
+   "dj": false,
+   "community": false,
+   "maps_url": "https://maps.google.com/?q=1807+Telegraph+Ave+Oakland+CA+94612",
+   "addr": "1807 Telegraph Ave",
+   "city": "Oakland",
+   "state": "CA",
+   "zip": "94612",
+   "lat": 37.8069,
+   "lng": -122.2682,
+   "website": "https://thefoxoakland.com",
+   "region": "East Bay"
+  }
+ ]
+}
