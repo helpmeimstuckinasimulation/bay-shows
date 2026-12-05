@@ -1,0 +1,2959 @@
+/**
+ * bay_shows_builder.gs  v2.24
+ *
+ * CHANGES IN v2.22 vs v2.21:
+ *   - fetchUrl(): upgraded User-Agent to full Chrome desktop string (riotlist.com
+ *     and other sites were rejecting the minimal v2.21 UA). Added body-snippet
+ *     logging on non-200 responses to aid future failure diagnosis.
+ *   - buildBayShows(): removed all MusicBrainz enrichment calls
+ *     (enrichCommunityArtists, enrichEbArtists, enrichWithMusicBrainz, saveMbCache).
+ *     The build now READS mbCache for genre inference only — no HTTP lookups.
+ *     Added explicit fetch-result logging line showing byte counts or FAIL for
+ *     rl/hz/yoshis/paramount. This cuts build time from ~3-4 min to ~90-140s,
+ *     eliminating the "Exceeded maximum execution time" failures.
+ *   - backfillMusicBrainz(): expanded to collect artists from ALL sources
+ *     (TM, SG, EB, Eventim) in addition to RL + 19hz. Designed to run every
+ *     4 hours via setupBackfillTrigger().
+ *   - setupBackfillTrigger(): new helper — installs backfillMusicBrainz() on a
+ *     4-hour trigger, replacing the old daily backfill + runBackfillStep system.
+ *     Run once manually after deploying.
+ *   - clearRecurringStore(): new helper — clears old-format recurring store
+ *     entries. Run once after deploying v2.22, then run buildBayShows() to
+ *     repopulate from live 19hz data.
+ *   - parseRiotlist() + parseRiotlistDate(): restored to v2.20 working versions.
+ *     v2.21 had regressed to an old <h2>+<tr>/<td> table parser; the site uses
+ *     <ul class="day">/<ul class="show"> list structure.
+ *   - parseYoshis(): restored to v2.20 working version. v2.21 had regressed to
+ *     looking for class="event-card" anchors; the site uses <li>+<strong> M.D
+ *     date format with /events/buy-tickets/ links.
+ *   - parse19hz() + normalizeTime() + parse19hzRecurring(): restored to v2.20
+ *     working versions. v2.21 had regressed parse19hzRecurring to a per-row
+ *     calling convention; v2.20 correctly passes full HTML to a separate scan.
+ *     New recurring format: _recurPattern:{dow,ordinal} with stable _recurKey.
+ *   - updateRecurringStore() + expandRecurring(): updated to support the new
+ *     recurring schema from parse19hzRecurring. Both functions remain backward-
+ *     compatible with old store entries (freq+dow string format).
+ *
+ * TRIGGER SETUP AFTER DEPLOYING:
+ *   1. Run clearRecurringStore() once
+ *   2. Run setupBackfillTrigger() once (installs 4-hour backfill trigger,
+ *      removes old backfill/runBackfillStep triggers)
+ *   3. Verify buildBayShows() completes in < 2 minutes
+ *
+ * TRIGGERS:
+ *   buildBayShows()       — daily, 4–5am PT (unchanged)
+ *   backfillMusicBrainz() — every 4 hours (new; replaces daily backfill)
+ *
+ * OUTPUT DOCS:     bay_shows_merged         (Drive plain-text file)
+ *                  bay_shows_venues_meta    (Google Doc)
+ *                  bay_shows_taxonomy_json  (Google Doc)
+ * WEB APP:         doGet() serves bay_shows_merged as CORS-friendly JSON.
+ *                  doPost() accepts type=add/edit/cancel from PWA.
+ * FOLDER:          16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei
+ */
+
+// ─── Config ───────────────────────────────────────────────────────────────────
+
+// API keys live in Script Properties (Project Settings > Script properties), never in source:
+// this file is mirrored to a public GitHub repo. A missing key disables that source.
+const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
+
+const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
+const OUTPUT_DOC_NAME   = 'bay_shows_merged';
+const OUTPUT_FILE_ID    = '';
+const META_DOC_NAME     = 'bay_shows_meta';
+const MB_CACHE_DOC_NAME = 'bay_shows_mb_cache';
+const VENUE_SHEET_NAME  = 'bay_shows_venues';
+const RECURRING_DOC_NAME = 'bay_shows_recurring';
+const RECURRING_WEEKS_AHEAD = 8;
+const VENUE_GAP_SHEET_NAME   = 'bay_shows_venues_todo';
+const TAXONOMY_GAP_SHEET_NAME = 'bay_shows_taxonomy_todo';
+const REMINDER_THRESHOLD     = 5;
+const OVERRIDES_SHEET_NAME   = 'bay_shows_overrides';
+const TAXONOMY_SHEET_NAME    = 'bay_shows_taxonomy';
+const TAXONOMY_JSON_DOC_NAME = 'bay_shows_taxonomy_json';
+const VENUES_META_DOC_NAME   = 'bay_shows_venues_meta';
+const EB_API_KEY    = SCRIPT_SECRETS_.EB_API_KEY || '';
+const EB_API_BASE   = 'https://www.eventbriteapi.com/v3';
+const EB_MB_LIVE_SCORE_THRESHOLD = 2;
+const EB_LIVE_MB_TAGS = [
+     'rock','punk','hardcore','post-punk','emo','metal','folk','country',
+     'americana','bluegrass','jazz','blues','soul','r&b','gospel','reggae',
+     'ska','dub','classical','indie','alternative','singer-songwriter','pop',
+     'hip-hop','hip hop','rap','funk','disco','new wave','synthpop','darkwave',
+'shoegaze','noise','experimental','ambient','electronic','live','band',
+];
+const EB_ORGANIZERS = [
+  { keyword: 'Public Works SF',              id: '17405142071', default_type: 'dj',
+    name_hint: 'Public Works',    city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=161+Erie+St+San+Francisco+CA+94103',
+    source: 'publicworks' },
+  { keyword: '1015 Folsom San Francisco',    id: '20011836089', default_type: 'dj',
+    name_hint: '1015 Folsom',     city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=1015+Folsom+St+San+Francisco+CA+94103',
+    source: '1015folsom' },
+  { keyword: 'Monarch SF nightclub',         id: '17594300979', default_type: 'dj',
+    name_hint: 'Monarch',         city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=101+6th+St+San+Francisco+CA+94103',
+    source: 'monarch' },
+  { keyword: 'Torch Oakland nightclub',      id: '121289560045', default_type: 'dj',
+    name_hint: 'Torch Oakland',   city: 'Oakland',
+    maps: 'https://maps.google.com/?q=Torch+Oakland+CA',
+    source: 'torch' },
+  { keyword: 'Crybaby Oakland',              id: '109986013241', default_type: 'dj',
+    name_hint: 'Crybaby Oakland', city: 'Oakland',
+    maps: 'https://maps.google.com/?q=Crybaby+Oakland+CA',
+    source: 'crybaby' },
+  { keyword: '15Utah San Francisco',         id: '18561533542', default_type: 'dj',
+    name_hint: '15Utah',          city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=15+Utah+St+San+Francisco+CA+94103',
+    source: '15utah' },
+  { keyword: 'TrapSoul Bay Area',            id: '8474102372', default_type: 'dj',
+    name_hint: 'TrapSoul',        city: 'Oakland',
+    maps: '', source: 'trapsoul' },
+  { keyword: 'Noise Pop Presents San Francisco', id: '27658561079', default_type: 'live',
+    name_hint: 'Noise Pop',       city: 'San Francisco',
+    maps: '', source: 'noisepop' },
+  { keyword: 'The Great Northern SF',        id: '17594122740', default_type: 'live',
+    name_hint: 'The Great Northern', city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=119+Utah+St+San+Francisco+CA+94103',
+    source: 'greatnorthern' },
+  { keyword: 'Phoenix Theater Petaluma',     id: '26319831111', default_type: 'live',
+    name_hint: 'Phoenix Theater', city: 'Petaluma',
+    maps: 'https://maps.google.com/?q=201+Washington+St+Petaluma+CA+94952',
+    source: 'phoenix' },
+  { keyword: 'Center for New Music SF',      id: '40705970063', default_type: 'live',
+    name_hint: 'Center for New Music', city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=55+Taylor+St+San+Francisco+CA+94102',
+    source: 'cnm' },
+  { keyword: 'Other Minds San Francisco',    id: '42963966163', default_type: 'live',
+    name_hint: 'Other Minds',     city: 'San Francisco',
+    maps: '', source: 'otherminds' },
+  { keyword: 'KPFA Radio Berkeley',          id: '31040914973', default_type: 'live',
+    name_hint: 'KPFA',            city: 'Berkeley',
+    maps: '', source: 'kpfa' },
+  { keyword: 'New Music Bay Area',           id: '47460744803', default_type: 'live',
+    name_hint: 'New Music Bay Area', city: 'San Francisco',
+    maps: '', source: 'newmusicba' },
+  { keyword: 'Biscuits and Blues SF',        id: '1129272961', default_type: 'live',
+    name_hint: 'Biscuits and Blues', city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=401+Mason+St+San+Francisco+CA+94102',
+    source: 'biscuitsblues' },
+  { keyword: 'Bay Area Jazz Arts Sound Room Oakland', id: '33356565851', default_type: 'live',
+    name_hint: 'Bay Area Jazz & Arts at The Sound Room', city: 'Oakland',
+    maps: 'https://maps.google.com/?q=The+Sound+Room+Oakland+CA',
+    source: 'soundroom' },
+  { keyword: "Smiley's Schooner Saloon Bolinas", id: '18552168442', default_type: 'live',
+    name_hint: "Smiley's Schooner Saloon", city: 'Bolinas',
+    maps: 'https://maps.google.com/?q=41+Wharf+Rd+Bolinas+CA+94924',
+    source: 'smileys' },
+  { keyword: 'Make Out Room SF',             id: '40279596193', default_type: 'live',
+    name_hint: 'Make Out Room',   city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=3225+22nd+St+San+Francisco+CA+94110',
+    source: 'makeoutroom' },
+  { keyword: 'Noble Cinema Studios SF',      id: '68231408763', default_type: 'live',
+    name_hint: 'Noble Cinema Studios', city: 'San Francisco',
+    maps: '', source: 'noblecinema' },
+  { keyword: 'Heshers Pizza Presents',      id: '70950590723', default_type: 'live',
+    name_hint: 'Heshers Pizza', city: 'Oakland',
+    maps: 'https://maps.app.goo.gl/ge4Cti2tTUfL5HWV7', source: 'hesherspizza' },
+  { keyword: '(((folkYEAH!)))',      id: '617904263', default_type: 'live',
+    name_hint: '(((folkYEAH!)))', city: '',
+    maps: '', source: 'folkyeah' },
+  { keyword: 'Hella Creative Oakland',       id: '109816182691', default_type: 'mixed',
+    name_hint: 'Hella Creative',  city: 'Oakland',
+    maps: '', source: 'hellacreative' },
+  { keyword: 'For The Culture Oakland',      id: '108549024241', default_type: 'dj',
+    name_hint: 'For The Culture Oakland', city: 'Oakland',
+    maps: '', source: 'ftcoakland' },
+  { keyword: 'The Faight Collective SF',     id: '75467307963', default_type: 'mixed',
+    name_hint: 'The Faight Collective', city: 'San Francisco',
+    maps: '', source: 'faight' },
+  { keyword: 'Urban Peace Movement Oakland', id: '45670490133', default_type: 'mixed',
+    name_hint: 'Urban Peace Movement', city: 'Oakland',
+    maps: '', source: 'urbanpeace' },
+  { keyword: 'LakeFest Oakland',             id: '84191915683', default_type: 'mixed',
+    name_hint: 'LakeFest Oakland', city: 'Oakland',
+    maps: '', source: 'lakefest' },
+  { keyword: 'Yerba Buena Gardens Festival SF', id: '7205909733', default_type: 'mixed',
+    name_hint: 'Yerba Buena Gardens Festival', city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=Yerba+Buena+Gardens+San+Francisco+CA',
+    source: 'ybgf' },
+  { keyword: 'Juneteenth SF',                id: '46748533983', default_type: 'mixed',
+    name_hint: 'Juneteenth SF',   city: 'San Francisco',
+    maps: '', source: 'juneteenthsf' },
+  { keyword: 'Rebel Soul Records Oakland',   id: '121309954816', default_type: 'mixed',
+    name_hint: 'Rebel Soul Records', city: 'Oakland',
+    maps: '', source: 'rebelsoul' },
+  { keyword: 'Throwin Bos Oakland',          id: '18766605064', default_type: 'mixed',
+    name_hint: "Throwin' Bo's",   city: 'Oakland',
+    maps: '', source: 'throwinbos' },
+  { keyword: 'United Tribes of Africa Bay Area', id: '15557819704', default_type: 'dj',
+    name_hint: 'United Tribes of Africa', city: 'Oakland',
+    maps: '', source: 'uta' },
+  { keyword: 'FLOSSIN FOR SMILES Oakland',   id: '121226763525', default_type: 'mixed',
+    name_hint: 'FLOSSIN FOR SMILES', city: 'Oakland',
+    maps: '', source: 'flossin' },
+  { keyword: 'All Day All Night Events San Francisco',  id: '14549904341',  default_type: 'dj',
+  name_hint: 'All Day All Night',  city: 'San Francisco',
+  maps: 'https://maps.google.com/?q=Audio+Nightclub+San+Francisco+CA',
+  source: 'alldayallnight' },
+];
+const EB_CATEGORY_ID = '103';
+const EB_DAYS_AHEAD  = 180;
+
+const COMMUNITY_SHEET_NAME  = 'bay_shows_community';
+const ALLOWLIST_SHEET_NAME  = 'bay_shows_allowlist';
+
+const USER_CHANGES_SHEET_NAME = 'bay_shows_user_changes';
+const USER_CHANGES_COLS = [
+  'type','event_id','d','v','a','t','tStart','tEnd','g','p','age','lk','n',
+  'submittedBy','submittedAt','approved','rebuilt'
+];
+
+const RL_URL         = 'https://riotlist.com/sf/';
+const HZ_URL         = 'https://19hz.info/eventlisting_BayArea.php';
+const YOSHIS_URL     = 'https://yoshis.com/events/calendar';
+const PARAMOUNT_URL  = 'https://www.paramountoakland.org/events';
+const TM_API_BASE    = 'https://app.ticketmaster.com/discovery/v2';
+const TM_API_KEY     = SCRIPT_SECRETS_.TM_API_KEY || '';
+const SG_API_KEY     = SCRIPT_SECRETS_.SG_API_KEY || '';
+const SG_API_BASE    = 'https://api.seatgeek.com/2';
+
+const EVENTIM_API_BASE = 'https://public-api.eventim.com/websearch/search/api/exploration/v2/productGroups';
+const EVENTIM_CITIES = [
+  { city_id: '1980', name: 'San Francisco' },
+];
+const EVENTIM_VENUES = [
+  { search_term: 'Stork Club Oakland', venue_name: 'Thee Stork Club',
+    city: 'Oakland', maps: 'https://maps.google.com/?q=2330+Telegraph+Ave+Oakland+CA+94612',
+    source: 'storkclub' },
+  { search_term: 'Mystic Theatre Petaluma', venue_name: 'Mystic Theatre',
+    city: 'Petaluma', maps: 'https://maps.google.com/?q=23+Petaluma+Blvd+N+Petaluma+CA+94952',
+    source: 'mystictheatre' },
+];
+const EVENTIM_GENRE_MAP = {
+  'Alternative':'alternative','Bluegrass':'bluegrass','Blues':'blues',
+  'Dance / Electronic':'electronic','Doom / Stoner Metal':'doom','Emo':'emo',
+  'Experimental':'experimental','Folk / Acoustic':'folk','Global Music':'world',
+  'Hard Rock / Metal':'metal','Hip Hop':'hip-hop','Hyperpop':'hyperpop',
+  'Indie':'indie','Jam Band':'jam','Jazz':'jazz','Latin':'latin',
+  'New Wave':'new wave','Pop':'pop','Post Punk':'post-punk','Psych Rock':'psych',
+  'Punk':'punk','R&B':'r&b','Reggae':'reggae','Rock':'rock',
+  'Singer/Songwriter':'singer-songwriter','Soul':'soul','Tribute Act':'rock',
+};
+const EVENTIM_SKIP_CATEGORIES = {
+  'Arts and Theater':true,'Comedy':true,'Lifestyle':true,'Miscellaneous':true,
+};
+
+const SG_VENUES = [
+  { keyword: 'Miner Auditorium SFJAZZ San Francisco', id: '1608424', name: 'SFJAZZ Center', city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=201+Franklin+St+San+Francisco+CA+94102', source: 'sfjazz' },
+  { keyword: 'Bill Graham Civic Auditorium San Francisco', id: '1325', name: 'Bill Graham Civic Auditorium', city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=99+Grove+St+San+Francisco+CA+94102', source: 'billgraham' },
+  { keyword: 'Chase Center San Francisco', id: '467029', name: 'Chase Center', city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=Chase+Center+San+Francisco+CA', source: 'chasecenter' },
+  { keyword: 'Shoreline Amphitheatre Mountain View', id: '49', name: 'Shoreline Amphitheater', city: 'Mountain View',
+    maps: 'https://maps.google.com/?q=1+Amphitheatre+Pkwy+Mountain+View+CA+94043', source: 'shoreline' },
+  { keyword: 'The Masonic San Francisco', id: '340289', name: 'Masonic', city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=1111+California+St+San+Francisco+CA+94108', source: 'masonic' },
+  { keyword: 'Oakland Arena', id: '132', name: 'Oakland Arena', city: 'Oakland',
+    maps: 'https://maps.google.com/?q=7000+Coliseum+Way+Oakland+CA+94621', source: 'oaklandarena' },
+];
+
+const TM_VENUES = [
+  { keyword: 'Paramount Theatre Oakland', id: 'KovZpZAFkIlA', name: 'Paramount Theatre', city: 'Oakland',
+    maps: 'https://maps.google.com/?q=2025+Broadway+Oakland+CA+94612', source: 'paramount' },
+  { keyword: 'Fox Theater Oakland', id: 'KovZpaKoXe', name: 'Fox Theater', city: 'Oakland',
+    maps: 'https://maps.google.com/?q=1807+Telegraph+Ave+Oakland+CA+94612', source: 'fox' },
+  { keyword: 'Greek Theatre Berkeley', id: 'KovZpZAFadlA', name: 'Greek Theater', city: 'Berkeley',
+    maps: 'https://maps.google.com/?q=2001+Gayley+Rd+Berkeley+CA+94720', source: 'greek' },
+  { keyword: 'The Warfield San Francisco', id: 'KovZpZAJe6lA', name: 'Warfield', city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=982+Market+St+San+Francisco+CA+94102', source: 'warfield' },
+  { keyword: 'Bill Graham Civic Auditorium San Francisco', id: 'KovZpaKope', name: 'Bill Graham Civic Auditorium', city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=99+Grove+St+San+Francisco+CA+94102', source: 'billgraham' },
+  { keyword: 'Chase Center San Francisco', id: 'KovZ917Ah1H', name: 'Chase Center', city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=Chase+Center+San+Francisco+CA', source: 'chasecenter' },
+  { keyword: 'Shoreline Amphitheatre Mountain View', id: 'KovZpZA6ta1A', name: 'Shoreline Amphitheater', city: 'Mountain View',
+    maps: 'https://maps.google.com/?q=1+Amphitheatre+Pkwy+Mountain+View+CA+94043', source: 'shoreline' },
+  { keyword: 'The Masonic San Francisco', id: 'KovZpZAJ6nlA', name: 'Masonic', city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=1111+California+St+San+Francisco+CA+94108', source: 'masonic' },
+  { keyword: 'Oakland Arena', id: 'KovZpZAJe6nA', name: 'Oakland Arena', city: 'Oakland',
+    maps: 'https://maps.google.com/?q=7000+Coliseum+Way+Oakland+CA+94621', source: 'oaklandarena' },
+  { keyword: 'Siesta Valley Bowl Orinda', id: 'KovZ917AVph', name: 'Siesta Valley Bowl', city: 'Orinda',
+    maps: 'https://maps.google.com/?q=Siesta+Valley+Bowl+Orinda+CA', source: 'siestavalley' },
+  { keyword: 'Henry J. Kaiser Center Oakland', id: 'KovZpZAatdJA', name: 'Henry J. Kaiser Center', city: 'Oakland',
+    maps: 'https://maps.google.com/?q=10+10th+St+Oakland+CA+94607', source: 'kaiser' },
+  { keyword: 'SAP Center San Jose', id: 'KovZpZAJelvA', name: 'SAP Center', city: 'San Jose',
+    maps: 'https://maps.google.com/?q=525+W+Santa+Clara+St+San+Jose+CA+95113', source: 'sapcenter' },
+  { keyword: 'Frost Amphitheatre', id: 'ZFr9jZdA76', name: 'Frost Amphitheater', city: 'Palo Alto',
+    maps: 'https://maps.google.com/?q=Frost+Amphitheater+Stanford+CA', source: 'frost' },
+  { keyword: 'Concord Pavilion Concord California', id: 'ZFr9jZe1dd', name: 'Concord Pavilion', city: 'Concord',
+    maps: 'https://maps.google.com/?q=2000+Kirker+Pass+Rd+Concord+CA+94521', source: 'concordpavilion' },
+  { keyword: 'Golden 1 Center Sacramento', id: 'KovZpZAEF76A', name: 'Golden 1 Center', city: 'Sacramento',
+    maps: 'https://maps.google.com/?q=500+David+J+Stern+Walk+Sacramento+CA+95814', source: 'golden1' },
+  { keyword: 'Historic BAL Theatre', id: 'KovZpZAEFIdA', name: 'Historic BAL Theatre', city: 'San Leandro',
+    maps: 'https://maps.app.goo.gl/R1jNVqGxx9BW7Ztv7', source: 'historicbaltheatre' },
+  { keyword: 'UC Theatre', id: 'KovZpZAIE7aA', name: 'UC Theatre', city: 'Berkeley',
+    maps: 'https://maps.app.goo.gl/o35FbUXbbP223F4a8', source: 'uctheatre' },
+  { keyword: 'Cobbs Comedy Club', id: 'KovZpZAEkFEA', name: 'Cobbs Comedy Club', city: 'San Francisco',
+    maps: 'https://maps.app.goo.gl/pUpsZUs3GMuPyVDp8', source: 'cobbscomedyclub' },
+  { keyword: 'Levis Stadium', id: 'KovZpZAJaFkA', name: 'Levis Stadium', city: 'Santa Clara',
+    maps: 'https://maps.app.goo.gl/6bJ8wkjiuYij59mu7', source: 'levisstadium' },
+  { keyword: 'Castro Theatre San Francisco', id: 'KovZpaF_me', name: 'Castro Theatre', city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=429+Castro+St+San+Francisco+CA+94114', source: 'castro' },
+];
+
+const FILM_VENUES = [
+  'roxie', 'balboa theatre',
+  'grand lake theater', 'alamo drafthouse', 'parkway theater',
+  'clay theatre', 'sundance kabuki', 'embarcadero cinema',
+];
+
+const COMEDY_VENUES = [
+  'punch line', 'punchline', 'punch line comedy club',
+  "cobb's comedy", 'cobbs comedy',
+  'the marsh',
+];
+
+// ─── Tier 1: Subgenre tag → top-level genre bucket ───────────────────────────
+const SG2G = {
+  'punk':'Punk/HC','hardcore':'Punk/HC','post-punk':'Punk/HC','emo':'Punk/HC',
+  'powerviolence':'Punk/HC','crust':'Punk/HC','grindcore':'Punk/HC',
+  'metal':'Metal','black metal':'Metal','doom':'Metal','sludge':'Metal',
+  'death metal':'Metal','thrash':'Metal',
+  'noise':'Noise/Experimental','experimental':'Noise/Experimental',
+  'industrial':'Noise/Experimental','harsh noise':'Noise/Experimental',
+  'power electronics':'Noise/Experimental','idm':'Noise/Experimental',
+  'drone':'Noise/Experimental','ambient industrial':'Noise/Experimental',
+  'live a/v':'Noise/Experimental','dungeon synth':'Noise/Experimental',
+  'house':'House','deep house':'House','tech house':'House',
+  'progressive house':'House','funky house':'House','afro house':'House',
+  'soulful house':'House','latin house':'House','disco house':'House',
+  'french house':'House','garage house':'House','jackin house':'House',
+  'melodic house':'House','acid house':'House','bass house':'House',
+  'hard house':'House','tropical house':'House','future house':'House',
+  'circuit house':'House','big room house':'House','playa tech':'House',
+  'techno':'Techno','hard techno':'Techno','melodic techno':'Techno',
+  'minimal techno':'Techno','minimal':'Techno','raw techno':'Techno',
+  'dark techno':'Techno','hardgroove':'Techno','hard groove':'Techno','tekno':'Techno',
+  'trance':'Trance','progressive trance':'Trance','hard trance':'Trance',
+  'uplifting trance':'Trance','psytrance':'Trance','big room trance':'Trance',
+  'psytech':'Trance','psycore':'Trance','psydub':'Trance',
+  'dubstep':'Bass Music','bass music':'Bass Music','riddim':'Bass Music',
+  'drum and bass':'Bass Music','jungle':'Bass Music','uk garage':'Bass Music',
+  'breaks':'Bass Music','breakbeat':'Bass Music','neurofunk':'Bass Music',
+  'liquid dnb':'Bass Music','breakbeat hardcore':'Bass Music',
+  'club':'Club/Global','uk funky':'Club/Global','juke':'Club/Global',
+  'footwork':'Club/Global','baile funk':'Club/Global','bailefunk':'Club/Global',
+  'gqom':'Club/Global','amapiano':'Club/Global','afrobeats':'Club/Global',
+  'dancehall':'Club/Global','dembow':'Club/Global','2step':'Club/Global',
+  'jersey club':'Club/Global','ghetto tech':'Club/Global',
+  'global beats':'Club/Global','world':'Club/Global',
+  'reggaeton':'Latin','latin edm':'Latin','latin':'Latin',
+  'cumbia':'Latin','electro cumbia':'Latin','perreo':'Latin',
+  'latincore':'Latin','latin schranzen':'Latin','neo perreo':'Latin',
+  'hip-hop':'Hip-Hop/R&B','hip hop':'Hip-Hop/R&B','r&b':'Hip-Hop/R&B',
+  'trap':'Hip-Hop/R&B','soul':'Hip-Hop/R&B','neo soul':'Hip-Hop/R&B',
+  'downtempo':'Hip-Hop/R&B','trip-hop':'Hip-Hop/R&B','beats':'Hip-Hop/R&B',
+  'trapsoul':'Hip-Hop/R&B','lo-fi':'Hip-Hop/R&B','lo fi':'Hip-Hop/R&B',
+  'alternative r&b':'Hip-Hop/R&B','nu jazz':'Hip-Hop/R&B',
+  'disco':'Disco/Funk','funk':'Disco/Funk','nu disco':'Disco/Funk',
+  'italo disco':'Disco/Funk','boogie':'Disco/Funk','future funk':'Disco/Funk',
+  'rare grooves':'Disco/Funk','electro funk':'Disco/Funk',
+  'balearic':'Disco/Funk','italo':'Disco/Funk',
+  'synthpop':'Electronic/Synth','new wave':'Electronic/Synth',
+  'ebm':'Electronic/Synth','darkwave':'Electronic/Synth',
+  'goth':'Electronic/Synth','coldwave':'Electronic/Synth',
+  'synthwave':'Electronic/Synth','electro':'Electronic/Synth',
+  'electropop':'Electronic/Synth','new beat':'Electronic/Synth',
+  'eurowave':'Electronic/Synth','synth':'Electronic/Synth',
+  'electronic':'Electronic/Synth',
+  'reggae':'Reggae/Ska','ska':'Reggae/Ska','dub':'Reggae/Ska',
+  'roots reggae':'Reggae/Ska','rocksteady':'Reggae/Ska','lovers rock':'Reggae/Ska',
+  'reggae fusion':'Reggae/Ska','conscious reggae':'Reggae/Ska','revival':'Reggae/Ska',
+  'ragga':'Reggae/Ska','ska punk':'Reggae/Ska','third wave ska':'Reggae/Ska',
+  'indie dance':'Indie/Alt','indie rock':'Indie/Alt','alternative':'Indie/Alt',
+  'indie':'Indie/Alt','shoegaze':'Indie/Alt','electronic folk':'Indie/Alt',
+  'psych':'Indie/Alt',
+  'pop edm':'Pop/EDM','big room':'Pop/EDM','edm':'Pop/EDM',
+  'electro house':'Pop/EDM','kpop':'Pop/EDM','dance pop':'Pop/EDM',
+  'future bass':'Pop/EDM','melodic dubstep':'Pop/EDM','pop':'Pop/EDM',
+  'mashups':'Pop/EDM','eurodance':'Pop/EDM','hyperpop':'Pop/EDM',
+  'hardstyle':'Hard Dance','happy hardcore':'Hard Dance','gabber':'Hard Dance',
+  'hard dance':'Hard Dance','frenchcore':'Hard Dance','hard bounce':'Hard Dance',
+  'hardcore edm':'Hard Dance','fullflex':'Hard Dance',
+  'ambient':'Ambient/Classical','classical':'Ambient/Classical',
+  'world music':'Ambient/Classical','live electronic':'Ambient/Classical',
+  'live synth':'Ambient/Classical','experimental bass':'Ambient/Classical',
+  'jazz':'Jazz/Soul','gospel':'Jazz/Soul','blues':'Jazz/Soul',
+  'folk':'Folk/Americana','bluegrass':'Folk/Americana','americana':'Folk/Americana',
+  'singer-songwriter':'Folk/Americana','jam':'Folk/Americana',
+  'rock':'Rock','electronic rock':'Rock','nerdcore':'Rock',
+};
+
+// ─── Tier 2: Artist name keyword heuristics ───────────────────────────────────
+const ARTIST_KEYWORDS = [
+  [['quartet','quintet','trio','sextet','jazz','big band','swing','bebop',
+    'ensemble','jazz orchestra','philharmonic','symphony','chamber',
+    'string quartet','string trio'], 'Jazz/Soul'],
+  [['opera','baroque','chorale','chorus','choir','sinfon',
+    'piano concerto','string ensemble'], 'Ambient/Classical'],
+  [['blues band','blues feat','blues project','boogie woogie',
+    'gospel','soul revue','soul band','motown tribute'], 'Jazz/Soul'],
+  [['mariachi','salsa band','cumbia','afro-cuban','bossa nova','samba',
+    'flamenco','tango','banda','norteno','norteño','reggaeton'], 'Latin'],
+  [['reggae','ska band','dub sound'], 'Reggae/Ska'],
+  [['dj ','d.j. ','deejay','turntablist'], 'House'],
+  [['death metal','black metal','thrash'], 'Metal'],
+  [['hip hop','hiphop','emcee','mc '], 'Hip-Hop/R&B'],
+  [['bluegrass','string band','old time','old-time','jug band'], 'Folk/Americana'],
+  [['comedy','comedian','stand-up','standup'], 'Comedy'],
+];
+
+function classifyByArtistName(artist) {
+  if (!artist) return null;
+  const al = (' ' + artist + ' ').toLowerCase();
+  for (var i = 0; i < ARTIST_KEYWORDS.length; i++) {
+    var keywords = ARTIST_KEYWORDS[i][0];
+    var genre    = ARTIST_KEYWORDS[i][1];
+    for (var j = 0; j < keywords.length; j++) {
+      if (al.indexOf(keywords[j]) !== -1) return genre;
+    }
+  }
+  return null;
+}
+
+// ─── Venue seed data ──────────────────────────────────────────────────────────
+const VENUE_SEED_DATA = [
+  ['black cat','Jazz/Soul','','Jazz/blues/soul club, SF'],
+  ['savanna jazz','Jazz/Soul','','Jazz club, SF'],
+  ["yoshi's",'Jazz/Soul','East Bay','Jazz club, Oakland'],
+  ['yoshis','Jazz/Soul','East Bay',"Alias for Yoshi's"],
+  ['freight & salvage','Folk/Americana','East Bay','Folk/acoustic/world venue, Berkeley'],
+  ['freight and salvage','Folk/Americana','East Bay','Alias for Freight & Salvage'],
+  ['the freight','Folk/Americana','East Bay','Alias for Freight & Salvage'],
+  ['kuumbwa jazz','Jazz/Soul','','Jazz club, Santa Cruz'],
+  ['bird & beckett','Jazz/Soul','','Jazz bookstore/venue, SF'],
+  ['bird and beckett','Jazz/Soul','','Alias for Bird & Beckett'],
+  ['shattuck down low','Jazz/Soul','East Bay','Jazz/soul club, Berkeley'],
+  ['cafe stritch','Jazz/Soul','','Jazz club, San Jose'],
+  ['piedmont piano','Jazz/Soul','','Jazz venue, Oakland'],
+  ['sf symphony','Ambient/Classical','','Symphony hall, SF'],
+  ['davies symphony','Ambient/Classical','','Symphony hall, SF'],
+  ['herbst theatre','Ambient/Classical','','Classical venue, SF'],
+  ['grace cathedral','Ambient/Classical','','Cathedral concerts, SF'],
+  ['zellerbach hall','Ambient/Classical','East Bay','Concert hall, Berkeley'],
+  ['zellerbach','Ambient/Classical','East Bay','Alias for Zellerbach Hall'],
+  ['first unitarian','Ambient/Classical','','Classical/chamber, SF'],
+  ['cowell theater','Ambient/Classical','','Fort Mason, SF'],
+  ['halcyon','Techno','','Techno club, SF'],
+  ['1015 folsom','Techno','','Nightclub, SF'],
+  ['1015','Techno','','Alias for 1015 Folsom'],
+  ['audio sf','Techno','','Techno club, SF'],
+  ['audio nightclub','Techno','','Alias for Audio SF'],
+  ['temple sf','Techno','','Nightclub, SF'],
+  ['temple nightclub','Techno','','Alias for Temple SF'],
+  ['endgame sf','Techno','','Techno/electronic, SF'],
+  ['verso','Techno','','Electronic club, SF'],
+  ['public works','House','','House/dance club, SF'],
+  ['better days','House','','House music venue, SF'],
+  ['monarch sf','House','','Bar/club, SF'],
+  ['monarch','House','','Alias for Monarch SF'],
+  ['dna lounge','Electronic/Synth','','Mixed programming, SF'],
+  ['the stud','Club/Global','','Queer club, SF'],
+  ['924 gilman street','Punk/HC','East Bay','DIY punk venue, Berkeley'],
+  ['924 gilman','Punk/HC','East Bay','Alias for 924 Gilman Street'],
+  ['gilman','Punk/HC','East Bay','Alias for 924 Gilman'],
+  ["eli's mile high club",'Jazz/Soul','East Bay','Blues/R&B bar, Oakland'],
+  ['stork club','Punk/HC','East Bay','DIY venue, Oakland'],
+  ['knockout','Punk/HC','','Bar/venue, SF'],
+  ['hemlock tavern','Punk/HC','','Rock/punk bar, SF'],
+  ['thee parkside','Punk/HC','','Rock/punk venue, SF'],
+  ['bottom of the hill','Indie/Alt','','Indie rock venue, SF'],
+  ['rickshaw stop','Indie/Alt','','Indie venue, SF'],
+  ['great american music hall','Indie/Alt','','Historic venue, SF'],
+  ['fillmore','Indie/Alt','','Historic venue, SF'],
+  ['the independent','Indie/Alt','','Indie venue, SF'],
+  ['independent sf','Indie/Alt','','Alias for The Independent'],
+  ['chapel sf','Indie/Alt','','Venue/bar, SF'],
+  ['the chapel','Indie/Alt','','Concert venue, SF'],
+  ["slim's",'Indie/Alt','','Rock venue, SF'],
+  ['cafe du nord','Indie/Alt','','Venue, SF'],
+  ['hotel utah','Indie/Alt','','Indie/folk venue, SF'],
+  ['the hotel utah saloon','Indie/Alt','','Alias for Hotel Utah'],
+  ['hotel utah saloon','Indie/Alt','','Alias for Hotel Utah'],
+  ['brick & mortar music hall','Indie/Alt','','Indie/electronic venue, SF'],
+  ['brick and mortar music hall','Indie/Alt','','Alias for Brick & Mortar Music Hall'],
+  ['brick & mortar','Indie/Alt','','Alias for Brick & Mortar Music Hall'],
+  ['svn west','Indie/Alt','','Event space, SF'],
+  ['the historic sf mint','Indie/Alt','','Historic event venue, SF'],
+  ['the grand','Indie/Alt','','Event venue, SF'],
+  ['starline social club','Indie/Alt','East Bay','Venue, Oakland'],
+  ['cornerstone','Indie/Alt','East Bay','Venue, Berkeley'],
+  ['august hall','Indie/Alt','SF','Venue, SF'],
+  ['regency ballroom','Indie/Alt','SF','Ballroom venue, SF'],
+  ['fox theater','Indie/Alt','East Bay','Theater/venue, Oakland'],
+  ['fox theatre','Indie/Alt','East Bay','Alias for Fox Theater'],
+  ['uc theatre','Indie/Alt','East Bay','Theater/venue, Berkeley'],
+  ['uc theater','Indie/Alt','East Bay','Alias for UC Theatre'],
+  ['warfield','Indie/Alt','SF','Historic venue, SF'],
+  ["bimbo's",'Indie/Alt','SF','Supper club/venue, SF'],
+  ['bimbos','Indie/Alt','SF',"Alias for Bimbo's"],
+  ['the masonic','Indie/Alt','SF','Auditorium, SF'],
+  ['elbo room','Indie/Alt','East Bay','Bar/venue, Oakland'],
+  ['throckmorton theatre','Folk/Americana','North Bay','Folk/acoustic venue, Mill Valley'],
+  ['throckmorton','Folk/Americana','North Bay','Alias for Throckmorton Theatre'],
+  ['la pena cultural center','Latin','East Bay','Latin/world music, Berkeley'],
+  ['la pena','Latin','East Bay','Alias for La Pena Cultural Center'],
+  ['ashkenaz','Club/Global','East Bay','World/dance music venue, Berkeley'],
+  ['punch line','Comedy','SF','Comedy club, SF'],
+  ['punchline','Comedy','SF','Alias for Punch Line'],
+  ["cobb's comedy",'Comedy','SF','Comedy club, SF'],
+  ['the marsh','Comedy','','Theater/comedy, SF'],
+  ['chase center','Pop/EDM','SF','Arena, SF'],
+  ['concord pavilion','Indie/Alt','East Bay','Amphitheater, Concord'],
+  ['orinda theatre','Folk/Americana','East Bay','Historic theatre, Orinda — concerts + comedy'],
+  ['orinda movies','Folk/Americana','East Bay','Alias for Orinda Theatre'],
+  ['halcyon',          'Techno',              'SF', 'Techno club, SF'],
+  ['kilowatt',         'Punk/HC',             'SF', 'Punk/rock bar, SF'],
+  ['the lab',          'Noise/Experimental',  'SF', 'Experimental art space, SF'],
+  ['the knockout',     'Punk/HC',             'SF', 'Punk/rock bar, SF'],
+  ['continental club', 'Indie/Alt',           'East Bay', 'Bar/venue, Oakland'],
+  ['mountain winery',      'Indie/Alt',          'Peninsula/South Bay', 'Amphitheater, Saratoga'],
+  ['meritage resort',      'Jazz/Soul',           'Napa/Sonoma',         'Resort venue, Napa'],
+  ['fireside lounge',      'Indie/Alt',           'East Bay',            'Bar/venue, Alameda'],
+  ['revolution cafe',      'Jazz/Soul',           'East Bay',            'Cafe/venue, Oakland'],
+  ['mosswood park',        'Indie/Alt',           'East Bay',            'Park venue, Oakland'],
+  ['crepe place',          'Indie/Alt',           'Santa Cruz',          'Bar/venue, Santa Cruz'],
+  ['ivy room',             'Indie/Alt',           'East Bay',            'Bar/venue, Albany'],
+  ['4 star theater', 'Indie/Alt', 'SF', 'Neighborhood theater/venue, SF'],
+  ['sjz summerfest', 'Jazz/Soul', 'Peninsula/South Bay', 'San Jose Jazz Summer Fest (all stages)'],
+// Crybaby already in VENUE_SEED_DATA via EB_ORGANIZERS
+];
+
+const SJZ_URL          = 'https://summerfest.sanjosejazz.org/lineup';
+const SJZ_TICKET_URL   = 'https://summerfest.sanjosejazz.org/buy-now';
+const SJZ_MAPS_URL     = 'https://maps.google.com/?q=Plaza+de+Cesar+Chavez+San+Jose+CA+95113';
+const SJZ_ACTIVE_START = '-05-01';   // MM-DD: start fetching on May 1
+const SJZ_ACTIVE_END   = '-08-31';   // MM-DD: stop fetching after Aug 31
+const SJZ_DATES = {
+  'fri': '2026-08-07',
+  'sat': '2026-08-08',
+  'sun': '2026-08-09',
+};
+const SJZ_STAGE_MAP = {
+  'jay paul company main stage':             ['Main Stage',          'jazz'],
+  'main stage':                              ['Main Stage',          'jazz'],
+  'pg&e latin tropical stage':               ['Latin Tropical Stage','latin'],
+  'latin tropical stage':                    ['Latin Tropical Stage','latin'],
+  'blues/big easy stage':                    ['Blues Stage',         'blues'],
+  'blues big easy stage':                    ['Blues Stage',         'blues'],
+  'montgomery theater stage':                ['Montgomery Theater',  'jazz'],
+  'sjz break room stage':                    ['Break Room Stage',    'jazz'],
+  'break room stage':                        ['Break Room Stage',    'jazz'],
+  'signia club regent stage':                ['Club Regent Stage',   'jazz'],
+  'club regent stage':                       ['Club Regent Stage',   'jazz'],
+  'asml next gen stage at sjma':             ['Next Gen Stage',      'jazz'],
+  'next gen stage at sjma':                  ['Next Gen Stage',      'jazz'],
+  'applied materials community swing stage': ['Swing Stage',         'jazz'],
+  'community swing stage':                   ['Swing Stage',         'jazz'],
+};
+
+function fetchSjzFest() {
+  // Gate: only active during the summer window
+  var today = formatLocalDate(new Date());
+  var yearStr = today.substring(0, 4);
+  var activeStart = yearStr + SJZ_ACTIVE_START;
+  var activeEnd   = yearStr + SJZ_ACTIVE_END;
+  if (today < activeStart || today > activeEnd) {
+    Logger.log('fetchSjzFest: outside active window (' + activeStart + '–' + activeEnd + '), skipping');
+    return [];
+  }
+ 
+  var html = fetchUrl(SJZ_URL);
+  if (!html) {
+    Logger.log('fetchSjzFest: fetch failed for ' + SJZ_URL);
+    return [];
+  }
+ 
+  return parseSjzFest(html);
+}
+
+function parseSjzFest(html) {
+  var events = [];
+  var seenSlugs = {};
+ 
+  // Split on every opening <h3 tag. Block[0] is pre-first-h3 content; skip it.
+  var blocks = html.split(/<h3[^>]*>/i);
+ 
+  for (var i = 1; i < blocks.length; i++) {
+    var block = blocks[i];
+ 
+    // ── 1. Artist name from the <a> inside the h3 ──────────────────────────
+    var nameM = block.match(/href=["']([^"']*\/artists\/([^"']+))["'][^>]*>([\s\S]*?)<\/a>\s*<\/h3>/i);
+    if (!nameM) continue;
+ 
+    var artistUrl  = nameM[1];
+    var artistSlug = nameM[2];          // e.g. "gretchen-parlato-quartet-2"
+    var artistName = decodeHtml(nameM[3].replace(/<[^>]+>/g, '').trim());
+    if (!artistName || artistName.length < 2) continue;
+ 
+    // Dedup: the page renders each card twice. The href slug is unique per set
+    // (repeat appearances get -2, -3 suffixes), so it's our dedup key.
+    if (seenSlugs[artistSlug]) continue;
+    seenSlugs[artistSlug] = true;
+ 
+    // ── 2. Content after </h3>: strip tags → plain-text lines ──────────────
+    var afterH3 = block.substring(block.indexOf('</h3>') + 5);
+    var lines = afterH3
+      .replace(/<[^>]+>/g, '\n')         // tags → newlines
+      .split('\n')
+      .map(function(l) { return decodeHtml(l).trim(); })
+      .filter(function(l) {
+        return l.length > 0
+          && !/^\[/.test(l)              // drop "[Play Video]" / "[Artist Details]"
+          && !/^theicons\.co/.test(l)    // drop SVG artifact text
+          && !/All Stages and Higher/.test(l);
+      });
+ 
+    if (lines.length < 2) continue;
+ 
+    var dateLine  = lines[0];   // e.g. "Fri, Aug 7 @ 5:45pm"
+    var stageLine = lines[1];   // e.g. "Jay Paul Company Main Stage"
+ 
+    // ── 3. Date ─────────────────────────────────────────────────────────────
+    var dayM = dateLine.match(/^(Fri|Sat|Sun)\b/i);
+    if (!dayM) continue;
+    var iso = SJZ_DATES[dayM[1].toLowerCase()];
+    if (!iso) continue;
+ 
+    // ── 4. Time ─────────────────────────────────────────────────────────────
+    var timeStr = '';
+    var specialM = dateLine.match(/\b(Midnight|Noon)\b/i);
+    if (specialM) {
+      timeStr = specialM[1].toLowerCase() === 'midnight' ? '12am' : '12pm';
+    } else {
+      var atM = dateLine.match(/@\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm))/i);
+      if (atM) timeStr = atM[1].toLowerCase().replace(/\s+/g, '');
+    }
+ 
+    // ── 5. Stage → venue name + genre hint ──────────────────────────────────
+    var stageRaw = stageLine.trim();
+    var stageKey = stageRaw.toLowerCase();
+    var stageEntry = SJZ_STAGE_MAP[stageKey];
+    var venueName, genreHint;
+    if (stageEntry) {
+      venueName  = 'SJZ Summerfest - ' + stageEntry[0];
+      genreHint  = stageEntry[1];
+    } else {
+      // Fallback: strip known sponsor prefixes and try again
+      var stripped = stageKey
+        .replace(/^jay paul company\s+/,        '')
+        .replace(/^pg&e\s+/,                    '')
+        .replace(/^applied materials\s+/,       '')
+        .replace(/^asml\s+/,                    '')
+        .replace(/^signia\s+/,                  '')
+        .trim();
+      stageEntry = SJZ_STAGE_MAP[stripped];
+      if (stageEntry) {
+        venueName = 'SJZ Summerfest - ' + stageEntry[0];
+        genreHint = stageEntry[1];
+      } else {
+        Logger.log('parseSjzFest: unmapped stage "' + stageRaw + '" for "' + artistName + '" — add to SJZ_STAGE_MAP');
+        venueName = 'SJZ Summerfest';
+        genreHint = 'jazz';
+      }
+    }
+ 
+    // ── 6. Build event object ────────────────────────────────────────────────
+    var ev = {
+      date:     iso,
+      venue:    venueName,
+      maps_url: SJZ_MAPS_URL,
+      _city:    'San Jose',
+      meta:     timeStr,
+      bands:    [artistName],
+      lk:       SJZ_TICKET_URL,
+      so:       false,
+      _source:  'sjzfest',
+    };
+    if (genreHint) ev._tmSg = genreHint;
+ 
+    events.push(ev);
+  }
+ 
+  Logger.log('parseSjzFest: ' + events.length + ' sets parsed');
+  return events;
+}
+
+function testSjzFetch() {
+  var html = fetchUrl(SJZ_URL);
+  if (!html) { Logger.log('testSjzFetch: fetch failed'); return; }
+ 
+  var events = parseSjzFest(html);
+  Logger.log('testSjzFetch: ' + events.length + ' total sets');
+ 
+  // Per-day breakdown
+  var byDay = {}, stageHits = {}, stageMisses = [];
+  events.forEach(function(ev) {
+    byDay[ev.date] = (byDay[ev.date] || 0) + 1;
+    stageHits[ev.venue] = (stageHits[ev.venue] || 0) + 1;
+    if (ev.venue === 'SJZ Summerfest') stageMisses.push(ev.bands[0]);
+  });
+ 
+  Logger.log('--- Day counts ---');
+  Object.keys(byDay).sort().forEach(function(d) {
+    Logger.log('  ' + d + ': ' + byDay[d] + ' sets');
+  });
+ 
+  Logger.log('--- Venue/stage counts ---');
+  Object.keys(stageHits).sort().forEach(function(v) {
+    Logger.log('  ' + stageHits[v] + '  ' + v);
+  });
+ 
+  if (stageMisses.length) {
+    Logger.log('--- UNMAPPED STAGES (need SJZ_STAGE_MAP update) ---');
+    stageMisses.forEach(function(a) { Logger.log('  ' + a); });
+  }
+ 
+  Logger.log('--- First 10 sets ---');
+  events.slice(0, 10).forEach(function(ev) {
+    Logger.log(
+      ev.date + ' ' + (ev.meta || '??') + ' | ' +
+      ev.bands[0] + ' | ' + ev.venue +
+      ' | sg=' + (ev._tmSg || '-')
+    );
+  });
+}
+
+// ─── Venue registry loader ────────────────────────────────────────────────────
+function loadVenueRegistry() {
+  const folder = DriveApp.getFolderById(FOLDER_ID);
+  const iter   = folder.getFilesByName(VENUE_SHEET_NAME);
+  if (!iter.hasNext()) {
+    Logger.log('WARNING: Venue sheet not found — run setupVenueRegistry() first. Returning empty registry.');
+    return {};
+  }
+  const sheet = SpreadsheetApp.openById(iter.next().getId()).getSheets()[0];
+  const data  = sheet.getDataRange().getValues();
+  const registry = {};
+  for (var i = 1; i < data.length; i++) {
+    var row=data[i],name=String(row[0]||'').trim(),genre=String(row[1]||'').trim(),region=String(row[2]||'').trim(),active=row[4];
+    if(!name||!genre)continue;
+    if(active!==''&&active!==null&&String(active).toUpperCase()==='FALSE')continue;
+    var loc={address:String(row[5]||'').trim(),city:String(row[6]||'').trim(),state:String(row[7]||'').trim(),zip:String(row[8]||'').trim(),lat:row[9]?parseFloat(row[9]):null,lng:row[10]?parseFloat(row[10]):null};
+    var website=String(row[11]||'').trim();
+    registry[name.toLowerCase()]={genre:genre,regionOverride:region||null,location:(loc.address||loc.city||loc.lat)?loc:null,website:website||null};
+  }
+  Logger.log('Loaded '+Object.keys(registry).length+' venues from registry sheet');
+  return registry;
+}
+
+function classifyByVenue(venue,venueRegistry){if(!venue||!venueRegistry)return null;const vl=venue.toLowerCase().trim();if(venueRegistry[vl])return venueRegistry[vl].genre;const keys=Object.keys(venueRegistry);for(var i=0;i<keys.length;i++){if(vl.indexOf(keys[i])!==-1)return venueRegistry[keys[i]].genre;}return null;}
+
+function lookupVenueMeta(venue, venueRegistry) {
+  if (!venue || !venueRegistry) return {};
+  var vl = venue.toLowerCase().trim(), entry = venueRegistry[vl];
+  if (!entry) {
+    var keys = Object.keys(venueRegistry);
+    for (var i = 0; i < keys.length; i++) {
+      if (vl.indexOf(keys[i]) !== -1 || keys[i].indexOf(vl) !== -1) {
+        entry = venueRegistry[keys[i]]; break;
+      }
+    }
+  }
+  if (!entry) return {};
+  var out = {};
+  if (entry.location) {
+    if (entry.location.address) out.addr    = entry.location.address;
+    if (entry.location.city)    out.city    = entry.location.city;
+    if (entry.location.state)   out.state   = entry.location.state;
+    if (entry.location.zip)     out.zip     = entry.location.zip;
+    if (entry.location.lat)     out.lat     = entry.location.lat;
+    if (entry.location.lng)     out.lng     = entry.location.lng;
+  }
+  if (entry.website)        out.website = entry.website;
+  if (entry.regionOverride) out.region  = entry.regionOverride;  // ← THIS WAS MISSING
+  return out;
+}
+
+function setupVenueRegistry(){const folder=DriveApp.getFolderById(FOLDER_ID);const iter=folder.getFilesByName(VENUE_SHEET_NAME);var ss;if(iter.hasNext()){Logger.log('Sheet already exists — opening existing sheet');ss=SpreadsheetApp.openById(iter.next().getId());}else{ss=SpreadsheetApp.create(VENUE_SHEET_NAME);const file=DriveApp.getFileById(ss.getId());folder.addFile(file);try{DriveApp.getRootFolder().removeFile(file);}catch(e){}Logger.log('Created new sheet: '+VENUE_SHEET_NAME);}const sheet=ss.getSheets()[0];sheet.setName('Venues');const headers=['Venue Name','Genre','Region Override','Notes','Active','Address','City','State','Zip','Lat','Lng','Website'];sheet.getRange(1,1,1,headers.length).setValues([headers]);const headerRange=sheet.getRange(1,1,1,headers.length);headerRange.setBackground('#1a1a2e');headerRange.setFontColor('#e8ff47');headerRange.setFontWeight('bold');sheet.setFrozenRows(1);const existingRows=sheet.getLastRow();if(existingRows<=1){const rows=VENUE_SEED_DATA.map(function(row){return[row[0],row[1],row[2],row[3],true,'','','','','','',''];});sheet.getRange(2,1,rows.length,12).setValues(rows);Logger.log('Wrote '+rows.length+' seed venues');}const validGenres=Object.values(SG2G).filter(function(v,i,a){return a.indexOf(v)===i;}).sort();sheet.getRange(2,2,500,1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(validGenres,true).setAllowInvalid(true).build());sheet.getRange(2,3,500,1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(validRegions(),true).setAllowInvalid(false).build());sheet.getRange(2,5,500,1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(['TRUE','FALSE'],true).build());[240,160,180,260,70,220,130,60,70,90,90,220].forEach(function(w,i){sheet.setColumnWidth(i+1,w);});Logger.log('setupVenueRegistry complete. Sheet URL: '+ss.getUrl());}
+
+function updateVenueSheetFormatting(){const folder=DriveApp.getFolderById(FOLDER_ID);const iter=folder.getFilesByName(VENUE_SHEET_NAME);if(!iter.hasNext()){Logger.log('ERROR: Sheet not found.');return;}const sheet=SpreadsheetApp.openById(iter.next().getId()).getSheets()[0];const validGenres=Object.values(SG2G).filter(function(v,i,a){return a.indexOf(v)===i;}).sort();sheet.getRange(2,2,500,1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(validGenres,true).setAllowInvalid(true).build());sheet.getRange(2,3,500,1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(validRegions(),true).setAllowInvalid(false).build());sheet.getRange(2,5,500,1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(['TRUE','FALSE'],true).build());[240,160,180,260,70,220,130,60,70,90,90,220].forEach(function(w,i){sheet.setColumnWidth(i+1,w);});var headerRow=sheet.getRange(1,1,1,12).getValues()[0];if(!headerRow[5]||headerRow[5]==='')sheet.getRange(1,6,1,7).setValues([['Address','City','State','Zip','Lat','Lng','Website']]);else if(!headerRow[11]||headerRow[11]==='')sheet.getRange(1,12,1,1).setValues([['Website']]);Logger.log('updateVenueSheetFormatting complete. '+(sheet.getLastRow()-1)+' venue rows.');}
+
+function styleHeader(sheet,numCols){var r=sheet.getRange(1,1,1,numCols);r.setBackground('#1a1a2e');r.setFontColor('#e8ff47');r.setFontWeight('bold');sheet.setFrozenRows(1);}
+
+function setupOverridesSheet(){const folder=DriveApp.getFolderById(FOLDER_ID);const iter=folder.getFilesByName(OVERRIDES_SHEET_NAME);var ss;if(iter.hasNext()){ss=SpreadsheetApp.openById(iter.next().getId());}else{ss=SpreadsheetApp.create(OVERRIDES_SHEET_NAME);const file=DriveApp.getFileById(ss.getId());folder.addFile(file);try{DriveApp.getRootFolder().removeFile(file);}catch(e){}}var artistSheet=ss.getSheets()[0];artistSheet.setName('Artists');var ah=['Artist Name','Tags (comma-separated)','Top-Level Genre','Links (JSON)','Notes'];artistSheet.getRange(1,1,1,ah.length).setValues([ah]);styleHeader(artistSheet,ah.length);[220,280,160,280,200].forEach(function(w,i){artistSheet.setColumnWidth(i+1,w);});var validGenres=Object.values(SG2G).filter(function(v,i,a){return a.indexOf(v)===i;}).sort();artistSheet.getRange(2,3,500,1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(validGenres,true).setAllowInvalid(true).build());var venueSheet=ss.getSheetByName('Venues')||ss.insertSheet('Venues');var vh=['Venue Name','Genre','Region Override','Notes'];venueSheet.getRange(1,1,1,vh.length).setValues([vh]);styleHeader(venueSheet,vh.length);[240,160,180,260].forEach(function(w,i){venueSheet.setColumnWidth(i+1,w);});venueSheet.getRange(2,2,500,1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(validGenres,true).setAllowInvalid(true).build());venueSheet.getRange(2,3,500,1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(validRegions(),true).setAllowInvalid(false).build());Logger.log('setupOverridesSheet complete: '+ss.getUrl());}
+
+function loadOverrides(){var overrides={artists:{},venues:{}};const folder=DriveApp.getFolderById(FOLDER_ID);const iter=folder.getFilesByName(OVERRIDES_SHEET_NAME);if(!iter.hasNext())return overrides;const ss=SpreadsheetApp.openById(iter.next().getId());try{var aSheet=ss.getSheetByName('Artists');if(aSheet){var aData=aSheet.getDataRange().getValues();for(var i=1;i<aData.length;i++){var name=String(aData[i][0]||'').trim().toLowerCase();if(!name)continue;var tags=String(aData[i][1]||'').split(',').map(function(t){return t.trim();}).filter(Boolean);var genre=String(aData[i][2]||'').trim();var linksRaw=String(aData[i][3]||'').trim();var links={};if(linksRaw){try{links=JSON.parse(linksRaw);}catch(e){}}overrides.artists[name]={tags:tags,genre:genre,links:links};}}}catch(e){Logger.log('Error loading artist overrides: '+e);}try{var vSheet=ss.getSheetByName('Venues');if(vSheet){var vData=vSheet.getDataRange().getValues();for(var i=1;i<vData.length;i++){var vname=String(vData[i][0]||'').trim().toLowerCase();if(!vname)continue;overrides.venues[vname]={genre:String(vData[i][1]||'').trim(),regionOverride:String(vData[i][2]||'').trim()||null};}}}catch(e){Logger.log('Error loading venue overrides: '+e);}Logger.log('Loaded overrides: '+Object.keys(overrides.artists).length+' artists, '+Object.keys(overrides.venues).length+' venues');return overrides;}
+
+function setupTaxonomySheet(){const folder=DriveApp.getFolderById(FOLDER_ID);const iter=folder.getFilesByName(TAXONOMY_SHEET_NAME);var ss;if(iter.hasNext()){ss=SpreadsheetApp.openById(iter.next().getId());}else{ss=SpreadsheetApp.create(TAXONOMY_SHEET_NAME);const file=DriveApp.getFileById(ss.getId());folder.addFile(file);try{DriveApp.getRootFolder().removeFile(file);}catch(e){}}var sheet=ss.getSheets()[0];sheet.setName('Taxonomy');var headers=['Subgenre Tag','Top-Level Genre','Source','Notes'];sheet.getRange(1,1,1,headers.length).setValues([headers]);styleHeader(sheet,headers.length);sheet.setFrozenRows(1);[220,180,100,260].forEach(function(w,i){sheet.setColumnWidth(i+1,w);});var existingTags={};var lastRow=sheet.getLastRow();if(lastRow>1){var existing=sheet.getRange(2,1,lastRow-1,1).getValues();existing.forEach(function(r){if(r[0])existingTags[String(r[0]).toLowerCase().trim()]=true;});}var rows=[];Object.keys(SG2G).forEach(function(tag){if(!existingTags[tag])rows.push([tag,SG2G[tag],'sg2g','']);});try{var cacheText=readJsonFile(MB_CACHE_DOC_NAME);if(cacheText){var cache=JSON.parse(cacheText);Object.values(cache).forEach(function(entry){(entry.tags||[]).forEach(function(t){var name=typeof t==='object'?t.name:t;if(!name)return;var k=name.toLowerCase().trim();if(!SG2G[k]&&!existingTags[k]){rows.push([k,'','mb_cache','Seen in MB data']);existingTags[k]=true;}});});}}catch(e){}if(rows.length>0)sheet.getRange(lastRow+1,1,rows.length,4).setValues(rows);var validGenres=Object.values(SG2G).filter(function(v,i,a){return a.indexOf(v)===i;}).sort();sheet.getRange(2,2,Math.max(sheet.getLastRow(),500),1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(validGenres,true).setAllowInvalid(true).build());Logger.log('setupTaxonomySheet complete: '+ss.getUrl());}
+
+function loadTaxonomy(){const folder=DriveApp.getFolderById(FOLDER_ID);const iter=folder.getFilesByName(TAXONOMY_SHEET_NAME);if(!iter.hasNext())return SG2G;const ss=SpreadsheetApp.openById(iter.next().getId());const sheet=ss.getSheetByName('Tag Mapping')||ss.getSheets()[0];const data=sheet.getDataRange().getValues();const numCols=data[0]?data[0].length:0;const topColIdx=(numCols>=3)?2:1;var taxonomy={};for(var i=1;i<data.length;i++){var tag=String(data[i][0]||'').trim().toLowerCase(),genre=String(data[i][topColIdx]||'').trim();if(tag&&genre)taxonomy[tag]=genre;}Object.keys(SG2G).forEach(function(k){if(!taxonomy[k])taxonomy[k]=SG2G[k];});Logger.log('Loaded taxonomy: '+Object.keys(taxonomy).length+' tags');return taxonomy;}
+
+function writeTaxonomyJSON(){const folder=DriveApp.getFolderById(FOLDER_ID);const iter=folder.getFilesByName(TAXONOMY_SHEET_NAME);if(!iter.hasNext()){Logger.log('writeTaxonomyJSON: taxonomy sheet not found');return;}const ss=SpreadsheetApp.openById(iter.next().getId());var tagToSub={},subToTop={},tops=[],migration={};var tagMappingSheet=ss.getSheetByName('Tag Mapping');if(tagMappingSheet){var tm=tagMappingSheet.getDataRange().getValues();for(var i=1;i<tm.length;i++){var tag=String(tm[i][0]||'').trim().toLowerCase(),sub=String(tm[i][1]||'').trim(),top=String(tm[i][2]||'').trim();if(tag&&sub)tagToSub[tag]=sub;if(sub&&top&&!subToTop[sub])subToTop[sub]=top;}}var subgenresSheet=ss.getSheetByName('Subgenres');if(subgenresSheet){var sg=subgenresSheet.getDataRange().getValues();for(var i=1;i<sg.length;i++){var sub=String(sg[i][0]||'').trim(),top=String(sg[i][1]||'').trim();if(sub&&top)subToTop[sub]=top;}}var topsSheet=ss.getSheetByName('Top-Level Genres');if(topsSheet){var tt=topsSheet.getDataRange().getValues();for(var i=1;i<tt.length;i++){var top=String(tt[i][0]||'').trim();if(top)tops.push(top);}}var migrationSheet=ss.getSheetByName('Migration Map');if(migrationSheet){var mm=migrationSheet.getDataRange().getValues();for(var i=1;i<mm.length;i++){var oldTop=String(mm[i][0]||'').trim(),newTop=String(mm[i][1]||'').trim(),defSub=String(mm[i][2]||'').trim();if(oldTop&&newTop&&newTop!=='(SPLIT)')migration[oldTop]={newTop:newTop,defaultSub:defSub};}}var GENRE_COLORS={'Electronic':'#5b6cff','Hip-Hop/R&B':'#e07b3d','Indie/Alt':'#9c6bd6','Rock':'#c2410c','Punk/HC':'#dc2626','Metal':'#525252','Folk/Americana':'#a16207','Jazz/Soul':'#0891b2','Latin':'#db2777','Reggae/Ska':'#16a34a','Noise/Experimental':'#7c3aed','Ambient':'#0d9488','Classical':'#7e22ce','Comedy':'#ca8a04'};
+_trashGoogleDocIfExists(TAXONOMY_JSON_DOC_NAME);
+writeJsonFile(TAXONOMY_JSON_DOC_NAME, JSON.stringify({_meta:{version:'v2',generated_at:new Date().toISOString(),source_sheet:TAXONOMY_SHEET_NAME},tops:tops,subToTop:subToTop,tagToSub:tagToSub,colors:GENRE_COLORS,migration:migration}));
+// tagToSub counts tag→subgenre entries from the 'Tag Mapping' sheet only.
+  // loadTaxonomy() reports a larger number because it also counts tags that have
+  // a top-level genre assignment but no subgenre row — not data loss.
+  Logger.log('writeTaxonomyJSON: wrote ' + Object.keys(tagToSub).length +
+             ' tag→subgenre mappings (tags with top-level genre but no subgenre row are normal and excluded from this count)');
+}
+
+function extractVenueGaps(){Logger.log('extractVenueGaps: starting');const docText=readJsonFile(OUTPUT_DOC_NAME);if(!docText){Logger.log('ERROR: '+OUTPUT_DOC_NAME+' not found');return;}var data;try{data=JSON.parse(docText.slice(docText.indexOf('{')));}catch(e){Logger.log('ERROR: '+e);return;}const events=data.events||[];const venueRegistry=loadVenueRegistry();const registeredKeys=Object.keys(venueRegistry);var venueMap={};events.forEach(function(ev){var v=(ev.v||'').trim();if(!v)return;var k=v.toLowerCase();if(!venueMap[k])venueMap[k]={display:v,city:ev.c||'',region:ev.r||'',sources:{},count:0};venueMap[k].count++;venueMap[k].sources[ev.s||'unknown']=true;if(!venueMap[k].city&&ev.c)venueMap[k].city=ev.c;});var gaps=[];Object.keys(venueMap).forEach(function(k){var matched=registeredKeys.some(function(rk){return k===rk||k.indexOf(rk)!==-1||rk.indexOf(k)!==-1;});if(!matched)gaps.push(venueMap[k]);});gaps.sort(function(a,b){return b.count-a.count;});Logger.log('Found '+gaps.length+' unregistered venues');var folder=DriveApp.getFolderById(FOLDER_ID);var todoIter=folder.getFilesByName(VENUE_GAP_SHEET_NAME);var ss;if(todoIter.hasNext()){ss=SpreadsheetApp.openById(todoIter.next().getId());ss.getSheets()[0].clearContents();}else{ss=SpreadsheetApp.create(VENUE_GAP_SHEET_NAME);var file=DriveApp.getFileById(ss.getId());folder.addFile(file);try{DriveApp.getRootFolder().removeFile(file);}catch(e){}}var sheet=ss.getSheets()[0];sheet.setName('Unregistered Venues');var headers=['Venue Name','City','Region','Sources','Event Count','Genre','Notes'];sheet.getRange(1,1,1,headers.length).setValues([headers]);var hRange=sheet.getRange(1,1,1,headers.length);hRange.setBackground('#1a1a2e');hRange.setFontColor('#e8ff47');hRange.setFontWeight('bold');sheet.setFrozenRows(1);var rows=gaps.map(function(g){return[g.display,g.city,g.region,Object.keys(g.sources).join(', '),g.count,'',''];});if(rows.length)sheet.getRange(2,1,rows.length,headers.length).setValues(rows);var validGenres=Object.values(SG2G).filter(function(v,i,a){return a.indexOf(v)===i;}).sort();sheet.getRange(2,6,Math.max(rows.length,1),1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(validGenres,true).setAllowInvalid(true).build());[260,140,160,100,90,160,260].forEach(function(w,i){sheet.setColumnWidth(i+1,w);});Logger.log('extractVenueGaps complete: '+gaps.length+' venues. Sheet: '+ss.getUrl());}
+
+function extractTaxonomyGaps(){Logger.log('extractTaxonomyGaps: starting');const docText=readJsonFile(OUTPUT_DOC_NAME);if(!docText){Logger.log('ERROR: '+OUTPUT_DOC_NAME+' not found');return;}var data;try{data=JSON.parse(docText.slice(docText.indexOf('{')));}catch(e){Logger.log('ERROR: '+e);return;}const events=data.events||[];const folder=DriveApp.getFolderById(FOLDER_ID);const taxonomy=loadTaxonomy();const junkTags={};const taxIter=folder.getFilesByName(TAXONOMY_SHEET_NAME);if(taxIter.hasNext()){const ss=SpreadsheetApp.openById(taxIter.next().getId());const tagSheet=ss.getSheetByName('Tag Mapping')||ss.getSheets()[0];const tagRows=tagSheet.getDataRange().getValues();const numCols=tagRows[0]?tagRows[0].length:0;const subColIdx=(numCols>=3)?1:-1,topColIdx=(numCols>=3)?2:1;for(var i=1;i<tagRows.length;i++){var tag=String(tagRows[i][0]||'').trim().toLowerCase(),sub=subColIdx>=0?String(tagRows[i][subColIdx]||'').trim():'',top=String(tagRows[i][topColIdx]||'').trim();if(tag&&!sub&&!top)junkTags[tag]=true;}}var gapMap={};events.forEach(function(ev){(ev.sg||[]).forEach(function(rawTag){var tag=String(rawTag||'').trim().toLowerCase();if(!tag)return;if(taxonomy[tag]||junkTags[tag])return;var matched=false,keys=Object.keys(taxonomy);for(var k=0;k<keys.length;k++){if(tag.indexOf(keys[k])!==-1||keys[k].indexOf(tag)!==-1){matched=true;break;}}if(matched)return;if(!gapMap[tag])gapMap[tag]={count:0,firstEventDate:ev.d||'',firstVenue:ev.v||'',source:ev.s||''};gapMap[tag].count++;});});var gaps=Object.keys(gapMap).map(function(t){return{tag:t,count:gapMap[t].count,firstEventDate:gapMap[t].firstEventDate,firstVenue:gapMap[t].firstVenue,source:gapMap[t].source};});gaps.sort(function(a,b){return b.count-a.count;});Logger.log('Found '+gaps.length+' unmapped tags');var todoIter=folder.getFilesByName(TAXONOMY_GAP_SHEET_NAME);var ss;if(todoIter.hasNext()){ss=SpreadsheetApp.openById(todoIter.next().getId());}else{ss=SpreadsheetApp.create(TAXONOMY_GAP_SHEET_NAME);var file=DriveApp.getFileById(ss.getId());folder.addFile(file);try{DriveApp.getRootFolder().removeFile(file);}catch(e){}}var sheet=ss.getSheets()[0];sheet.clear();sheet.appendRow(['Tag','Occurrences','First Seen Date','First Seen Venue','Source','Suggested Subgenre','Suggested Top-Level','Notes']);if(gaps.length===0){sheet.appendRow(['(no unmapped tags)',,,,,,,]);Logger.log('extractTaxonomyGaps: clean');return;}gaps.forEach(function(g){sheet.appendRow([g.tag,g.count,g.firstEventDate,g.firstVenue,g.source,'','','']);});styleHeader(sheet,8);sheet.setFrozenRows(1);[220,90,110,200,80,180,180,260].forEach(function(w,i){sheet.setColumnWidth(i+1,w);});Logger.log('extractTaxonomyGaps complete: '+gaps.length+' tags. Sheet: '+ss.getUrl());}
+
+function enrichmentReminder(){const folder=DriveApp.getFolderById(FOLDER_ID);var taxCount=0,venCount=0,taxUrl='',venUrl='';var taxIter=folder.getFilesByName(TAXONOMY_GAP_SHEET_NAME);if(taxIter.hasNext()){var taxFile=taxIter.next();taxUrl=taxFile.getUrl();var taxSheet=SpreadsheetApp.openById(taxFile.getId()).getSheets()[0];var taxData=taxSheet.getDataRange().getValues();if(taxData.length>1&&String(taxData[1][0]||'').indexOf('(no unmapped tags')===-1)taxCount=taxData.length-1;}var venIter=folder.getFilesByName(VENUE_GAP_SHEET_NAME);if(venIter.hasNext()){var venFile=venIter.next();venUrl=venFile.getUrl();var venSheet=SpreadsheetApp.openById(venFile.getId()).getSheets()[0];var venData=venSheet.getDataRange().getValues();if(venData.length>1&&String(venData[1][0]||'').indexOf('(no ')===0)venCount=0;else if(venData.length>1)venCount=venData.length-1;}if(taxCount<REMINDER_THRESHOLD&&venCount<REMINDER_THRESHOLD){Logger.log('enrichmentReminder: below threshold, no email');return;}var subject='Bay Shows: enrichment review needed ('+taxCount+' tags, '+venCount+' venues)';var body='Time for a Bay Shows enrichment review.\n\n'+taxCount+' unmapped scene tags'+(taxCount>=REMINDER_THRESHOLD?' (over threshold)':'')+'\n'+venCount+' unclassified venues'+(venCount>=REMINDER_THRESHOLD?' (over threshold)':'')+'\n\n'+(taxUrl?'Taxonomy todo: '+taxUrl+'\n':'')+(venUrl?'Venues todo: '+venUrl+'\n':'');var email=Session.getActiveUser().getEmail();if(!email){Logger.log('enrichmentReminder: no email available');return;}MailApp.sendEmail(email,subject,body);Logger.log('enrichmentReminder: email sent to '+email);}
+
+function setupReminderTrigger(){ScriptApp.getProjectTriggers().forEach(function(t){if(t.getHandlerFunction()==='enrichmentReminder'||t.getHandlerFunction()==='_enrichmentReminderDailyCheck')ScriptApp.deleteTrigger(t);});ScriptApp.newTrigger('_enrichmentReminderDailyCheck').timeBased().atHour(9).nearMinute(0).everyDays(1).inTimezone('America/Los_Angeles').create();Logger.log('setupReminderTrigger: installed');}
+function _enrichmentReminderDailyCheck(){if(new Date().getDate()!==1)return;enrichmentReminder();}
+
+function validRegions(){const regions=[''];REGION_MAP.forEach(function(entry){regions.push(entry[1]);});return regions;}
+
+const REGION_MAP = [
+  [['san francisco','sf','soma','mission','castro','haight','richmond district','sunset','noe valley','fillmore','tenderloin','south of market'],'SF'],
+  [['oakland','berkeley','alameda','emeryville','el cerrito','richmond','albany','kensington','piedmont','castro valley','san lorenzo','hayward','fremont','san leandro','union city','newark','livermore','pleasanton','dublin','concord','walnut creek','pleasant hill','antioch','pittsburg','brentwood','orinda','moraga','lafayette'],'East Bay'],
+  [['san jose','palo alto','sunnyvale','campbell','santa clara','milpitas','cupertino','los altos','mountain view','menlo park','redwood city','stanford','san mateo','woodside','los gatos','morgan hill','gilroy','milpitas','saratoga'],'Peninsula/South Bay'],
+  [['marin','novato','sebastopol','santa rosa','petaluma','san rafael','corte madera','mill valley','sausalito','bolinas','fairfax','san anselmo','tiburon','inverness'],'North Bay'],
+  [['sacramento','west sacramento','davis','folsom','roseville','elk grove','rancho cordova'],'Sacramento'],
+  [['santa cruz','capitola'],'Santa Cruz'],
+  [['fresno'],'Fresno'],
+  [['chico'],'Chico'],
+  [['american canyon','napa','sonoma'],'Napa/Sonoma'],
+  [['modesto','stockton','turlock'],'Central Valley'],
+  [['los angeles','long beach'],'Los Angeles'],
+];
+
+// ─── Web App endpoints ────────────────────────────────────────────────────────
+function doGet(e){try{const text=readJsonFile(OUTPUT_DOC_NAME);if(!text)return ContentService.createTextOutput(JSON.stringify({error:'bay_shows_merged not found'})).setMimeType(ContentService.MimeType.JSON);return ContentService.createTextOutput(text).setMimeType(ContentService.MimeType.JSON);}catch(err){return ContentService.createTextOutput(JSON.stringify({error:err.toString()})).setMimeType(ContentService.MimeType.JSON);}}
+
+function doPost(e){try{var body;try{body=JSON.parse(e.postData.contents);}catch(pe){return jsonResponse({ok:false,error:'Invalid JSON'});}var token=body.token;if(!token)return jsonResponse({ok:false,error:'Missing auth token'});var tokenRes;try{tokenRes=UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?access_token='+encodeURIComponent(token),{muteHttpExceptions:true});}catch(fe){return jsonResponse({ok:false,error:'Token verification failed'});}if(tokenRes.getResponseCode()!==200)return jsonResponse({ok:false,error:'Invalid or expired token'});var tokenInfo;try{tokenInfo=JSON.parse(tokenRes.getContentText());}catch(te){return jsonResponse({ok:false,error:'Token parse error'});}var submitterEmail=(tokenInfo.email||'').toLowerCase().trim();if(!submitterEmail)return jsonResponse({ok:false,error:'Could not determine submitter email'});if(!isEmailAllowed(submitterEmail))return jsonResponse({ok:false,error:'Not authorized.'});var type=(body.type||'add').toLowerCase().trim();if(['add','edit','cancel'].indexOf(type)===-1)return jsonResponse({ok:false,error:'Invalid type: must be add, edit, or cancel'});var ev=body.event||{};if(type==='add'&&!ev.d&&(!ev.a&&!ev.v))return jsonResponse({ok:false,error:'Missing required fields for add: date + artist or venue'});if((type==='edit'||type==='cancel')&&!ev.event_id)return jsonResponse({ok:false,error:'Missing event_id for '+type});var id='uc-'+type+'-'+formatLocalDate(new Date())+'-'+Utilities.getUuid().substring(0,8);var now=new Date().toISOString();appendUserChange({type:type,event_id:type==='add'?id:String(ev.event_id||'').trim(),d:String(ev.d||'').trim(),v:String(ev.v||'').trim(),a:String(ev.a||'').trim(),t:String(ev.t||'').trim(),tStart:String(ev.tStart||'').trim(),tEnd:String(ev.tEnd||'').trim(),g:String(ev.g||'').trim(),p:String(ev.p||'').trim(),age:String(ev.age||'').trim(),lk:String(ev.lk||'').trim(),n:String(ev.n||'').trim().substring(0,500),submittedBy:submitterEmail,submittedAt:now,approved:'TRUE',rebuilt:''});Logger.log('doPost: '+type+' from '+submitterEmail+(type==='add'?' id='+id:' target='+ev.event_id)+(ev.a?' artist='+ev.a:'')+(ev.v?' venue='+ev.v:''));return jsonResponse({ok:true,id:id,type:type,submittedBy:submitterEmail});}catch(globalErr){Logger.log('doPost: unexpected error: '+globalErr);return jsonResponse({ok:false,error:'Server error: '+globalErr.message});}}
+
+function jsonResponse(obj){return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);}
+
+function isEmailAllowed(email){var folder=DriveApp.getFolderById(FOLDER_ID);var iter=folder.getFilesByName(ALLOWLIST_SHEET_NAME);if(!iter.hasNext()){Logger.log('WARNING: '+ALLOWLIST_SHEET_NAME+' not found');return false;}var sheet=SpreadsheetApp.openById(iter.next().getId()).getSheets()[0];var data=sheet.getDataRange().getValues();var norm=email.toLowerCase().trim();for(var i=1;i<data.length;i++){if(String(data[i][0]||'').toLowerCase().trim()===norm)return true;}return false;}
+
+function appendUserChange(ev){var folder=DriveApp.getFolderById(FOLDER_ID);var iter=folder.getFilesByName(USER_CHANGES_SHEET_NAME);var ss;if(iter.hasNext()){ss=SpreadsheetApp.openById(iter.next().getId());}else{Logger.log('appendUserChange: sheet not found — auto-creating.');ss=SpreadsheetApp.create(USER_CHANGES_SHEET_NAME);var file=DriveApp.getFileById(ss.getId());folder.addFile(file);try{DriveApp.getRootFolder().removeFile(file);}catch(e){}ss.getSheets()[0].appendRow(USER_CHANGES_COLS);ss.getSheets()[0].setFrozenRows(1);}var sheet=ss.getSheets()[0];sheet.appendRow(USER_CHANGES_COLS.map(function(col){return ev[col]!==undefined?ev[col]:'';}));}
+
+function loadUserChanges(today){var folder=DriveApp.getFolderById(FOLDER_ID);var iter=folder.getFilesByName(USER_CHANGES_SHEET_NAME);if(!iter.hasNext()){Logger.log('loadUserChanges: '+USER_CHANGES_SHEET_NAME+' not found');
+return{adds:[],edits:{},cancels:{},sheet:null,rowMap:{}};}
+var sheet=SpreadsheetApp.openById(iter.next().getId()).getSheets()[0];
+var data=sheet.getDataRange().getValues();if(data.length<2)
+return{adds:[],edits:{},cancels:{},sheet:sheet,rowMap:{}};
+var header=data[0].map(function(h){return String(h).trim();});
+var idxOf=function(col){return header.indexOf(col);};
+function sheetDate(val){if(!(val instanceof Date))return String(val||'').trim();
+var mm=String(val.getMonth()+1).padStart(2,'0'),dd=String(val.getDate()).padStart(2,'0');
+return val.getFullYear()+'-'+mm+'-'+dd;}
+function sheetTime(val){
+  if(!(val instanceof Date))return String(val||'').trim();
+  var h=val.getHours(),m=val.getMinutes(),ampm=h>=12?'pm':'am',h12=h%12||12;return h12+(m?':'+String(m).padStart(2,'0'):'')+ampm;}
+  var adds=[],edits={},cancels={},rowMap={}, skippedPast=0;
+  for(var i=1;i<data.length;i++){var row=data[i];var approvedRaw=row[idxOf('approved')];var approved=(approvedRaw===true||String(approvedRaw||'').trim().toUpperCase()==='TRUE');if(!approved)continue;var type=String(row[idxOf('type')]||'add').trim().toLowerCase();var rebuiltRaw=row[idxOf('rebuilt')];var rebuilt=sheetDate(rebuiltRaw);var pending=!rebuilt;var submittedBy=String(row[idxOf('submittedBy')]||'').trim();var submittedAt=String(row[idxOf('submittedAt')]||'').trim();rowMap[i+1]=true;if(type==='add'){var date=sheetDate(row[idxOf('d')]);if(!date||date<today)continue;var artistRaw=String(row[idxOf('a')]||'').trim();var bands=artistRaw?artistRaw.split(/\s*[,\/+]\s*/).map(function(s){return s.trim();}).filter(Boolean):[];var stableId=String(row[idxOf('event_id')]||'').trim()||('uc-add-'+i);adds.push({date:date,venue:String(row[idxOf('v')]||'').trim(),bands:bands,t:sheetTime(row[idxOf('t')]),tStart:sheetTime(row[idxOf('tStart')]),tEnd:sheetTime(row[idxOf('tEnd')]),meta:(row[idxOf('p')]?'Price: '+row[idxOf('p')]+'. ':'')+(row[idxOf('age')]?row[idxOf('age')]+'. ':'')+(row[idxOf('n')]?row[idxOf('n')]:''),lk:String(row[idxOf('lk')]||'').trim(),lk_label:'',_source:'community',_submittedBy:submittedBy,_communityId:stableId,_communityGenre:String(row[idxOf('g')]||'').trim(),_pending:pending});
+} else if (type === 'edit') {
+  var eid = String(row[idxOf('event_id')]||'').trim();
+  if (!eid) continue;
+  // Skip edits targeting system-generated event IDs whose date is already past.
+  // (uc-* IDs embed submission date, not event date — exempt from this filter.)
+  if (!/^uc-/.test(eid)) {
+    var idDateM = eid.match(/-(\d{4}-\d{2}-\d{2})-/);
+    if (idDateM && idDateM[1] < today) { skippedPast++; continue; }
+  }
+  var fields={};var fmap={d:'d',v:'v',a:'a',t:'t',tStart:'tStart',tEnd:'tEnd',g:'g',p:'p',age:'age',lk:'lk',n:'n'};Object.keys(fmap).forEach(function(col){var val=row[idxOf(col)];var str=(col==='t'||col==='tStart'||col==='tEnd')?sheetTime(val):(col==='d'?sheetDate(val):String(val||'').trim());if(str)fields[fmap[col]]=str;});if(Object.keys(fields).length===0)continue;edits[eid]={fields:fields,submittedBy:submittedBy,submittedAt:submittedAt,rowIndex:i+1,pending:pending};
+  } else if (type === 'cancel') {
+  var cid = String(row[idxOf('event_id')]||'').trim();
+  if (!cid) continue;
+  if (!/^uc-/.test(cid)) {
+    var cidDateM = cid.match(/-(\d{4}-\d{2}-\d{2})-/);
+    if (cidDateM && cidDateM[1] < today) { skippedPast++; continue; }
+  }
+    cancels[cid]={submittedBy:submittedBy,submittedAt:submittedAt,rowIndex:i+1,pending:pending};}}
+    Logger.log('loadUserChanges: ' + adds.length + ' adds, ' + Object.keys(edits).length +
+  ' edits, ' + Object.keys(cancels).length + ' cancels' +
+  (skippedPast ? ' (' + skippedPast + ' past-date edits/cancels skipped)' : ''));
+    return{adds:adds,edits:edits,cancels:cancels,sheet:sheet,rowMap:rowMap};}
+
+function testLoadUserChanges(){var today=formatLocalDate(new Date());var result=loadUserChanges(today);Logger.log('adds: '+result.adds.length);result.adds.forEach(function(ev){Logger.log('id='+ev._communityId+' | artist='+ev.bands.join(',')+' | venue='+ev.venue);});Logger.log('edits: '+Object.keys(result.edits).length);Logger.log('cancels: '+Object.keys(result.cancels).length);}
+
+function applyUserChanges(appEvents, edits, cancels) {
+  var editCount = 0, cancelCount = 0;
+  var editMatched = {}, cancelMatched = {};
+
+  appEvents.forEach(function(ev) {
+    var id = ev.id;
+    if (cancels[id]) {
+      ev._cancelled    = true;
+      ev._cancelledBy  = cancels[id].submittedBy;
+      ev._cancelPending = cancels[id].pending;
+      cancelCount++;
+      cancelMatched[id] = true;
+    }
+    if (edits[id]) {
+      var f = edits[id].fields;
+      if (f.d)   ev.d      = f.d;
+      if (f.v)   ev.v      = f.v;
+      if (f.a)   ev.a      = f.a.split(/\s*,\s*/).map(function(s) { return s.trim(); }).filter(Boolean);
+      if (f.t)   ev.t      = f.t;
+      if (f.tStart) ev.t_show = f.tStart;
+      if (f.tEnd)   ev.te  = f.tEnd;
+      if (f.g)   ev.g      = [f.g];
+      if (f.p)   ev.p      = f.p;
+      if (f.age) ev.age    = f.age;
+      if (f.lk)  ev.lk     = f.lk;
+      if (f.n)   ev.n      = [f.n];
+      ev._edited    = true;
+      ev._editedBy  = edits[id].submittedBy;
+      ev._editPending = edits[id].pending;
+      editCount++;
+      editMatched[id] = true;
+    }
+  });
+
+  // Log unmatched edits — these are silently dropped without this
+  Object.keys(edits).forEach(function(id) {
+    if (!editMatched[id]) {
+      Logger.log('applyUserChanges: UNMATCHED edit — event_id="' + id +
+                 '" submitted by ' + edits[id].submittedBy +
+                 ' on ' + edits[id].submittedAt +
+                 '. Event not found in merged set — wrong ID, past event, or source no longer listing.');
+    }
+  });
+
+  // Log unmatched cancels
+  Object.keys(cancels).forEach(function(id) {
+    if (!cancelMatched[id]) {
+      Logger.log('applyUserChanges: UNMATCHED cancel — event_id="' + id +
+                 '" submitted by ' + cancels[id].submittedBy +
+                 '. Event not found in merged set — wrong ID or already gone.');
+    }
+  });
+
+  Logger.log('applyUserChanges: ' + editCount + ' edits applied, ' + cancelCount + ' cancels applied');
+}
+
+function stampRebuiltDates(sheet,today){if(!sheet){Logger.log('stampRebuiltDates: no sheet reference, skipping');return;}var data=sheet.getDataRange().getValues();var header=data[0].map(function(h){return String(h).trim();});var rebuiltColIdx=header.indexOf('rebuilt'),approvedColIdx=header.indexOf('approved');if(rebuiltColIdx<0){Logger.log('stampRebuiltDates: rebuilt column not found');return;}var updates=0;for(var i=1;i<data.length;i++){var approvedRaw=data[i][approvedColIdx];var approved=(approvedRaw===true||String(approvedRaw||'').trim().toUpperCase()==='TRUE');if(!approved)continue;var existing=data[i][rebuiltColIdx];var existingStr=(existing instanceof Date)?formatLocalDate(existing):String(existing||'').trim();if(!existingStr){sheet.getRange(i+1,rebuiltColIdx+1).setValue(today);updates++;}}Logger.log('stampRebuiltDates: stamped '+updates+' rows with '+today);}
+
+function setupUserChangesSheet(){var folder=DriveApp.getFolderById(FOLDER_ID);var iter=folder.getFilesByName(USER_CHANGES_SHEET_NAME);if(iter.hasNext()){Logger.log('setupUserChangesSheet: '+USER_CHANGES_SHEET_NAME+' already exists — skipped');return;}var ss=SpreadsheetApp.create(USER_CHANGES_SHEET_NAME);var file=DriveApp.getFileById(ss.getId());folder.addFile(file);try{DriveApp.getRootFolder().removeFile(file);}catch(e){}var sheet=ss.getSheets()[0];sheet.appendRow(USER_CHANGES_COLS);styleHeader(sheet,USER_CHANGES_COLS.length);sheet.setFrozenRows(1);var validGenres=Object.values(SG2G).filter(function(v,i,a){return a.indexOf(v)===i;}).sort();var typeColIdx=USER_CHANGES_COLS.indexOf('type')+1,genreColIdx=USER_CHANGES_COLS.indexOf('g')+1,approvedColIdx=USER_CHANGES_COLS.indexOf('approved')+1;sheet.getRange(2,typeColIdx,1000,1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(['add','edit','cancel'],true).setAllowInvalid(false).build());sheet.getRange(2,genreColIdx,1000,1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(validGenres,true).setAllowInvalid(true).build());sheet.getRange(2,approvedColIdx,1000,1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(['TRUE','FALSE'],true).build());var widths={type:70,event_id:260,d:100,v:200,a:250,t:80,tStart:80,tEnd:80,g:150,p:80,age:70,lk:220,n:260,submittedBy:200,submittedAt:180,approved:80,rebuilt:100};USER_CHANGES_COLS.forEach(function(col,i){sheet.setColumnWidth(i+1,widths[col]||120);});Logger.log('setupUserChangesSheet: created '+USER_CHANGES_SHEET_NAME+' ('+ss.getUrl()+')');}
+
+function migrateFromCommunitySheet(){var folder=DriveApp.getFolderById(FOLDER_ID);var srcIter=folder.getFilesByName(COMMUNITY_SHEET_NAME);if(!srcIter.hasNext()){Logger.log('migrateFromCommunitySheet: '+COMMUNITY_SHEET_NAME+' not found — nothing to migrate');return;}var srcSheet=SpreadsheetApp.openById(srcIter.next().getId()).getSheets()[0];var srcData=srcSheet.getDataRange().getValues();if(srcData.length<2){Logger.log('migrateFromCommunitySheet: no data rows in '+COMMUNITY_SHEET_NAME);return;}var srcHeader=srcData[0].map(function(h){return String(h).trim();});function srcIdx(col){return srcHeader.indexOf(col);}var dstIter=folder.getFilesByName(USER_CHANGES_SHEET_NAME);if(!dstIter.hasNext()){Logger.log('migrateFromCommunitySheet: '+USER_CHANGES_SHEET_NAME+' not found — run setupUserChangesSheet() first');return;}var dstSheet=SpreadsheetApp.openById(dstIter.next().getId()).getSheets()[0];var migrated=0;for(var i=1;i<srcData.length;i++){var row=srcData[i];var approvedRaw=row[srcIdx('approved')];var approved=(approvedRaw===true||String(approvedRaw||'').trim().toUpperCase()==='TRUE');var newRow=USER_CHANGES_COLS.map(function(col){switch(col){case 'type':return 'add';case 'event_id':return '';case 'd':return row[srcIdx('d')]||'';case 'v':return row[srcIdx('v')]||'';case 'a':return row[srcIdx('a')]||'';case 't':return row[srcIdx('t')]||'';case 'tStart':return '';case 'tEnd':return '';case 'g':return row[srcIdx('g')]||'';case 'p':return row[srcIdx('p')]||'';case 'age':return row[srcIdx('age')]||'';case 'lk':return row[srcIdx('lk')]||'';case 'n':return row[srcIdx('n')]||'';case 'submittedBy':return row[srcIdx('submittedBy')]||'';case 'submittedAt':return row[srcIdx('submittedAt')]||'';case 'approved':return approved?'TRUE':'FALSE';case 'rebuilt':return '';default:return '';}});dstSheet.appendRow(newRow);migrated++;}Logger.log('migrateFromCommunitySheet: migrated '+migrated+' rows. '+COMMUNITY_SHEET_NAME+' is unchanged.');}
+
+// ─── buildBayShows (v2.24) ────────────────────────────────────────────────────
+// MB enrichment removed — build reads mbCache only, never writes.
+// All MB lookups run in backfillMusicBrainz() on its own 4-hour trigger.
+function buildBayShows() {
+  const today = formatLocalDate(new Date());
+  Logger.log('buildBayShows v2.24 start ' + today);
+
+  // 1. Fetch sources
+  const rlHtml        = fetchUrl(RL_URL);
+  const hzHtml        = fetchUrl(HZ_URL);
+  const yoshisHtml    = fetchUrl(YOSHIS_URL);
+  const paramountHtml = fetchUrl(PARAMOUNT_URL);
+  const tmEvents      = TM_API_KEY ? fetchTicketmaster() : null;
+  const sgEvents      = SG_API_KEY ? fetchSeatgeek()     : null;
+  const ebEvents      = EB_API_KEY ? fetchEventbrite()   : null;
+  const eventimEvents = fetchEventim();
+  const diceEvents    = fetchDice();
+  const sjzEvents = fetchSjzFest();
+
+  // 1b. Log fetch results explicitly (v2.23)
+  Logger.log('fetchUrl results: ' +
+    'rl='       + (rlHtml        ? rlHtml.length        + 'b' : 'FAIL') +
+    ' hz='      + (hzHtml        ? hzHtml.length        + 'b' : 'FAIL') +
+    ' yoshis='  + (yoshisHtml    ? yoshisHtml.length    + 'b' : 'FAIL') +
+    ' paramount='+(paramountHtml ? paramountHtml.length + 'b' : 'FAIL'));
+
+  if (!rlHtml && !hzHtml) { Logger.log('Both primary fetches failed – aborting'); return; }
+
+  // 2. Parse primary sources
+  const rlRaw        = rlHtml        ? consolidateRiotlist(parseRiotlist(rlHtml))         : [];
+  const hzParsed     = hzHtml        ? parse19hz(hzHtml)             : { oneOff: [], recurring: [] };
+  const yoshisRaw    = yoshisHtml    ? parseYoshis(yoshisHtml)       : [];
+  const paramountRaw = paramountHtml ? parseParamount(paramountHtml) : [];
+  if (paramountHtml && paramountHtml.length > 10000 && paramountRaw.length === 0) {
+    Logger.log('WARNING: parseParamount returned 0 events despite ' +
+               paramountHtml.length + 'b of content — site HTML structure ' +
+               'may have changed. Check <article class="event"> selector.');
+  }
+  const tmRaw        = tmEvents      ? tmEvents : [];
+  const sgRaw        = sgEvents      ? sgEvents : [];
+  const hzRaw        = hzParsed.oneOff;
+  const ebRaw        = ebEvents      ? ebEvents      : [];
+  const eventimRaw   = eventimEvents ? eventimEvents : [];
+  const diceRaw      = diceEvents    ? diceEvents    : [];
+
+  // 2b. Load user changes
+  const userChanges  = loadUserChanges(today);
+  const communityRaw = userChanges.adds;
+
+  Logger.log('Parsed rl:' + rlRaw.length + ' hz:' + hzRaw.length + ' hz-rec:' + hzParsed.recurring.length +
+    ' yoshis:' + yoshisRaw.length + ' paramount:' + paramountRaw.length +
+    ' tm:' + tmRaw.length + ' sg:' + sgRaw.length +
+    ' eb:' + ebRaw.length + ' eventim:' + eventimRaw.length +
+    ' dice:' + diceRaw.length +
+    ' adds:' + communityRaw.length +
+    ' edits:' + Object.keys(userChanges.edits).length +
+    ' cancels:' + Object.keys(userChanges.cancels).length)+
+    ' sjz:' + sjzEvents.length ;
+
+  // 3. Load metadata, caches, registries
+  const meta           = loadMeta();
+  const mbCache        = loadMbCache();    // READ-ONLY in v2.22
+  const venueRegistry  = loadVenueRegistry();
+  const recurringStore = loadRecurring();
+  const overrides      = loadOverrides();
+  const taxonomy       = loadTaxonomy();
+
+  // 3b. Resolve Eventbrite DJ/live flags against MB cache
+  ebApplyDjFlags(ebRaw, mbCache);
+
+  // 4. Recurring lifecycle
+  updateRecurringStore(recurringStore, hzParsed.recurring, today);
+  const recurringExpanded = expandRecurring(recurringStore, today);
+
+  // 5. Merge all sources
+  const hzAll       = hzRaw.concat(recurringExpanded);
+  const allVenueRaw = yoshisRaw.concat(paramountRaw)
+                             .concat(tmRaw)
+                             .concat(sgRaw)
+                             .concat(ebRaw)
+                             .concat(eventimRaw)
+                             .concat(diceRaw)
+                             .concat(sjzEvents);
+  const merged      = mergeEvents(rlRaw, hzAll, today, meta, allVenueRaw, communityRaw);
+  Logger.log('Merged: ' + merged.length + ' events');
+
+  // 6. Persist metadata + recurring store
+  pruneAndSaveMeta(meta);
+  saveRecurring(recurringStore);
+
+  // 7. Classify (reads mbCache; does NOT write)
+  const appEvents = merged.map(function(ev) {
+    return classifyEvent(ev, meta, mbCache, venueRegistry, overrides, taxonomy);
+  });
+
+  // 7b. Apply user edits and cancellations
+  applyUserChanges(appEvents, userChanges.edits, userChanges.cancels);
+
+  // MB enrichment removed from buildBayShows in v2.22.
+  // All lookups run in backfillMusicBrainz() on its own 4-hour trigger.
+
+  // 8. Filter + sort
+  // Count drops explicitly so the merged→written delta is traceable in logs.
+  var pastCount      = appEvents.filter(function(ev) { return ev.d < today; }).length;
+  var cancelledCount = appEvents.filter(function(ev) { return ev.d >= today && ev._cancelled; }).length;
+  const future = appEvents.filter(function(ev) { return ev.d >= today && !ev._cancelled; });
+  Logger.log('buildBayShows: ' + appEvents.length + ' classified → ' +
+             pastCount + ' past-date + ' + cancelledCount + ' cancelled removed → ' +
+             future.length + ' final events');
+  future.sort(function(a, b) {
+    if (a.d !== b.d) return a.d < b.d ? -1 : 1;
+    return (a.v || '').localeCompare(b.v || '');
+  });
+
+// 9. Write venues meta
+  const venuesMeta = buildVenuesMeta(venueRegistry);
+  _trashGoogleDocIfExists(VENUES_META_DOC_NAME);
+  writeJsonFile(VENUES_META_DOC_NAME, JSON.stringify({
+    _meta: { built_at: new Date().toISOString(), venue_count: Object.keys(venuesMeta).length },
+    venues: venuesMeta
+  }));
+
+  // 10. Write merged events
+  const payload = JSON.stringify({
+    _meta: {
+      built_at:         new Date().toISOString(),
+      event_count:      future.length,
+      rl_raw:           rlRaw.length,
+      hz_raw:           hzRaw.length,
+      hz_recurring:     recurringExpanded.length,
+      yoshis_raw:       yoshisRaw.length,
+      paramount_raw:    paramountRaw.length,
+      ticketmaster_raw: tmRaw.length,
+      seatgeek_raw:     sgRaw.length,
+      eventbrite_raw:   ebRaw.length,
+      eventim_raw:      eventimRaw.length,
+      dice_raw:         diceRaw.length,
+      user_adds:        communityRaw.length,
+      user_edits:       Object.keys(userChanges.edits).length,
+      user_cancels:     Object.keys(userChanges.cancels).length,
+    },
+    artistLinks: buildArtistLinksMap(mbCache, future),
+    events: future,
+  });
+  writeJsonFile(OUTPUT_DOC_NAME, payload);
+  Logger.log('Done. Wrote ' + future.length + ' events (' + payload.length + ' chars)');
+
+  // 11. Stamp rebuilt dates on processed user changes rows
+  stampRebuiltDates(userChanges.sheet, today);
+
+  // 12. Write taxonomy JSON
+  writeTaxonomyJSON();
+}
+
+function buildVenuesMeta(venueRegistry){var meta={};Object.keys(venueRegistry).forEach(function(key){var entry=venueRegistry[key];if(!entry||!entry.location)return;var loc=entry.location;if(!loc.address&&!loc.lat)return;meta[key]={address:loc.address||'',city:loc.city||'',state:loc.state||'',zip:loc.zip||'',lat:loc.lat||null,lng:loc.lng||null,region:entry.regionOverride||'',website:entry.website||''};});return meta;}
+
+// ─── mergeEvents ─────────────────────────────────────────────────────────────
+// Only change vs v2.24: venue-source events (TM/SG/EB/Eventim/Dice/…) are now also
+// dropped when a 19hz event exists for the same date|venue|first-act. Without this,
+// adding Castro to TM_VENUES duplicates the 19hz-sourced Castro shows (STS9 etc.).
+function mergeEvents(rlRaw,hzRaw,today,meta,allVenueRaw,communityRaw){
+  const rlIndex={};
+  rlRaw.forEach(function(ev){rlIndex[ev.date+'|'+venueSlug(ev.venue)]=ev;updateMeta(meta,metaKey('rl',ev),ev,today);});
+  const out=rlRaw.slice();
+  var hzIndex={};
+  hzRaw.forEach(function(ev){
+    const parsed=parse19hzTitle(ev.title);
+    const matchKey=ev.date+'|'+venueSlug(parsed.venue);
+    if(!rlIndex[matchKey]){
+      ev._parsed=parsed;out.push(ev);
+      hzIndex[ev.date+'|'+venueSlug(parsed.venue)+'|'+slug((parsed.artists||[''])[0]||'').substring(0,15)]=true;
+    }else{
+      const rlEv=rlIndex[matchKey];
+      if(!rlEv.lk&&ev.lk)rlEv.lk=ev.lk;
+      if(!rlEv._hzPromoter&&(ev.promoter||ev.area))rlEv._hzPromoter=ev.promoter||ev.area;
+      if(!rlEv._hzTags&&parsed.genres&&parsed.genres.length)rlEv._hzTags=parsed.genres;
+    }
+    updateMeta(meta,metaKey('hz',ev),ev,today);
+  });
+  var venueIndex={},hzDupes=0;
+  function addVenueEvent(ev){
+    var key=ev.date+'|'+venueSlug(ev.venue)+'|'+slug((ev.bands||[''])[0]).substring(0,15);
+    if(rlIndex[ev.date+'|'+venueSlug(ev.venue)])return;
+    if(hzIndex[key]){hzDupes++;return;}
+    if(venueIndex[key])return;
+    venueIndex[key]=true;updateMeta(meta,metaKey('rl',ev),ev,today);out.push(ev);
+  }
+  (allVenueRaw||[]).forEach(addVenueEvent);
+  if(hzDupes)Logger.log('mergeEvents: '+hzDupes+' venue-source events dropped as 19hz duplicates');
+  var allIndex={};
+  out.forEach(function(ev){
+    var v=ev._parsed?ev._parsed.venue:(ev.venue||'');
+    var b=ev._parsed?((ev._parsed.artists||[])[0]||''):((ev.bands||[])[0]||'');
+    allIndex[ev.date+'|'+venueSlug(v)+'|'+slug(b).substring(0,15)]=true;
+    allIndex[ev.date+'|'+venueSlug(v)]=true;
+  });
+  (communityRaw||[]).forEach(function(ev){
+    var vSlug=venueSlug(ev.venue||''),bSlug=slug((ev.bands||[''])[0]||'').substring(0,15);
+    if(allIndex[ev.date+'|'+vSlug])return;
+    var key=ev.date+'|'+vSlug+'|'+bSlug;
+    if(allIndex[key])return;
+    allIndex[key]=true;updateMeta(meta,'comm|'+ev.date+'|'+vSlug+'|'+bSlug,ev,today);out.push(ev);
+  });
+  assignEventIds(out);
+  return out;
+}
+
+function assignEventIds(events){var counts={};events.forEach(function(ev){var source=ev._parsed?'19hz':'riotlist',venue=ev._parsed?ev._parsed.venue:(ev.venue||'');var base=source+'-'+ev.date+'-'+venueSlug(venue);counts[base]=(counts[base]||0)+1;ev._idBase=base;ev._idSource=source;});events.forEach(function(ev){var needsTB=counts[ev._idBase]>1,fb='';if(needsTB){if(ev._parsed)fb=(ev._parsed.artists&&ev._parsed.artists[0])||'';else fb=(ev.bands&&ev.bands[0])||'';}ev._id=eventId(ev._idSource,ev.date,ev._parsed?ev._parsed.venue:(ev.venue||''),fb,needsTB);delete ev._idBase;delete ev._idSource;});}
+
+function eventId(source, date, venue, firstBand, needsTiebreaker) {
+  var base = source + '-' + date + '-' + venueSlug(venue);
+  return needsTiebreaker ? base + '--' + artistSlug(firstBand || 'unknown') : base;
+}
+
+function metaKey(source,ev){if(source==='rl'){const fb=(ev.bands&&ev.bands[0])?ev.bands[0]:'';return'rl|'+ev.date+'|'+venueSlug(ev.venue)+'|'+slug(fb).substring(0,20);}return'hz|'+ev.date+'|'+slug(ev.title).substring(0,40);}
+function updateMeta(meta,key,ev,today){const fp=JSON.stringify(ev).substring(0,200);if(!meta.events[key]){meta.events[key]={da:today,dm:today,fp:fp};}else if(meta.events[key].fp!==fp){meta.events[key].dm=today;meta.events[key].fp=fp;}}
+
+// ─── buildEventLinks ─────────────────────────────────────────────────────────
+// NEW: Routes a raw URL to the correct structured slot based on source and
+// URL content. Returns an object with only the non-empty slots populated.
+//
+// Slot priority (highest → lowest for the flat `lk` fallback):
+//   ticket  — first-party box office (TM, EB, Eventim, 19hz ticket heuristic,
+//              community)
+//   resale  — secondary/resale market (SeatGeek)
+//   venue   — venue's own event page (Yoshi's, Paramount direct scrapes)
+//   promoter— promoter page or non-ticket 19hz link
+var TICKET_DOMAINS=[
+  'ticketmaster','axs.com','eventbrite','seatgeek','dice.fm','tixr.com',
+  'eventim','ticketweb','showclix','holdmyticket','universe.com',
+  'tickets.com','ticketfly','bandsintown',
+];
+function isTicketUrl(url){
+  if(!url)return false;
+  var u=url.toLowerCase();
+  for(var i=0;i<TICKET_DOMAINS.length;i++){if(u.indexOf(TICKET_DOMAINS[i])!==-1)return true;}
+  return false;
+}
+ 
+function buildEventLinks(source,rawUrl){
+  var links={};
+  if(!rawUrl)return links;
+  var url=rawUrl.trim();
+  if(!url)return links;
+ 
+  if(source==='yoshis'||source==='paramount'){
+    links.venue=url;
+  } else if(source==='sg'){
+    links.resale=url;
+  } else if(source==='tm'||source==='eb'||source==='eventim'){
+    links.ticket=url;
+  } else if(source==='19hz'){
+    // 19hz links are ambiguous — route by URL content.
+    // Known ticket domains → ticket; anything else (Facebook event,
+    // promoter site, venue page) → promoter.
+    if(isTicketUrl(url))links.ticket=url;
+    else links.promoter=url;
+  } else {
+    // community, riotlist (future), any merged hz lk on an rl record.
+    // Prefer ticket slot; if URL looks non-ticket treat as promoter.
+    if(isTicketUrl(url)||source==='community')links.ticket=url;
+    else links.promoter=url;
+  }
+  return links;
+}
+
+function inferEventType(rawTitle, artists, venue, ev) {
+  var tl = (rawTitle || '').toLowerCase();
+  var vl = (venue || '').toLowerCase();
+  if (/\blate\s+night\s+clubbing\b/i.test(tl)) return 'dj';
+  if (ev._isSports) return 'sports';
+
+  // Comedy venue → always comedy
+  for (var i = 0; i < COMEDY_VENUES.length; i++) {
+    if (vl.indexOf(COMEDY_VENUES[i]) !== -1) return 'comedy';
+  }
+  // Comedy keywords in title
+  // Note: "improv" alone is excluded — too many jazz false positives
+  if (/\bcomedy\b|\bcomedian\b|\bstand.?up\b|\bimprov comedy\b|\bcomic\b/.test(tl)) return 'comedy';
+
+  // Film venue → always film
+  for (var i = 0; i < FILM_VENUES.length; i++) {
+    if (vl.indexOf(FILM_VENUES[i]) !== -1) return 'film';
+  }
+  if (/\bfilm\b|\bscreening\b|\bdocumentary\b/.test(tl)) return 'film';
+
+  if (/happy\s+hour/.test(tl)) return 'happy_hour';
+
+  if (/karaoke/.test(tl)) {
+    var firstArtist = ((artists || [])[0] || '').toLowerCase();
+    if (!artists || artists.length <= 1 || /karaoke/.test(firstArtist)) return 'karaoke';
+  }
+
+  // Non-show events → 'other'
+  var fullTitle = ((rawTitle + ' ' + (artists || []).join(' ')).toLowerCase());
+  if (/\brecord\s+swap\b/i.test(fullTitle))                     return 'other';
+  if (/\bmembership\s+meeting\b/i.test(fullTitle))               return 'other';
+  if (/\bmeet\s*[&and]+\s*greet\b/i.test(fullTitle))            return 'other';
+  if (/\bvip\s+(?:experience|package|lounge)\b/i.test(fullTitle)) return 'other';
+  if (/\bpre[\s-]show\s+vip\b/i.test(fullTitle))                return 'other';
+  if (/\bphoto\s+opportunity\b.*ticket\s+not\s+included/i.test(fullTitle)) return 'other';
+
+  // Dance night / dance party → dj
+  if (/\bdance\s+(night|party)\b/i.test(tl)) return 'dj';
+  if (/\ball\s+vinyl\b/i.test(tl)) return 'dj';
+  return ev._ebIsDJ ? 'dj' : 'live';
+}
+
+var ARTIST_NOISE_STRIP = [
+  // leading "special guest(s)" prefix
+  /^special\s+guests?\s*/i,
+  // trailing "record release" variants
+  /\s*\brecord\s+release\b.*$/i,
+  /\s*\balbum\s+release\b.*$/i,
+  /\s*\bep\s+release\b.*$/i,
+  /\s*\bsingle\s+release\b.*$/i,
+];
+
+// Also: entire-entry filters — drop the entry entirely if it's only noise
+var ARTIST_DROP_ENTRIES = [
+  /^record\s+release.*$/i,
+  /^album\s+release.*$/i,
+  /^special\s+guests?$/i,
+  /^and\s+more$/i,
+  /^more$/i,
+  /^tba$/i,
+  /^tbd$/i,
+];
+
+function cleanArtistName(a) {
+  for (var i = 0; i < ARTIST_DROP_ENTRIES.length; i++) {
+    if (ARTIST_DROP_ENTRIES[i].test(a.trim())) return null;  // signal: drop entirely
+  }
+  var s = a;
+  ARTIST_NOISE_STRIP.forEach(function(re) { s = s.replace(re, '').trim(); });
+  return s || null;
+}
+
+// ── Venue-specific artist name cleaning ──────────────────────────────────────
+function cleanArtistNamesForVenue(artists, venue, priceRef) {
+  var vl = (venue || '').toLowerCase();
+  var isSmiley = vl.indexOf("smiley") !== -1;
+  var isFaight = vl.indexOf("faight") !== -1;
+  var isYBG = vl.indexOf('yerba buena') !== -1;
+  return artists.map(function(a) {
+    var s = a;
+
+    if (isSmiley) {
+      // Capture FREE before stripping (use to set price)
+      if (/\bFREE\b/.test(s) && priceRef && !priceRef.value) {
+        priceRef.value = 'free';
+      }
+      // Strip INSIDE / OUTSIDE / FREE suffixes (with leading dash/space)
+      s = s.replace(/\s*[-–]\s*(?:INSIDE|OUTSIDE|FREE)\b/gi, '').trim();
+    }
+
+    if (isFaight) {
+      // Strip "Live @ The Faight" in various punctuation forms
+      s = s.replace(/\s*[-–|]\s*Live\s*@\s*The\s*Faight\b.*$/i, '').trim();
+    }
+
+    if (isYBG) {
+      s = s.replace(/\s+at\s+ybg\s*festival\b.*$/i, '').trim();
+    }
+    
+    return s;
+  }).filter(function(a) { return a.length > 0; });
+}
+
+// Returns { artists: string[], firstActTime: string|null }
+// Strips parentheticals from all artist names.
+// If the first artist has a time paren AND ev.t is empty, returns that time
+// as firstActTime so classifyEvent() can promote it to t.
+// Time parens on non-first artists are dropped (used as slot info, not event start).
+// Special case: if paren content looks like a disambiguation (e.g. city abbrev "N.C.",
+// "two shows", "solo", "accordion") rather than a time, it's simply dropped.
+var TIME_PAREN_RE = /\((\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?)\)/i;
+var DROP_PAREN_RE = /\([^)]{1,60}\)/g;  // drop all parens
+
+function stripArtistParens(artists) {
+  var firstActTime = null;
+  var out = artists.map(function(a, idx) {
+    var m = TIME_PAREN_RE.exec(a);
+    if (m && idx === 0) firstActTime = normalizeEventTime(m[1]);
+    return a.replace(DROP_PAREN_RE, '').trim();
+  }).filter(function(a) { return a.length > 0; });
+  return { artists: out, firstActTime: firstActTime };
+}
+
+// Normalizes "5pm", "4.45pm", "noon", "12pm" → "5pm", "4:45pm", "12pm"
+function normalizeEventTime(t) {
+  if (!t) return '';
+  t = t.toLowerCase().trim().replace('.', ':');
+  if (t === 'noon') return '12pm';
+  // "5" with no meridiem — assume pm for evening, am for midnight-ish
+  if (/^\d{1,2}(:\d{2})?$/.test(t)) {
+    var h = parseInt(t);
+    return t + (h >= 8 ? 'pm' : 'am');
+  }
+  return t;
+}
+
+// ─── Classification ───────────────────────────────────────────────────────────
+// CHANGED:
+//   - lk: all sources now pass ev.lk through (no longer blanked for rl/venue
+//     sources).
+//   - rawTags: picks up _hzTags when present (merged from 19hz onto rl record).
+//   - pr: picks up _hzPromoter when present (merged from 19hz onto rl record).
+//   - links: new structured field from buildEventLinks().
+//   - flat lk: retained for PWA backward compat; set to highest-priority link
+//     (ticket > resale > venue > promoter).
+function classifyEvent(ev,meta,mbCache,venueRegistry,overrides,taxonomy){
+const isHz=!!ev._parsed,isCommunity=ev._source==='community';
+const parsed=isHz?ev._parsed:null,date=ev.date,venue=isHz?parsed.venue:(ev.venue||'');
+const city = isHz ? parsed.city
+         : (isCommunity ? '' 
+            : (ev._city || extractCity(ev.maps_url || '', ev.venue || '')));
+const price=isHz?parseHzPrice(ev.area||ev.venue||''):(isCommunity?(ev.meta?ev.meta.match(/Price:\s*([^.]+)/)?.[1]||'':''):parseRlPrice(ev.meta||''));
+const age=isHz?parseHzAge(ev.area||ev.venue||''):(isCommunity?(ev.meta?ev.meta.match(/(\d+\+|all ages)/i)?.[1]||'':''):parseRlAge(ev.meta||''));
+const rlTimes=(isHz||isCommunity)?null:parseRlTimes(ev.meta||'');
+var time=isHz?(ev.time_start||''):(isCommunity?(ev.t||ev.tStart||''):rlTimes.t);
+const t_show=(isHz||isCommunity)?(isCommunity?(ev.tStart||''):''):rlTimes.t_show;
+const timeEnd=isHz?(ev.time_end||''):(isCommunity?(ev.tEnd||''):'');
+var priceRef = { value: price };
+var artists = cleanArtistNamesForVenue(
+  isHz ? parsed.artists : (ev.bands || []),
+  venue,
+  priceRef
+);
+var parenResult = stripArtistParens(artists);
+artists = parenResult.artists.map(cleanArtistName).filter(Boolean);
+if (!artists.length) artists = [''];
+if (!time && parenResult.firstActTime) {
+  time = parenResult.firstActTime;
+}
+var finalPrice = priceRef.value || price;
+  // All sources now pass lk through. For merged rl+hz records, ev.lk was
+  // populated by mergeEvents() from the 19hz record.
+  const rawLk=ev.lk||'';
+  const ln=isHz?(ev.lk_label||''):'';
+ 
+  // Promoter string: 19hz direct events use promoter/area; riotlist records
+  // that matched a 19hz entry get the merged _hzPromoter.
+  const pr=isHz?(ev.promoter||ev.area||''):(ev._hzPromoter||'');
+ 
+  // Subgenre tags: 19hz direct events use parsed.genres; riotlist records that
+  // matched a 19hz entry get the merged _hzTags.
+  const rawTags=isHz?(parsed.genres||[]):(ev._hzTags||[]);
+  if(isCommunity&&ev._communityGenre)rawTags.push(ev._communityGenre);
+  const seenTags={};
+  const dedupedTags=rawTags.filter(function(t){const k=t.toLowerCase().trim();if(!k||seenTags[k])return false;seenTags[k]=true;return true;});
+ 
+  const source=isHz?'19hz':(ev._source||'riotlist');
+  const id=ev._communityId||ev._id||eventId(source,date,venue,'',false);
+  const mkey=isHz?metaKey('hz',ev):(isCommunity?('comm|'+date+'|'+venueSlug(venue)):metaKey('rl',ev));
+  const mentry=(meta&&meta.events&&meta.events[mkey])||{};
+  if(ev._tmSg&&dedupedTags.indexOf(ev._tmSg)===-1)dedupedTags.push(ev._tmSg);
+  if(ev._ebIsDJ&&!dedupedTags.length)dedupedTags.push('club');
+  if(ev._sfjazzGenres&&ev._sfjazzGenres.length)ev._sfjazzGenres.forEach(function(g){if(dedupedTags.indexOf(g)===-1)dedupedTags.push(g);});
+  if(ev._ebParenTags&&ev._ebParenTags.length)ev._ebParenTags.forEach(function(t){if(dedupedTags.indexOf(t)===-1)dedupedTags.push(t);});
+  var mbSubgenre=null;
+  if(!dedupedTags.length&&artists.length&&mbCache){for(var msi=0;msi<artists.length;msi++){var msKey=artistCacheKey(artists[msi]||'');var msEntry=mbCache[msKey];if(msEntry&&msEntry.tags&&msEntry.tags.length){mbSubgenre=mbDerivedSubgenre(msEntry.tags);if(mbSubgenre)break;}}}
+  var finalSg=dedupedTags.length?dedupedTags:(mbSubgenre?[mbSubgenre]:[]);
+ 
+  // Build structured links object. Source for merged rl+hz records is 'riotlist'
+  // but the lk came from 19hz, so route it through the 19hz heuristic.
+  var linkSource=source;
+  if(source==='riotlist'&&ev._hzPromoter!==undefined&&rawLk)linkSource='19hz';
+  var links=buildEventLinks(linkSource,rawLk);
+ 
+  // Flat lk for PWA backward compat: highest-priority link wins.
+  var flatLk=links.ticket||links.resale||links.venue||links.promoter||'';
+ // Build rawTitle for type inference (before the return statement)
+  var rawTitle = isHz ? (ev.title || '') : artists.join(' · ');
+  var et = inferEventType(rawTitle, artists, venue, ev);
+
+  return{id:id,d:date,v:venue,c:city,r: (lookupVenueMeta(venue, venueRegistry).region) || cityToRegion(city),p:finalPrice,t:time,t_show:t_show,te:timeEnd,age:age,et:et,so:false,pit:false,a:artists.length?artists:[''],g:inferGenres(dedupedTags,venue,artists,mbCache||{},venueRegistry||{},overrides||{},taxonomy||SG2G),s:source,sg:finalSg,lk:flatLk,ln:ln,pr:pr,links:Object.keys(links).length?links:undefined,n:[],da:mentry.da||null,dm:mentry.dm||null,rec:!!ev._recurring,dj:!!(ev._ebIsDJ),community:isCommunity||false,submittedBy:isCommunity?(ev._submittedBy||''):undefined,_pending:isCommunity?(ev._pending||false):undefined,maps_url: ev.maps_url || '',...lookupVenueMeta(venue,venueRegistry)};}
+
+// ─── MB-derived subgenre ──────────────────────────────────────────────────────
+var TAG_TO_SUBGENRE={'soul':'R&B/Soul','r&b':'R&B/Soul','rnb':'R&B/Soul','neo soul':'R&B/Soul','neo-soul':'R&B/Soul','contemporary r&b':'R&B/Soul','alternative r&b':'R&B/Soul','motown':'R&B/Soul','quiet storm':'R&B/Soul','smooth soul':'R&B/Soul','blue-eyed soul':'R&B/Soul','pop soul':'R&B/Soul','psychedelic soul':'R&B/Soul','northern soul':'R&B/Soul','southern soul':'R&B/Soul','deep soul':'R&B/Soul','memphis soul':'R&B/Soul','chicago soul':'R&B/Soul','new jack swing':'R&B/Soul','funk soul':'R&B/Soul','hip hop soul':'R&B/Soul','trap soul':'R&B/Soul','doo-wop':'R&B/Soul','r&b/soul':'R&B/Soul','soul music':'R&B/Soul','retro-soul':'R&B/Soul','electro-soul':'R&B/Soul','british soul':'R&B/Soul','jazz':'Jazz','bebop':'Jazz','fusion':'Jazz','smooth jazz':'Jazz','free jazz':'Jazz','latin jazz':'Jazz','acid jazz':'Jazz','hard bop':'Jazz','contemporary jazz':'Jazz','modal jazz':'Jazz','cool jazz':'Jazz','swing':'Jazz','big band':'Jazz','jazz fusion':'Jazz','gospel':'Gospel','blues':'Blues','electric blues':'Blues','chicago blues':'Blues','delta blues':'Blues','hip hop':'Hip-Hop','hip-hop':'Hip-Hop','rap':'Hip-Hop','boom bap':'Hip-Hop','alternative hip hop':'Hip-Hop','conscious hip hop':'Hip-Hop','east coast hip hop':'Hip-Hop','west coast hip hop':'Hip-Hop','southern hip hop':'Hip-Hop','underground hip hop':'Hip-Hop','reggae':'Reggae/Dancehall','dancehall':'Reggae/Dancehall','roots reggae':'Reggae/Dancehall','lovers rock':'Reggae/Dancehall','conscious reggae':'Reggae/Dancehall','dub':'Dub','ska':'Ska','punk':'Punk','hardcore':'Hardcore','post-punk':'Post-punk/Goth Rock','emo':'Post-Hardcore/Emo','post-hardcore':'Post-Hardcore/Emo','metal':'Prog/Power Metal','black metal':'Black/Death Metal','death metal':'Black/Death Metal','doom':'Doom/Sludge/Stoner','thrash':'Thrash','metalcore':'Metalcore/Deathcore','folk':'Folk','country':'Americana/Country','americana':'Americana/Country','bluegrass':'Bluegrass/Roots','singer-songwriter':'Singer-Songwriter','house':'House','techno':'Techno','trance':'Trance/Hard Dance','dubstep':'Bass','drum and bass':'Bass','disco':'Disco/Funk','funk':'Disco/Funk','synthpop':'Synthwave/EBM','new wave':'Synthwave/EBM','cumbia':'Cumbia','salsa':'Cumbia','reggaeton':'Reggaeton/Perreo'};
+
+function mbDerivedSubgenre(tags){if(!tags||!tags.length)return null;var sorted=tags.slice().sort(function(a,b){return(tagCount(b)||0)-(tagCount(a)||0);});for(var i=0;i<sorted.length;i++){var t=tagName(sorted[i]);if(!t)continue;if(TAG_TO_SUBGENRE[t])return TAG_TO_SUBGENRE[t];var keys=Object.keys(TAG_TO_SUBGENRE);for(var j=0;j<keys.length;j++){if(t.indexOf(keys[j])!==-1||keys[j].indexOf(t)!==-1)return TAG_TO_SUBGENRE[keys[j]];}}return null;}
+
+// ─── Artist links map ─────────────────────────────────────────────────────────
+function buildArtistLinksMap(mbCache,events){var activeKeys={};(events||[]).forEach(function(ev){(ev.a||[]).forEach(function(a){if(a)activeKeys[artistCacheKey(a)]=true;});});var map={};Object.keys(activeKeys).forEach(function(key){var entry=mbCache[key];if(!entry||!entry.links)return;var links=entry.links;if(!links||typeof links!=='object')return;var hasLinks=Object.keys(links).some(function(k){return links[k];});if(!hasLinks)return;map[key]=links;});Logger.log('buildArtistLinksMap: '+Object.keys(map).length+' artists with links');return map;}
+
+// ─── Four-tier genre inference ────────────────────────────────────────────────
+function inferGenres(tags,venue,artists,mbCache,venueRegistry,overrides,taxonomy){const buckets={};var tx=taxonomy||SG2G;if(overrides&&overrides.artists&&artists&&artists.length){artists.forEach(function(artist){if(!artist)return;var ov=overrides.artists[artistCacheKey(artist)];if(!ov)return;if(ov.genre){buckets[ov.genre]=true;return;}if(ov.tags&&ov.tags.length){var g=tagsToGenreWithTaxonomy(ov.tags.map(function(t){return{name:t,count:1};}),tx);if(g)buckets[g]=true;}});}if(Object.keys(buckets).length)return Object.keys(buckets);tags.forEach(function(tag){const t=tag.toLowerCase().trim();if(tx[t]){buckets[tx[t]]=true;return;}const keys=Object.keys(tx);for(var i=0;i<keys.length;i++){if(t.indexOf(keys[i])!==-1||keys[i].indexOf(t)!==-1){buckets[tx[keys[i]]]=true;break;}}});if(Object.keys(buckets).length)return Object.keys(buckets);if(artists&&artists.length){artists.forEach(function(artist){if(!artist)return;const kg=classifyByArtistName(artist);if(kg)buckets[kg]=true;});}if(Object.keys(buckets).length)return Object.keys(buckets);if(artists&&artists.length){artists.forEach(function(artist){if(!artist)return;const entry=mbCache[artistCacheKey(artist)];if(!entry)return;var g=null;if(entry.manual&&entry.tags&&entry.tags.length)g=tagsToGenreWithTaxonomy(entry.tags,taxonomy||SG2G);else if(entry.tags&&entry.tags.length)g=tagsToGenre(entry.tags);if(g)buckets[g]=true;});}if(Object.keys(buckets).length)return Object.keys(buckets);if(overrides&&overrides.venues){var vl=(venue||'').toLowerCase().trim();var vov=overrides.venues[vl];if(!vov){var ovKeys=Object.keys(overrides.venues);for(var oi=0;oi<ovKeys.length;oi++){if(vl.indexOf(ovKeys[oi])!==-1){vov=overrides.venues[ovKeys[oi]];break;}}}if(vov&&vov.genre)return[vov.genre];}return[];}
+
+function splitGenreTags(titleStr){const m=titleStr.match(/\)([^)]+)$/);if(!m)return[];return m[1].split(',').map(function(s){return s.trim();}).filter(Boolean);}
+
+// ─── MusicBrainz cache + lookup ───────────────────────────────────────────────
+var DIACRITIC_MAP={'ø':'o','Ø':'o','å':'a','Å':'a','æ':'ae','Æ':'ae','ð':'d','Ð':'d','þ':'th','Þ':'th','ß':'ss','ł':'l','Ł':'l','œ':'oe','Œ':'oe','ı':'i'};
+function artistCacheKey(name){if(!name)return'';var s=String(name).toLowerCase().trim();var mapped='';for(var i=0;i<s.length;i++){var ch=s[i];mapped+=(DIACRITIC_MAP.hasOwnProperty(ch)?DIACRITIC_MAP[ch]:ch);}if(mapped.normalize)mapped=mapped.normalize('NFD').replace(/[̀-ͯ]/g,'');return mapped;}
+
+const MB_SEARCH_BASE='https://musicbrainz.org/ws/2/artist/?fmt=json&limit=3&query=artist:';
+const MB_LOOKUP_BASE='https://musicbrainz.org/ws/2/artist/';
+const MB_MAX_NEW_PER_RUN=12;
+const MB_RETRY_DAYS=30;
+const MB_REFRESH_DAYS=90;
+const MB_MIN_SCORE=85;
+const MB_MAX_TAGS=10;
+const MB_BACKFILL_CUTOFF=330;
+const MB_FUZZY_MIN_SCORE=90;
+const MB_PRUNE_TTL_DAYS=180;
+const MB_MAX_URL_LEN=300;
+const LASTFM_API_KEY=SCRIPT_SECRETS_.LASTFM_API_KEY||'';
+const LASTFM_BASE='https://ws.audioscrobbler.com/2.0/?format=json&method=artist.getinfo';
+const LASTFM_MAX_TAGS=8;
+const MB_LINK_TYPES={'official homepage':'homepage','bandcamp':'bandcamp','lyrics':'lyrics','discography':'discography','allmusic':'allmusic','last.fm':'lastfm','setlist.fm':'setlistfm','soundcloud':'soundcloud','discogs':'discogs'};
+
+function mbLinkKeyFromUrl(url){if(!url)return null;if(/open\.spotify\.com/i.test(url))return'spotify';if(/music\.apple\.com/i.test(url))return'apple_music';if(/bandcamp\.com/i.test(url))return'bandcamp';if(/instagram\.com/i.test(url))return'instagram';if(/facebook\.com/i.test(url))return'facebook';if(/twitter\.com|x\.com/i.test(url))return'twitter';if(/youtube\.com/i.test(url))return'youtube';if(/soundcloud\.com/i.test(url))return'soundcloud';if(/tidal\.com/i.test(url))return'tidal';if(/deezer\.com/i.test(url))return'deezer';if(/music\.amazon/i.test(url))return'amazon_music';if(/discogs\.com/i.test(url))return'discogs';return null;}
+
+function loadMbCache(){const text=readJsonFile(MB_CACHE_DOC_NAME);if(!text)return{};try{const raw=JSON.parse(text);const out={};Object.keys(raw).forEach(function(k){const v=raw[k];if(!v)return;if(Array.isArray(v.tags)){if(v.tags.length&&typeof v.tags[0]==='string')v.tags=v.tags.map(function(t){return{name:t,count:1};});out[k]=v;}else if(typeof v==='object'&&v.g!==undefined){var tags=v.g&&v.g!=='other'?[{name:v.g.toLowerCase(),count:1}]:[];out[k]={tags:tags,links:{},ts:v.ts||'2000-01-01',score:tags.length?85:null,manual:v.manual||false};}else if(typeof v==='string'){var tags=v&&v!=='other'?[{name:v.toLowerCase(),count:1}]:[];out[k]={tags:tags,links:{},ts:'2000-01-01',score:tags.length?85:null,manual:false};}});return out;}catch(e){Logger.log('MB cache parse error: '+e);return{};}}
+
+function saveMbCache(cache){writeJsonFile(MB_CACHE_DOC_NAME,JSON.stringify(cache));}
+function mbNeedsLookup(entry,retryDate,refreshDate){if(!entry)return true;if(entry.manual)return false;if(!entry.tags||!entry.tags.length)return!entry.ts||entry.ts<=retryDate;return entry.ts&&entry.ts<=refreshDate;}
+
+function enrichWithMusicBrainz(appEvents,mbCache){var lookups=0;const today=formatLocalDate(new Date());const retryDate=offsetDate(-MB_RETRY_DAYS),refreshDate=offsetDate(-MB_REFRESH_DAYS);appEvents.forEach(function(ev){if(lookups>=MB_MAX_NEW_PER_RUN)return;(ev.a||[]).forEach(function(artist){if(!artist||!artist.trim()||lookups>=MB_MAX_NEW_PER_RUN)return;const key=artistCacheKey(artist),entry=mbCache[key];if(!mbNeedsLookup(entry,retryDate,refreshDate)){if(entry&&entry.tags&&entry.tags.length&&ev.g&&ev.g[0]==='Indie/Alt'){var g=tagsToGenreWithTaxonomy(entry.tags,SG2G);if(g)ev.g=[g];}return;}const result=mbLookup(artist);lookups++;mbCache[key]=result?{tags:result.tags,links:result.links||{},ts:today,score:result.score||null,manual:false,_src:result._src||undefined}:{tags:[],links:{},ts:today,score:null,manual:false};if(result&&result.tags.length&&ev.g&&ev.g[0]==='Indie/Alt'){var g=tagsToGenre(result.tags);if(g)ev.g=[g];}});});Logger.log('MB nightly: '+lookups+' lookups, cache: '+Object.keys(mbCache).length);}
+
+function enrichCommunityArtists(appEvents,mbCache){var lookups=0,MAX=20,today=formatLocalDate(new Date());var retryDate=offsetDate(-MB_RETRY_DAYS),refreshDate=offsetDate(-MB_REFRESH_DAYS);appEvents.forEach(function(ev){if(!ev.community)return;if(lookups>=MAX)return;(ev.a||[]).forEach(function(artist){if(!artist||!artist.trim()||lookups>=MAX)return;var key=artistCacheKey(artist),entry=mbCache[key];if(!mbNeedsLookup(entry,retryDate,refreshDate))return;var result=mbLookup(artist);lookups++;mbCache[key]=result?{tags:result.tags,links:result.links||{},ts:today,score:result.score||null,manual:false,_src:result._src||undefined}:{tags:[],links:{},ts:today,score:null,manual:false};Logger.log('enrichCommunityArtists: "'+artist+'" — '+(result?(result.tags.length+' tags, '+Object.keys(result.links||{}).length+' links'):'no result'));});});Logger.log('enrichCommunityArtists: '+lookups+' lookups');}
+
+function enrichEbArtists(appEvents,mbCache){var ebSources={};EB_ORGANIZERS.forEach(function(o){ebSources[o.source]=true;});var lookups=0,MAX=30,today=formatLocalDate(new Date());var retryDate=offsetDate(-MB_RETRY_DAYS),refreshDate=offsetDate(-MB_REFRESH_DAYS);appEvents.forEach(function(ev){if(!ebSources[ev.s])return;if(lookups>=MAX)return;(ev.a||[]).forEach(function(artist){if(!artist||!artist.trim()||lookups>=MAX)return;var key=artistCacheKey(artist),entry=mbCache[key];if(!mbNeedsLookup(entry,retryDate,refreshDate))return;var result=mbLookup(artist);lookups++;mbCache[key]=result?{tags:result.tags,links:result.links||{},ts:today,score:result.score||null,manual:false,_src:result._src||undefined}:{tags:[],links:{},ts:today,score:null,manual:false};});});Logger.log('enrichEbArtists: '+lookups+' lookups');}
+
+// ─── backfillMusicBrainz (v2.22) ─────────────────────────────────────────────
+// Collects artists from ALL sources. Runs every 4 hours via setupBackfillTrigger().
+function backfillMusicBrainz() {
+  Logger.log('backfillMusicBrainz v2.22: starting');
+  const startMs = Date.now(), cutoffMs = MB_BACKFILL_CUTOFF * 1000;
+  const today = formatLocalDate(new Date());
+  const retryDate = offsetDate(-MB_RETRY_DAYS), refreshDate = offsetDate(-MB_REFRESH_DAYS);
+  var mbCache = loadMbCache();
+
+  const rlHtml  = fetchUrl(RL_URL);
+  const hzHtml  = fetchUrl(HZ_URL);
+  const rlRaw   = rlHtml ? parseRiotlist(rlHtml) : [];
+  const hzParsed = hzHtml ? parse19hz(hzHtml) : { oneOff: [], recurring: [] };
+  const hzAll   = hzParsed.oneOff.concat(hzParsed.recurring);
+  const tmRaw   = TM_API_KEY ? fetchTicketmaster() : [];
+  const sgRaw   = SG_API_KEY ? fetchSeatgeek()     : [];
+  const ebRaw   = EB_API_KEY ? fetchEventbrite()   : [];
+  const etRaw   = fetchEventim();
+
+  ebApplyDjFlags(ebRaw, mbCache);
+
+  const allArtists = {};
+  function addArtists(bands) {
+    (bands || []).forEach(function(a) { if (a && a.trim()) allArtists[artistCacheKey(a)] = a; });
+  }
+  rlRaw.forEach(function(ev)  { addArtists(ev.bands); });
+  hzAll.forEach(function(ev)  { var p = ev._parsed || parse19hzTitle(ev.title || ''); addArtists(p.artists); });
+  tmRaw.forEach(function(ev)  { addArtists(ev.bands); });
+  sgRaw.forEach(function(ev)  { addArtists(ev.bands); });
+  ebRaw.forEach(function(ev)  { addArtists(ev.bands); });
+  etRaw.forEach(function(ev)  { addArtists(ev.bands); });
+
+  var diceBackfill = fetchDice();
+  diceBackfill.forEach(function(ev) { addArtists(ev.bands); });
+
+  const todo = Object.keys(allArtists).filter(function(k) {
+    return mbNeedsLookup(mbCache[k], retryDate, refreshDate);
+  });
+  Logger.log('backfillMusicBrainz: ' + Object.keys(allArtists).length +
+             ' total artists, ' + todo.length + ' need lookup');
+
+  var done = 0, resolved = 0, lfmHits = 0;
+  for (var i = 0; i < todo.length; i++) {
+    if (Date.now() - startMs > cutoffMs) {
+      Logger.log('backfillMusicBrainz: time limit after ' + done + ' lookups. Re-run to continue.');
+      break;
+    }
+    var key = todo[i], result = mbLookup(allArtists[key]);
+    if (result && result.tags && result.tags.length) {
+      mbCache[key] = { tags: result.tags, links: result.links || {}, ts: today,
+                       score: result.score || null, manual: false, _src: result._src || undefined };
+      resolved++;
+      if (result._src === 'lastfm') lfmHits++;
+    } else if (result) {
+      mbCache[key] = { tags: [], links: result.links || {}, ts: today, score: result.score || null, manual: false };
+    } else {
+      mbCache[key] = { tags: [], links: {}, ts: today, score: null, manual: false };
+    }
+    done++;
+    if (done % 20 === 0) Logger.log('backfillMusicBrainz: ' + done + '/' + todo.length + ' (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm)');
+  }
+
+  mbCache = pruneMbCache(mbCache, allArtists);
+  saveMbCache(mbCache);
+  Logger.log('backfillMusicBrainz: done. ' + done + ' lookups, ' + resolved + ' resolved (' + lfmHits + ' via Last.fm). Cache: ' + Object.keys(mbCache).length + ' entries.');
+}
+
+// Usage: run once after fixing a typo in riotlist/source data.
+// Pass the old (wrong) and new (correct) artist name.
+// Clears the stale cache entry and queues the correct key for immediate lookup.
+function forceRebackfillByKey(wrongName, correctName) {
+  var mbCache = loadMbCache();
+  var oldKey = artistCacheKey(wrongName);
+  var newKey = artistCacheKey(correctName);
+  if (oldKey && mbCache[oldKey]) {
+    delete mbCache[oldKey];
+    Logger.log('forceRebackfillByKey: deleted stale key "' + oldKey + '"');
+  }
+  // Force lookup for the correct name
+  var result = mbLookup(correctName);
+  var today = formatLocalDate(new Date());
+  if (result && result.tags && result.tags.length) {
+    mbCache[newKey] = {
+      tags: result.tags, links: result.links || {},
+      ts: today, score: result.score || null, manual: false,
+      _src: result._src || undefined
+    };
+    Logger.log('forceRebackfillByKey: "' + correctName + '" → ' +
+               result.tags.length + ' tags, ' +
+               Object.keys(result.links || {}).length + ' links');
+  } else {
+    Logger.log('forceRebackfillByKey: no MB result for "' + correctName + '"');
+  }
+  saveMbCache(mbCache);
+}
+// Example call: forceRebackfillByKey('Dougle Poole', 'Dougie Poole');
+
+// ─── setupBackfillTrigger (v2.22) ─────────────────────────────────────────────
+// Run once manually to install a 4-hour backfill trigger.
+function setupBackfillTrigger() {
+  ScriptApp.getProjectTriggers().forEach(function(t) {
+    var fn = t.getHandlerFunction();
+    if (fn === 'backfillMusicBrainz' || fn === BACKFILL_TRIGGER_FN || fn === 'runBackfillStep') {
+      ScriptApp.deleteTrigger(t);
+    }
+  });
+  ScriptApp.newTrigger('backfillMusicBrainz').timeBased().everyHours(4).create();
+  Logger.log('setupBackfillTrigger: installed backfillMusicBrainz() every 4 hours');
+}
+
+// ─── clearRecurringStore (v2.22) ──────────────────────────────────────────────
+// Run once after deploying to clear old-format store entries.
+function clearRecurringStore() {
+  writeJsonFile(RECURRING_DOC_NAME, JSON.stringify({ events: {} }));
+  Logger.log('clearRecurringStore: done. Run buildBayShows() to repopulate.');
+}
+
+function forceRebackfillNulls(){Logger.log('forceRebackfillNulls: resetting ts on null/empty cache entries...');var mbCache=loadMbCache(),reset=0;Object.keys(mbCache).forEach(function(k){var entry=mbCache[k];if(!entry||entry.manual)return;var hasContent=(entry.tags&&entry.tags.length>0)||(entry.links&&Object.keys(entry.links).length>0);if(!hasContent){entry.ts='2000-01-01';reset++;}});saveMbCache(mbCache);Logger.log('forceRebackfillNulls: backdated '+reset+' entries. Run backfillMusicBrainz().');}
+
+function forceRebackfillFuzzyMismatches(){Logger.log('forceRebackfillFuzzyMismatches: scanning...');var mbCache=loadMbCache(),reset=0;var noisePatterns=[/\sb2b\s/i,/^of\s+the\s+/i,/\bafterparty\b/i,/\bday\s+party\b/i,/\bblock\s+party\b/i,/\bboat\s+party\b/i,/\brooftop\s+party\b/i,/\b&\s*friends\b/i,/\+\s*more\b/i,/\bpresents\b/i,/\bthursdays?\b/i,/\bsundays?\b/i,/\bsaturdays?\b/i,/\bwednesdays?\b/i,/\bfridays?\b/i,/late\s+night\s+clubbing/i,/industry\s+night/i,/dance\s+party/i,/dance\s+ritual/i,/happy\s+hour/i,/taco\s+tuesday/i,/drum\s+.?\s*bass/i];Object.keys(mbCache).forEach(function(k){var entry=mbCache[k];if(!entry||entry.manual||!entry.score)return;if(noisePatterns.some(function(re){return re.test(k);})){entry.ts='2000-01-01';reset++;}});saveMbCache(mbCache);Logger.log('forceRebackfillFuzzyMismatches: backdated '+reset+' entries.');}
+
+var MAX_BACKFILL_TRIGGER_RUNS=30,BACKFILL_TRIGGER_FN='runBackfillStep',BACKFILL_RUN_COUNT_KEY='backfillTriggerRunCount';
+function startBackfillTrigger(){stopBackfillTrigger();ScriptApp.newTrigger(BACKFILL_TRIGGER_FN).timeBased().everyHours(1).create();PropertiesService.getScriptProperties().setProperty(BACKFILL_RUN_COUNT_KEY,'0');Logger.log('startBackfillTrigger: hourly trigger installed.');}
+function stopBackfillTrigger(){var removed=0;ScriptApp.getProjectTriggers().forEach(function(t){if(t.getHandlerFunction()===BACKFILL_TRIGGER_FN){ScriptApp.deleteTrigger(t);removed++;}});if(removed>0)Logger.log('stopBackfillTrigger: removed '+removed+' trigger(s).');PropertiesService.getScriptProperties().deleteProperty(BACKFILL_RUN_COUNT_KEY);}
+function runBackfillStep(){var props=PropertiesService.getScriptProperties();var runCount=parseInt(props.getProperty(BACKFILL_RUN_COUNT_KEY)||'0',10)+1;props.setProperty(BACKFILL_RUN_COUNT_KEY,String(runCount));Logger.log('runBackfillStep: run '+runCount+' of max '+MAX_BACKFILL_TRIGGER_RUNS);if(runCount>=MAX_BACKFILL_TRIGGER_RUNS){Logger.log('runBackfillStep: reached safety cap.');stopBackfillTrigger();return;}backfillMusicBrainz();}
+
+function lastfmLookup(artist){if(!LASTFM_API_KEY)return null;try{Utilities.sleep(300);var url=LASTFM_BASE+'&api_key='+encodeURIComponent(LASTFM_API_KEY)+'&artist='+encodeURIComponent(artist)+'&autocorrect=1';var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200)return null;var data=JSON.parse(resp.getContentText());if(!data||!data.artist||data.error)return null;var lfmArtist=data.artist,rawTags=[];try{var tagList=lfmArtist.tags&&lfmArtist.tags.tag?lfmArtist.tags.tag:[];if(!Array.isArray(tagList))tagList=[tagList];rawTags=tagList.slice(0,LASTFM_MAX_TAGS).map(function(t,i){return{name:String(t.name||'').toLowerCase().trim(),count:LASTFM_MAX_TAGS-i};}).filter(function(t){return t.name&&t.name.length>0;});}catch(e){}if(!rawTags.length)return null;var links={};if(lfmArtist.url)links['lastfm']=lfmArtist.url;return{tags:rawTags,links:links};}catch(e){Logger.log('Last.fm lookup failed for "'+artist+'": '+e);return null;}}
+
+function pruneMbCache(cache,activeArtistNames){var active=activeArtistNames||{},ttlThreshold=offsetDate(-MB_PRUNE_TTL_DAYS);var before=Object.keys(cache).length,pruned={},removedStale=0,removedEmpty=0;Object.keys(cache).forEach(function(key){if(active[key]||(cache[key]&&cache[key].manual)){pruned[key]=cache[key];return;}var entry=cache[key];if(!entry)return;var ts=entry.ts||'2000-01-01',hasContent=(entry.tags&&entry.tags.length>0)||(entry.links&&Object.keys(entry.links).length>0);if(ts<=ttlThreshold){removedStale++;return;}if(!hasContent&&ts<=offsetDate(-MB_RETRY_DAYS)){removedEmpty++;return;}pruned[key]=entry;});Logger.log('pruneMbCache: '+before+' → '+Object.keys(pruned).length+' entries. Removed '+removedStale+' stale + '+removedEmpty+' empty.');return pruned;}
+
+var MB_FUZZY_BLOCKLIST={'various artists':true,'unknown artist':true,'traditional':true,'anonymous':true,'various':true,'[no artist]':true,'[unknown]':true,'no artist':true,'release':true,'b2b':true,'+':true,'| rg |':true,'disko disko':true,'supertramp':true,'lana del rey':true,'grateful dead':true,'the beatles':true,'j. k. rowling':true,'barbie':true,'ashanti':true,'dion':true,'drake':true};
+var MB_STOP_WORDS={'of':true,'the':true,'at':true,'and':true,'a':true,'in':true,'de':true,'el':true,'la':true,'los':true,'las':true,'an':true,'or':true,'to':true,'ft':true,'feat':true,'vs':true,'mc':true,'no':true,'not':true,'were':true,'was':true,'by':true,'my':true,'its':true,'we':true,'are':true,'is':true,'dj':true,'presents':true,'pres':true};
+
+function mbEditDistance1(a,b){if(Math.abs(a.length-b.length)>1)return false;if(a===b)return true;if(a.length===b.length){var diffPos=[];for(var i=0;i<a.length;i++){if(a[i]!==b[i])diffPos.push(i);}if(diffPos.length===1)return true;if(diffPos.length===2){var i1=diffPos[0],i2=diffPos[1];return i2===i1+1&&a[i1]===b[i2]&&a[i2]===b[i1];}return false;}var longer=a.length>b.length?a:b,shorter=a.length>b.length?b:a;for(var skip=0;skip<longer.length;skip++){if(longer.slice(0,skip)+longer.slice(skip+1)===shorter)return true;}return false;}
+
+function mbNameSimilarity(queryName,resultName){function tokens(s){var words=s.toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/);var out={};words.forEach(function(w){if(w.length>=2&&!MB_STOP_WORDS[w])out[w]=true;});return out;}var qt=tokens(queryName),rt=tokens(resultName),qKeys=Object.keys(qt),rKeys=Object.keys(rt);if(!qKeys.length||!rKeys.length)return 0;var matched={},shared=0;qKeys.forEach(function(qk){if(rt[qk]){if(!matched[qk]){shared++;matched[qk]=true;}}else{for(var ri=0;ri<rKeys.length;ri++){if(!matched[rKeys[ri]]&&mbEditDistance1(qk,rKeys[ri])){shared++;matched[rKeys[ri]]=true;break;}}}});var union=Object.keys(Object.assign({},qt,rt)).length,sim=shared/union;var rawQueryWords=queryName.toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(function(w){return w.length>=2&&!MB_STOP_WORDS[w];});if(rKeys.length===1&&rawQueryWords.length>=2)return 0;return sim;}
+
+function normalizeArtistForLookup(artist){if(!artist)return null;var name=artist.trim();name=name.replace(/\s*\([^)]*\)/g,'').trim();if(!name||name.length<2)return null;var testUrl=MB_SEARCH_BASE+encodeURIComponent('"'+name+'"');if(testUrl.length>MB_MAX_URL_LEN){Logger.log('normalizeArtistForLookup: name too long, skipping: "'+name.substring(0,60)+'..."');return null;}return name;}
+
+function preNormalizeArtistForFuzzy(artist){if(!artist)return null;var s=artist.trim();var b2bParts=s.split(/\s+(?:b2b|b\s+2\s+b|vs\.?|versus)\s+/i);if(b2bParts.length>1)s=b2bParts[0].trim();s=s.replace(/^(?:host|w\/|of\s+the|&|\+)\s+/i,'').trim();var trailingNoise=[/\s*&\s*friends\s*$/i,/\s*\+\s*(?:more|friends)\s*$/i,/\s*\((?:live|tribute|comedian|a\/v\s+tour|vinyl\s+release|[^)]{0,30})\)\s*$/i,/\s+afterparty\s*$/i,/\s+day\s+party\s*$/i,/\s+block\s+party\s*$/i,/\s+boat\s+party\s*$/i,/\s+rooftop\s+party\s*$/i,/\s+presents\s*$/i,/\s+pres\.\s*$/i,/\s+tour\s*$/i];var prev;do{prev=s;trailingNoise.forEach(function(re){s=s.replace(re,'').trim();});}while(s!==prev);s=s.replace(/\s*\([^)]*\)\s*$/,'').trim();if(!s||s.length<2)return null;var djStripped=s.replace(/^dj\s+/i,'').trim();if(djStripped&&djStripped!==s&&!/\s/.test(djStripped))s=djStripped;return{query:s,simName:s};}
+
+function mbLookup(artist){try{var queryName=normalizeArtistForLookup(artist);if(!queryName)return null;var nameLower=queryName.toLowerCase().trim(),stripped=nameLower.replace(/^the\s+/,'');var a=mbSearchArtist('"'+queryName+'"',MB_MIN_SCORE);if(!a&&stripped!==nameLower)a=mbSearchArtist('"'+stripped+'"',MB_MIN_SCORE);if(a&&MB_FUZZY_BLOCKLIST[(a.name||'').toLowerCase().trim()]){Logger.log('MB blocked (exact matched blocklist): "'+artist+'" → "'+a.name+'"');a=null;}var lfmResult=null;if(!a&&LASTFM_API_KEY)lfmResult=lastfmLookup(queryName);var usedFuzzy=false;if(!a){var preNorm=preNormalizeArtistForFuzzy(queryName);if(preNorm){var fuzzyQuery=preNorm.query.toLowerCase().replace(/^the\s+/,''),fuzzySimName=preNorm.simName;var fuzzyCandidate=mbSearchArtist(fuzzyQuery,MB_FUZZY_MIN_SCORE);if(fuzzyCandidate){var resultName=(fuzzyCandidate.name||'').toLowerCase().trim();if(MB_FUZZY_BLOCKLIST[resultName]){Logger.log('MB fuzzy blocked: "'+artist+'" → "'+fuzzyCandidate.name+'"');}else{var sim=mbNameSimilarity(fuzzySimName,fuzzyCandidate.name||'');if(sim>=0.6){a=fuzzyCandidate;usedFuzzy=true;Logger.log('MB fuzzy: "'+artist+'" → "'+fuzzyCandidate.name+'" score='+fuzzyCandidate.score+' sim='+sim.toFixed(2));}else{Logger.log('MB fuzzy rejected (sim='+sim.toFixed(2)+'): "'+artist+'" → "'+fuzzyCandidate.name+'"');}}}}}if(!a&&lfmResult&&lfmResult.tags&&lfmResult.tags.length)return{tags:lfmResult.tags,links:lfmResult.links,score:null,mbid:null,_src:'lastfm'};if(!a)return null;var score=a.score||0;var tags=(a.tags||[]).sort(function(x,y){return(y.count||0)-(x.count||0);}).slice(0,MB_MAX_TAGS).map(function(t){return{name:t.name.toLowerCase(),count:t.count||0};});if(!tags.length&&(a.type==='Orchestra'||a.type==='Choir'))tags.push({name:'classical',count:1});if(!tags.length&&lfmResult&&lfmResult.tags&&lfmResult.tags.length)tags=lfmResult.tags;var links={},mbid=a.id;if(mbid){try{Utilities.sleep(1100);var lookupResp=UrlFetchApp.fetch(MB_LOOKUP_BASE+mbid+'?fmt=json&inc=url-rels',{muteHttpExceptions:true,headers:{'User-Agent':'BayShowsApp/2.22 (helpmeimstuckinasimulation.github.io)'}});if(lookupResp.getResponseCode()===200){var lookupData=JSON.parse(lookupResp.getContentText());(lookupData.relations||[]).forEach(function(rel){if(rel['target-type']!=='url'||!rel.url||!rel.url.resource)return;var url=rel.url.resource;var lkey=MB_LINK_TYPES[rel.type]||mbLinkKeyFromUrl(url);if(lkey&&!links[lkey])links[lkey]=url;});}}catch(e2){Logger.log('MB link lookup failed for '+artist+': '+e2);}}if(lfmResult&&lfmResult.links)Object.keys(lfmResult.links).forEach(function(k){if(!links[k])links[k]=lfmResult.links[k];});if(mbid&&!links['musicbrainz'])links['musicbrainz']='https://musicbrainz.org/artist/'+mbid;return{tags:tags,links:links,score:score,mbid:mbid||null};}catch(e){Logger.log('MB lookup failed for '+artist+': '+e);return null;}}
+
+function mbSearchArtist(queryStr,minScore){try{Utilities.sleep(1100);var resp=UrlFetchApp.fetch(MB_SEARCH_BASE+encodeURIComponent(queryStr),{muteHttpExceptions:true,headers:{'User-Agent':'BayShowsApp/2.22 (helpmeimstuckinasimulation.github.io)'}});if(resp.getResponseCode()!==200)return null;var data=JSON.parse(resp.getContentText());if(!data||!data.artists||!data.artists.length)return null;for(var i=0;i<data.artists.length;i++){var c=data.artists[i];if((c.score||0)>=minScore)return c;}return null;}catch(e){Logger.log('mbSearchArtist error for "'+queryStr+'": '+e);return null;}}
+
+function tagsToGenre(tags){return _tagsToGenreWithMap(tags,SG2G);}
+function tagsToGenreWithTaxonomy(tags,tx){return _tagsToGenreWithMap(tags,tx||SG2G);}
+function _tagsToGenreWithMap(tags,txMap){if(!tags||!tags.length)return null;if(!txMap)txMap=SG2G;var bucketVotes={},bucketBestTag={},txKeys=Object.keys(txMap);tags.forEach(function(tag){var t=tagName(tag);if(!t)return;var weight=(tagCount(tag)||0)+1;var bucket=null;if(txMap[t])bucket=txMap[t];else{for(var j=0;j<txKeys.length;j++){if(t.indexOf(txKeys[j])!==-1||txKeys[j].indexOf(t)!==-1){bucket=txMap[txKeys[j]];break;}}}if(bucket){bucketVotes[bucket]=(bucketVotes[bucket]||0)+weight;bucketBestTag[bucket]=Math.max(bucketBestTag[bucket]||0,tagCount(tag)||0);}});if(!Object.keys(bucketVotes).length)return null;var winner=null,bestVotes=0,bestSingle=-1;Object.keys(bucketVotes).forEach(function(b){var v=bucketVotes[b],s=bucketBestTag[b]||0;if(v>bestVotes||(v===bestVotes&&s>bestSingle)){winner=b;bestVotes=v;bestSingle=s;}});return winner;}
+function tagName(tag){if(!tag)return'';return(typeof tag==='object'?(tag.name||''):String(tag)).toLowerCase().trim();}
+function tagCount(tag){if(!tag)return 0;return typeof tag==='object'?(tag.count||0):0;}
+function offsetDate(days){const d=new Date();d.setDate(d.getDate()+days);return formatLocalDate(d);}
+function retryThresholdDate(){return offsetDate(-MB_RETRY_DAYS);}
+
+// ─── City / region / field parsers ───────────────────────────────────────────
+function cityToRegion(city){const cl=(city||'').toLowerCase();for(var i=0;i<REGION_MAP.length;i++){const kws=REGION_MAP[i][0];for(var j=0;j<kws.length;j++){if(cl.indexOf(kws[j])!==-1)return REGION_MAP[i][1];}}return'SF';}
+function extractCity(mapsUrl, venueName) {
+  try {
+    const q = decodeURIComponent(
+      (mapsUrl.match(/[?&]q=([^&]+)/) || [])[1] || ''
+    ).replace(/\+/g, ' ');
+
+    // Comma-separated: "Venue Name, City, State Zip" → second-to-last part
+    const parts = q.split(',').map(s => s.trim()).filter(Boolean);
+    if (parts.length >= 2) {
+      // Last part is often "CA 94612" or just "CA" — second-to-last is city
+      return parts[parts.length - 2].trim();
+    }
+
+    // No commas: "2025 Broadway Oakland CA 94612"
+    // Strip trailing zip and state, take last remaining word(s)
+    const noZip = q.replace(/\b\d{5}(-\d{4})?\b/, '').trim();
+    const noState = noZip.replace(/\b[A-Z]{2}\b$/, '').trim();
+    // City is typically the last word or two
+    const words = noState.split(/\s+/).filter(Boolean);
+    if (words.length >= 2) return words.slice(-2).join(' ');
+    if (words.length === 1) return words[0];
+  } catch (e) {}
+
+  // Fallback: try venue name parenthetical like "Venue (City)"
+  const m = venueName.match(/\(([^)]+)\)/);
+  return m ? m[1] : '';
+}
+function parseRlPrice(meta){if(!meta)return'';const range=meta.match(/\$(\d[\d.,]*)(?:\s*[-–]\s*\$?(\d[\d.,]*))?(\+)?/i);if(range){var lo=range[1],hi=range[2],plus=range[3];if(hi)return'$'+lo+'-$'+hi;if(plus)return'$'+lo+'+';return'$'+lo;}if(/\bfree\b/i.test(meta))return'free';if(/donation/i.test(meta))return'donation';if(/benefit/i.test(meta))return'benefit';return'';}
+function parseRlAge(meta){if(!meta)return'';if(/\ba\/a\b|all.ages/i.test(meta))return'all ages';const m=meta.match(/\b(\d+)\+/);return m?m[1]+'+':'';}
+
+// v2.25: adds a 24h fallback. Several feeds riotlist now merges use "18:00",
+// which the am/pm-only regexes never matched (→ blank time → PWA's ~8:30pm guess).
+function parseRlTimes(meta){
+  if(!meta)return{t:'',t_show:'',te:''};
+  const TIME='(\\d{1,2}(?::\\d{2})?\\s*(?:am|pm|midnight|noon))';
+  var t='',t_show='',te='';
+  var full=meta.match(new RegExp(TIME+'\\s*/\\s*'+TIME+'(?:\\s+(?:til|until|to|-|–)\\s*'+TIME+')?','i'));
+  if(full){t=full[1].toLowerCase().replace(/\s+/g,'');t_show=full[2].toLowerCase().replace(/\s+/g,'');te=full[3]?full[3].toLowerCase().replace(/\s+/g,''):'';return{t:t,t_show:t_show,te:te};}
+  var til=meta.match(new RegExp(TIME+'\\s+(?:til|until|to)\\s+'+TIME,'i'));
+  if(til){t=til[1].toLowerCase().replace(/\s+/g,'');te=til[2].toLowerCase().replace(/\s+/g,'');return{t:t,t_show:'',te:te};}
+  var single=meta.match(new RegExp('\\b'+TIME+'\\b','i'));
+  if(single){t=single[1].toLowerCase().replace(/\s+/g,'');return{t:t,t_show:'',te:''};}
+  var h24=meta.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b(?!\s*(?:am|pm))/i);
+  if(h24){
+    var hh=parseInt(h24[1],10),mm=h24[2],ap=hh>=12?'pm':'am',h12=hh%12||12;
+    t=h12+(mm!=='00'?':'+mm:'')+ap;
+  }
+  return{t:t,t_show:'',te:''};
+}
+function parseRlTime(meta){return parseRlTimes(meta).t;}
+function parseRlTimeEnd(meta){return parseRlTimes(meta).te;}
+function parseHzPrice(v){if(!v)return'';if(/\bfree\b/i.test(v))return'free';const m=v.match(/\$[\d.,]+(?:-[\d.,]+)?(?:\+)?/);if(m)return m[0];if(/donation/i.test(v))return'donation';return'';}
+function parseHzAge(v){if(!v)return'';if(/\ball ages\b|\ba\/a\b/i.test(v))return'all ages';const m=v.match(/\b(\d+)\+/);return m?m[1]+'+':'';}
+
+// ─── 19hz title parser ────────────────────────────────────────────────────────
+function parse19hzTitle(title){const at=title.lastIndexOf(' @ ');if(at<0)return{artists:[title],venue:'',city:'',genres:[]};const evPart=title.substring(0,at).trim(),vgPart=title.substring(at+3);const pm=vgPart.match(/\(([^)]+)\)/);const city=pm?pm[1]:'',venue=pm?vgPart.substring(0,pm.index).trim():vgPart.trim();const genres=pm?vgPart.substring(pm.index+pm[0].length).trim().split(',').map(function(s){return s.trim();}).filter(Boolean):[];let artists;const ci=evPart.indexOf(':');if(ci>=0){artists=evPart.substring(ci+1).trim().split(',').map(function(s){return s.trim();}).filter(Boolean);if(!artists.length)artists=[evPart];}else{artists=evPart.split(',').map(function(s){return s.trim();}).filter(Boolean);if(!artists.length)artists=[evPart];}return{artists:artists,venue:venue,city:city,genres:genres};}
+
+var TM_GENRE_MAP={'R&B':{genre:'Hip-Hop/R&B',sg:'R&B/Soul'},'Soul':{genre:'Hip-Hop/R&B',sg:'R&B/Soul'},'Gospel':{genre:'Jazz/Soul',sg:'Gospel'},'Jazz':{genre:'Jazz/Soul',sg:'Jazz'},'Blues':{genre:'Jazz/Soul',sg:'Blues'},'Hip-Hop/Rap':{genre:'Hip-Hop/R&B',sg:'Hip-Hop'},'Hip-Hop':{genre:'Hip-Hop/R&B',sg:'Hip-Hop'},'Rap':{genre:'Hip-Hop/R&B',sg:'Hip-Hop'},'Reggae':{genre:'Reggae/Ska',sg:'Reggae/Dancehall'},'Pop':{genre:'Pop/EDM',sg:null},'Rock':{genre:'Rock',sg:null},'Alternative':{genre:'Indie/Alt',sg:null},'Indie':{genre:'Indie/Alt',sg:null},'Folk':{genre:'Indie/Alt',sg:'Folk'},'Country':{genre:'Indie/Alt',sg:'Americana/Country'},'Latin':{genre:'Latin',sg:null},'Electronic':{genre:'Electronic/Synth',sg:null},'Dance/Electronic':{genre:'Electronic/Synth',sg:null},'Classical':{genre:'Ambient/Classical',sg:null},'Metal':{genre:'Metal',sg:null},'Punk':{genre:'Punk/HC',sg:'Punk'}};
+
+// Discovery API venueId must be a Discovery ID (e.g. "KovZpZAFkIlA"). The numeric
+// IDs in TM_VENUES (229977 BAL, 229983 UC Theatre, 229877 Cobb's, 229947 Levi's)
+// look like ticketmaster.com legacy page IDs and appear to return nothing.
+function tmFindVenues() {
+  ['Castro Theatre', 'UC Theatre', "Levi's Stadium", "Cobb's Comedy Club", 'BAL Theatre']
+    .forEach(function(kw) {
+      Utilities.sleep(300);
+      var url = TM_API_BASE + '/venues.json?apikey=' + TM_API_KEY +
+                '&keyword=' + encodeURIComponent(kw) + '&stateCode=CA&size=10';
+      try {
+        var resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+        var data = JSON.parse(resp.getContentText());
+        var vs = (data._embedded && data._embedded.venues) || [];
+        Logger.log('── ' + kw + ' (' + vs.length + ' hits)');
+        vs.forEach(function(v) {
+          Logger.log('   ' + v.id + '  |  ' + v.name + '  |  ' + ((v.city && v.city.name) || '') +
+                     '  |  upcoming=' + ((v.upcomingEvents && v.upcomingEvents._total) || 0));
+        });
+      } catch (e) { Logger.log('tmFindVenues error "' + kw + '": ' + e); }
+    });
+}
+
+// ─── Eventim API ──────────────────────────────────────────────────────────────
+// City-based fetch (SF only — other cities not in Eventim's US geography).
+// Venue-based fetch via search_term for out-of-SF venues (Stork Club, Mystic, etc.).
+// Note: Eventim timestamps for some US venues carry wrong UTC offsets (e.g. -04:00
+// instead of -07:00). eventimParseEvent() uses only the HH:MM digits and ignores
+// the offset, so times render correctly regardless.
+function fetchEventim() {
+  var allEvents = [];
+
+  // Pass 1: city_ids (SF)
+  EVENTIM_CITIES.forEach(function(city) {
+    var page = 1, totalPages = 1;
+    while (page <= totalPages && page <= 10) {
+      Utilities.sleep(300);
+      var url = EVENTIM_API_BASE +
+        '?webId=web__eventim-com&language=en&retail_partner=US1' +
+        '&city_ids=' + encodeURIComponent(city.city_id) +
+        '&sort=DateAsc&page=' + page;
+      try {
+        var resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+        var code = resp.getResponseCode();
+        if (code !== 200) { Logger.log('fetchEventim city HTTP ' + code + ': ' + city.name); break; }
+        var data = JSON.parse(resp.getContentText());
+        totalPages = data.totalPages || 1;
+        (data.productGroups || []).forEach(function(pg) {
+          (pg.products || []).forEach(function(product) {
+            var parsed = eventimParseEvent(product, pg);
+            if (parsed) allEvents.push(parsed);
+          });
+        });
+        Logger.log('fetchEventim city: ' + city.name + ' p' + page + '/' + totalPages +
+                   ' — ' + (data.productGroups || []).length + ' groups');
+        page++;
+      } catch(e) { Logger.log('fetchEventim city error ' + city.name + ': ' + e); break; }
+    }
+  });
+
+  // Pass 2: search_term venue queries
+  var venueEvents = fetchEventimByVenue();
+  allEvents = allEvents.concat(venueEvents);
+
+  Logger.log('fetchEventim: ' + allEvents.length + ' total events (' + venueEvents.length + ' from venue queries)');
+  return allEvents;
+}
+
+// Fetches events for specific out-of-SF venues via search_term.
+// Validates each result against the expected venue_name to avoid false positives.
+function fetchEventimByVenue() {
+  var allEvents = [];
+  var today = formatLocalDate(new Date());
+  EVENTIM_VENUES.forEach(function(venueConfig) {
+    var page = 1, totalPages = 1;
+    while (page <= totalPages && page <= 10) {
+      Utilities.sleep(300);
+      var url = EVENTIM_API_BASE +
+        '?webId=web__eventim-com&language=en&retail_partner=US1' +
+        '&search_term=' + encodeURIComponent(venueConfig.search_term) +
+        '&sort=DateAsc&page=' + page;
+      try {
+        var resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+        var code = resp.getResponseCode();
+        if (code !== 200) {
+          Logger.log('fetchEventimByVenue HTTP ' + code + ': ' + venueConfig.search_term);
+          break;
+        }
+        var data = JSON.parse(resp.getContentText());
+        totalPages = data.totalPages || 1;
+        var count = 0;
+        (data.productGroups || []).forEach(function(pg) {
+          (pg.products || []).forEach(function(product) {
+            // Validate venue name to avoid false positives from search_term matching
+            var loc = (product.typeAttributes &&
+                       product.typeAttributes.liveEntertainment &&
+                       product.typeAttributes.liveEntertainment.location) || {};
+            var resultVenue = (loc.name || '').toLowerCase();
+            var expectedVenue = venueConfig.venue_name.toLowerCase();
+            if (resultVenue.indexOf(expectedVenue) === -1 &&
+                expectedVenue.indexOf(resultVenue) === -1) return;
+            // Skip if date is past
+            var startStr = (product.typeAttributes &&
+                            product.typeAttributes.liveEntertainment &&
+                            product.typeAttributes.liveEntertainment.startDate) || '';
+            if (startStr && startStr.substring(0, 10) < today) return;
+            var parsed = eventimParseEvent(product, pg, venueConfig);
+            if (parsed) { allEvents.push(parsed); count++; }
+          });
+        });
+        Logger.log('fetchEventimByVenue: ' + venueConfig.venue_name +
+                   ' p' + page + '/' + totalPages + ' — ' + count + ' events');
+        page++;
+      } catch(e) {
+        Logger.log('fetchEventimByVenue error ' + venueConfig.search_term + ': ' + e);
+        break;
+      }
+    }
+  });
+  return allEvents;
+}
+
+function eventimParseEvent(product, productGroup, venueOverride) {
+  if (!product || !productGroup) return null;
+  var topCat = productGroup.categories && productGroup.categories[0]
+    ? productGroup.categories[0].name : '';
+  if (EVENTIM_SKIP_CATEGORIES[topCat]) return null;
+  var subCat = '';
+  if (productGroup.categories && productGroup.categories.length > 1) {
+    subCat = productGroup.categories[1].name || '';
+  }
+  if (subCat === 'Other Content') return null;
+  var liveAttr = (product.typeAttributes && product.typeAttributes.liveEntertainment) || {};
+  var startStr = liveAttr.startDate || product.startDate || productGroup.startDate;
+  if (!startStr) return null;
+  var iso = startStr.substring(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+
+  // Use only the HH:MM digits from the timestamp — ignore UTC offset.
+  // Some US Eventim venues carry wrong offsets (e.g. -04:00 for a Pacific venue);
+  // the local wall-clock time digits are always correct.
+  var timeStr = '';
+  if (startStr.length >= 16) {
+    var tp = startStr.substring(11, 16);
+    var hr = parseInt(tp.split(':')[0], 10), mn = tp.split(':')[1] || '00';
+    var ampm = hr >= 12 ? 'pm' : 'am';
+    hr = hr > 12 ? hr - 12 : (hr === 0 ? 12 : hr);
+    timeStr = hr + (mn !== '00' ? ':' + mn : '') + ampm;
+  }
+
+  var loc = liveAttr.location || {};
+  var venueName = venueOverride ? venueOverride.venue_name : (loc.name || '').trim();
+  if (!venueName) return null;
+  if (!venueOverride && venueName === venueName.toUpperCase() && venueName.length > 4) {
+    venueName = venueName.replace(/\w\S*/g, function(w) {
+      return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+    });
+  }
+
+  var mapsUrl;
+  if (venueOverride) {
+    mapsUrl = venueOverride.maps || '';
+  } else {
+    var addrParts = [];
+    if (loc.city)       addrParts.push(loc.city);
+    if (loc.state)      addrParts.push(loc.state);
+    if (loc.postalCode) addrParts.push(loc.postalCode);
+    mapsUrl = 'https://maps.google.com/?q=' +
+      encodeURIComponent(venueName + ', ' + addrParts.join(' '));
+  }
+
+  var rawName = (product.name || productGroup.name || '').trim();
+  if (!rawName) return null;
+  var bands = rawName.split(/,\s*|\s+(?:&|and|\+|w\/|feat\.?|ft\.?|with|vs\.?)\s+/i)
+    .map(function(b) { return b.trim(); })
+    .filter(function(b) { return b.length > 1; });
+  if (!bands.length) bands = [rawName];
+
+  var status = (product.status || productGroup.status || '').toLowerCase();
+  var soldOut = status === 'soldout' || status === 'sold-out' || status === 'sold out';
+  var ticketUrl = product.link || productGroup.link || '';
+  var sgTag = EVENTIM_GENRE_MAP[subCat] || null;
+  var source = venueOverride ? venueOverride.source : 'eventim';
+
+  var out = {
+    date: iso, venue: venueName, maps_url: mapsUrl,
+    _city: venueOverride ? (venueOverride.city || '') : (loc.city || ''),
+    meta: timeStr, bands: bands, lk: ticketUrl, so: soldOut,
+    _source: source,
+  };
+  if (sgTag) out._tmSg = sgTag;
+  return out;
+}
+
+// ─── Dice.fm venue fetch (v2.23) ──────────────────────────────────────────────
+//
+// Hits Dice's internal REST API directly — same endpoint the official app uses.
+// Requires no API key; public JSON, no auth needed.
+//
+// ENDPOINT: GET https://api.dice.fm/api/v1/events
+//   ?type=venue
+//   &perm_name=<venue-slug>          ← slug portion of dice.fm/venue/<slug>
+//   &page=1
+//   &per_page=100
+//   &include_sold_out=true
+//   &starting_after=<ISO date>
+//
+// RESPONSE (venue search):
+//   { data: [ { id, name, status, perm_name, url, date, date_end,
+//               lineup_details: [{ details: [{ name }] }],
+//               venues: [{ name, city, address }],
+//               ticket_types: [{ name, status, price }],
+//               promoter: { name },
+//               tags: [{ name }] } ] }
+//
+// NOTE on endpoint discovery: The v1 REST endpoint is what the Dice app itself
+// uses and is confirmed by multiple third-party scrapers. The TicketsData
+// wrapper (ticketsdata.com/dice-api) documents the response shape publicly.
+// If Dice changes the endpoint, check Network tab on dice.fm/venue/* for the
+// updated path pattern.
+//
+// HOW TO ADD MORE VENUES:
+//   Copy the dice.fm/venue/<slug> URL for a venue, extract the slug, add a row
+//   to DICE_VENUES below. 'source' becomes the ev.s tag in Bay Shows.
+
+const DICE_API_BASE   = 'https://api.dice.fm/api/v1/events';
+const DICE_DAYS_AHEAD = 180;
+
+// Genre hint map: Dice tag names → Bay Shows SG2G keys
+// Add more as you discover them from the tags[] field in responses.
+const DICE_TAG_MAP = {
+  'techno':        'techno',
+  'house':         'house',
+  'electronic':    'electronic',
+  'deep house':    'deep house',
+  'tech house':    'tech house',
+  'minimal':       'minimal',
+  'hard techno':   'hard techno',
+  'drum and bass': 'drum and bass',
+  'jungle':        'jungle',
+  'dubstep':       'dubstep',
+  'bass music':    'bass music',
+  'ambient':       'ambient',
+  'experimental':  'experimental',
+  'noise':         'noise',
+  'industrial':    'industrial',
+  'punk':          'punk',
+  'hardcore':      'hardcore',
+  'post-punk':     'post-punk',
+  'indie':         'indie',
+  'rock':          'rock',
+  'hip-hop':       'hip-hop',
+  'r&b':           'r&b',
+  'soul':          'soul',
+  'funk':          'funk',
+  'disco':         'disco',
+  'jazz':          'jazz',
+  'reggae':        'reggae',
+  'ska':           'ska',
+  'latin':         'latin',
+  'pop':           'pop',
+  'alternative':   'alternative',
+  'folk':          'folk',
+  'country':       'country',
+  'club':          'club',
+  'dj':            'club',
+};
+
+// Venue registry — add slugs from dice.fm/venue/<slug>
+// 'genre_hint' pre-seeds the Dice tag → SG2G lookup for venues with
+// strong genre identity (avoids misclassification when tags[] is sparse).
+const DICE_VENUES = [
+  { slug: 'halcyon-sf-mabv',        name: 'Halcyon',           city: 'San Francisco',
+    genre_hint: 'techno',
+    maps: 'https://maps.google.com/?q=114+Natoma+St+San+Francisco+CA+94105',
+    source: 'halcyon' },
+  { slug: 'crybaby-mxo7v',          name: 'Crybaby',           city: 'Oakland',
+    genre_hint: 'house',
+    maps: 'https://maps.google.com/?q=Crybaby+Oakland+CA',
+    source: 'crybaby' },
+  { slug: 'kilowatt-v9v6',          name: 'Kilowatt',          city: 'San Francisco',
+    genre_hint: 'punk',
+    maps: 'https://maps.google.com/?q=3160+16th+St+San+Francisco+CA+94103',
+    source: 'kilowatt' },
+  { slug: 'the-lab-bogk',           name: 'The Lab',           city: 'San Francisco',
+    genre_hint: 'experimental',
+    maps: 'https://maps.google.com/?q=2948+16th+St+San+Francisco+CA+94103',
+    source: 'thelab' },
+  { slug: 'the-knockout-3neg',      name: 'The Knockout',      city: 'San Francisco',
+    genre_hint: 'punk',
+    maps: 'https://maps.google.com/?q=3223+Mission+St+San+Francisco+CA+94110',
+    source: 'knockout' },
+  { slug: 'continental-club-nv3g8', name: 'Continental Club',  city: 'San Francisco',
+    genre_hint: null,
+    maps: 'https://maps.google.com/?q=Continental+Club+San+Francisco+CA',
+    source: 'continentalclub' },
+];
+
+// ─── Dice.fm venue fetch (v2.23 — __NEXT_DATA__ HTML parser) ─────────────────
+//
+// Dice.fm is Next.js SSR — event data is embedded in <script id="__NEXT_DATA__">.
+// No API key needed. PATH: props.pageProps.profile.sections[N].events[]
+//
+// Event object shape (relevant fields):
+//   perm_name                        → ticket URL slug
+//   dates.event_start_date           → ISO with local TZ offset
+//   summary_lineup.top_artists[].name → artist names
+//   price.amount_from / price.amount → price in cents
+//   about.highlights                 → [{type:"age_restriction", title:"21+"}]
+//   status                           → "on-sale" | "sold-out" | "cancelled"
+
+function fetchDice() {
+  var allEvents = [];
+  var today = formatLocalDate(new Date());
+  DICE_VENUES.forEach(function(venueConfig) {
+    var events = fetchDiceVenue(venueConfig, today);
+    allEvents = allEvents.concat(events);
+    Logger.log('fetchDice: ' + venueConfig.name + ' → ' + events.length + ' events');
+  });
+  Logger.log('fetchDice: ' + allEvents.length + ' total events across ' + DICE_VENUES.length + ' venues');
+  return allEvents;
+}
+
+function fetchDiceVenue(venueConfig, today) {
+  var url = 'https://dice.fm/venue/' + venueConfig.slug;
+  var html = fetchUrl(url);
+  if (!html) { Logger.log('fetchDiceVenue: no HTML for ' + venueConfig.name); return []; }
+
+  var match = html.match(/<script\s+id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+  if (!match) { Logger.log('fetchDiceVenue: __NEXT_DATA__ not found for ' + venueConfig.name); return []; }
+
+  var data;
+  try { data = JSON.parse(match[1]); }
+  catch(e) { Logger.log('fetchDiceVenue: JSON parse error for ' + venueConfig.name + ': ' + e); return []; }
+
+  var events = null;
+  try {
+    var sections = data.props.pageProps.profile.sections;
+    for (var i = 0; i < sections.length; i++) {
+      if (sections[i].events && sections[i].events.length) { events = sections[i].events; break; }
+    }
+  } catch(e) { Logger.log('fetchDiceVenue: structure error for ' + venueConfig.name + ': ' + e); return []; }
+
+  if (!events || !events.length) { Logger.log('fetchDiceVenue: no events for ' + venueConfig.name); return []; }
+
+  var parsed = [];
+  events.forEach(function(item) {
+    var ev = diceParseEvent(item, venueConfig, today);
+    if (ev) parsed.push(ev);
+  });
+  Logger.log('fetchDiceVenue: ' + venueConfig.name + ' → ' + parsed.length + '/' + events.length + ' parsed');
+  return parsed;
+}
+
+function diceParseEvent(item, venueConfig, today) {
+  if (!item) return null;
+  var status = (item.status || '').toLowerCase();
+  if (status === 'cancelled' || status === 'canceled') return null;
+  var soldOut = (status === 'sold_out' || status === 'soldout');
+
+  var startRaw = (item.dates && item.dates.event_start_date) || '';
+  if (!startRaw) return null;
+  var iso = startRaw.substring(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso) || iso < today) return null;
+
+  var timeStr = '';
+  if (startRaw.length >= 16) {
+    var tp = startRaw.substring(11, 16), hr = parseInt(tp.split(':')[0], 10), mn = tp.split(':')[1] || '00';
+    var ampm = hr >= 12 ? 'pm' : 'am';
+    hr = hr > 12 ? hr - 12 : (hr === 0 ? 12 : hr);
+    timeStr = hr + (mn !== '00' ? ':' + mn : '') + ampm;
+  }
+
+  var bands = [];
+  var lineup = item.summary_lineup;
+  if (lineup && lineup.top_artists && lineup.top_artists.length) {
+    lineup.top_artists.forEach(function(a) { var n = (a.name || '').trim(); if (n.length > 1) bands.push(n); });
+  }
+  if (!bands.length) {
+    var name = (item.name || '').trim();
+    if (name) {
+      var nb = name.split(/\s*(?:,|\/|\+|w\/|feat\.?|ft\.?|with|&)\s*/i).map(function(b){return b.trim();}).filter(function(b){return b.length>1;});
+      bands = nb.length ? nb : [name];
+    }
+  }
+  if (!bands.length) return null;
+
+  var priceStr = '';
+  var priceObj = item.price || {};
+  if (priceObj.amount_from > 0) priceStr = '$' + (priceObj.amount_from / 100).toFixed(0);
+  else if (priceObj.amount > 0)  priceStr = '$' + (priceObj.amount / 100).toFixed(0);
+
+  var ageStr = '';
+  try {
+    var hl = (item.about && item.about.highlights) || [];
+    for (var hi = 0; hi < hl.length; hi++) {
+      if (hl[hi].type === 'age_restriction') {
+        var m = (hl[hi].title || '').match(/(\d+)\+/);
+        if (m) { ageStr = m[1] + '+'; break; }
+        if (/all ages/i.test(hl[hi].title)) { ageStr = 'all ages'; break; }
+      }
+    }
+  } catch(e) {}
+
+  var out = {
+    date: iso, venue: venueConfig.name, maps_url: venueConfig.maps || '',
+    _city: venueConfig.city,
+    meta: [timeStr, priceStr, ageStr].filter(Boolean).join(' · '),
+    bands: bands, lk: 'https://dice.fm/event/' + (item.perm_name || ''),
+    so: soldOut, _source: venueConfig.source || 'dice',
+  };
+  if (venueConfig.genre_hint) out._tmSg = venueConfig.genre_hint;
+  return out;
+}
+
+// ─── Date/time helpers ────────────────────────────────────────────────────────
+
+// Parses Dice date strings into YYYY-MM-DD.
+// Handles:
+//   "2026-06-14T21:00:00"           (ISO local, v1 REST)
+//   "2026-06-14T21:00:00-07:00"     (ISO with offset)
+//   "Sat, 14 Jun 2026 at 21:00 (UTC-07:00)"   (human-readable, legacy)
+//   "Thu, 23 Apr 2026 18:00 UTC"    (TicketsData wrapper format)
+function diceParseDate(s) {
+  if (!s) return null;
+  // ISO prefix — most reliable
+  var isoM = s.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (isoM) return isoM[1];
+  // Human-readable: "Sat, 14 Jun 2026 ..."
+  var humanM = s.match(/\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+(\d{4})\b/i);
+  if (humanM) {
+    var MON = { jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12 };
+    var mo  = MON[humanM[2].toLowerCase().substring(0, 3)];
+    if (mo) return humanM[3] + '-' + pad2(mo) + '-' + pad2(parseInt(humanM[1], 10));
+  }
+  return null;
+}
+
+// Extracts HH:MM[am/pm] from a Dice date string, or '' if absent.
+function diceParseTime(s) {
+  if (!s) return '';
+  // ISO time portion: T21:00 → 9pm
+  var isoT = s.match(/T(\d{2}):(\d{2})/);
+  if (isoT) {
+    var h = parseInt(isoT[1], 10), mn = isoT[2];
+    var ap = h >= 12 ? 'pm' : 'am';
+    h = h > 12 ? h - 12 : (h === 0 ? 12 : h);
+    return h + (mn !== '00' ? ':' + mn : '') + ap;
+  }
+  // Human-readable: "at 21:00" or "18:00 UTC"
+  var humanT = s.match(/\bat\s+(\d{1,2}):(\d{2})\b/i) || s.match(/\b(\d{2}):(\d{2})\s*(?:UTC|[+-]\d)/);
+  if (humanT) {
+    var h2 = parseInt(humanT[1], 10), mn2 = humanT[2];
+    var ap2 = h2 >= 12 ? 'pm' : 'am';
+    h2 = h2 > 12 ? h2 - 12 : (h2 === 0 ? 12 : h2);
+    return h2 + (mn2 !== '00' ? ':' + mn2 : '') + ap2;
+  }
+  return '';
+}
+
+// ─── Test helper ──────────────────────────────────────────────────────────────
+function testDiceFetch() {
+  var events = fetchDice();
+  Logger.log('testDiceFetch: ' + events.length + ' total events');
+  events.slice(0, 20).forEach(function(ev) {
+    Logger.log(
+      ev.date + ' | ' + ev.venue + ' | ' + (ev.bands || []).join(', ') +
+      ' | sg=' + (ev._tmSg || '-') +
+      ' | t=' + (ev.meta || '').split(' · ')[0] +
+      ' | lk=' + (ev.lk || '').substring(0, 60)
+    );
+  });
+  // Venue breakdown
+  var vcounts = {};
+  events.forEach(function(ev) { vcounts[ev.venue] = (vcounts[ev.venue] || 0) + 1; });
+  Logger.log('--- Venue counts ---');
+  Object.keys(vcounts).sort().forEach(function(v) {
+    Logger.log('  ' + vcounts[v] + '  ' + v);
+  });
+}
+
+// ─── Eventbrite API ───────────────────────────────────────────────────────────
+function fetchEventbrite(){if(!EB_API_KEY)return[];var allEvents=[],today=new Date(),startIso=today.toISOString().substring(0,10)+'T00:00:00Z',future=new Date(today.getTime()+EB_DAYS_AHEAD*86400000),endIso=future.toISOString().substring(0,10)+'T23:59:59Z',headers={'Authorization':'Bearer '+EB_API_KEY},opts={muteHttpExceptions:true,headers:headers};EB_ORGANIZERS.forEach(function(org){if(!org.id)org.id=ebResolveOrganizerId(org.keyword)||'';});EB_ORGANIZERS.forEach(function(org){if(!org.id){Logger.log('fetchEventbrite: no organizer ID for "'+org.keyword+'" — skipping');return;}var page=1,hasMore=true;while(hasMore&&page<=10){Utilities.sleep(300);var url=EB_API_BASE+'/organizers/'+org.id+'/events/?status=live&start_date.range_start='+startIso+'&start_date.range_end='+endIso+'&expand=ticket_classes,venue&page='+page;try{var resp=UrlFetchApp.fetch(url,opts);var code=resp.getResponseCode();if(code===401){Logger.log('fetchEventbrite: 401 — check EB_API_KEY');return;}if(code===404){Logger.log('fetchEventbrite org 404: "'+org.keyword+'" id='+org.id);org.id='';return;}if(code!==200){Logger.log('fetchEventbrite org HTTP '+code+': "'+org.keyword+'"');break;}var data=JSON.parse(resp.getContentText());(data.events||[]).forEach(function(ev){var parsed=ebParseEvent(ev,org,'organizer');if(parsed)allEvents.push(parsed);});var pg=data.pagination||{};hasMore=!!(pg.has_more_items);Logger.log('fetchEventbrite org: '+org.name_hint+' p'+page+' — '+(data.events||[]).length+' events'+(hasMore?' (more)':''));page++;}catch(e){Logger.log('fetchEventbrite org error "'+org.keyword+'": '+e);break;}}});Logger.log('fetchEventbrite: '+allEvents.length+' total events');return allEvents;}
+
+function ebResolveOrganizerId(keyword){if(!keyword)return null;try{Utilities.sleep(300);var url=EB_API_BASE+'/events/search/?q='+encodeURIComponent(keyword)+'&location.address='+encodeURIComponent('San Francisco Bay Area CA')+'&location.within=60mi&categories='+EB_CATEGORY_ID+'&expand=organizer&page_size=10';var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true,headers:{'Authorization':'Bearer '+EB_API_KEY}});if(resp.getResponseCode()!==200){Logger.log('ebResolveOrganizerId: HTTP '+resp.getResponseCode()+' for "'+keyword+'"');return null;}var data=JSON.parse(resp.getContentText());var events=data.events||[];var kwWords=keyword.toLowerCase().replace(/[^a-z0-9 ]/g,'').split(/\s+/).filter(function(w){return w.length>3;});for(var i=0;i<events.length;i++){var org=events[i].organizer;if(!org||!org.id)continue;var orgName=(org.name||'').toLowerCase();var matchCount=kwWords.filter(function(w){return orgName.indexOf(w)!==-1;}).length;if(matchCount>=Math.min(2,kwWords.length)){Logger.log('ebResolveOrganizerId: "'+keyword+'" → id='+org.id+' name="'+org.name+'"');return org.id;}}Logger.log('ebResolveOrganizerId: no confident match for "'+keyword+'"');return null;}catch(e){Logger.log('ebResolveOrganizerId error "'+keyword+'": '+e);return null;}}
+
+function ebResolveAllIds(){Logger.log('=== ebResolveAllIds: organizers ('+EB_ORGANIZERS.length+') ===');EB_ORGANIZERS.forEach(function(org){if(org.id){Logger.log('[org] '+org.keyword+' → already set: '+org.id);return;}var id=ebResolveOrganizerId(org.keyword);Logger.log('[org] PASTE: keyword="'+org.keyword+'" id="'+(id||'NOT FOUND')+'"');});Logger.log('=== ebResolveAllIds: done ===');}
+
+function ebClassifyPerformer(name,defaultType,mbCache){if(!name)return false;if(/^dj[\s_]/i.test(name.trim()))return true;if(defaultType==='live')return false;var key=name.toLowerCase().replace(/[^a-z0-9]/g,'').substring(0,25);var entry=mbCache&&mbCache[key];if(entry&&entry.tags&&entry.tags.length){var tags=entry.tags.map(function(t){return(typeof t==='object'?t.name:t).toLowerCase().trim();});var hasLiveTag=tags.some(function(t){return EB_LIVE_MB_TAGS.some(function(lt){return t===lt||t.indexOf(lt)!==-1;});});if(hasLiveTag)return false;var djTags=['dj','disc jockey','electronic','techno','house','trance','edm','club','dance'];var hasDjTag=tags.some(function(t){return djTags.some(function(dt){return t===dt||t.indexOf(dt)!==-1;});});if(hasDjTag)return true;}return defaultType==='dj';}
+
+function ebIsDjEvent(bands,defaultType,mbCache){if(!bands||!bands.length)return defaultType==='dj';var djCount=0;bands.forEach(function(b){if(ebClassifyPerformer(b,defaultType,mbCache))djCount++;});if(defaultType==='dj')return djCount>=1;if(defaultType==='live')return djCount>bands.length/2;return djCount>=bands.length/2;}
+
+function ebApplyDjFlags(ebRaw,mbCache){var djCount=0;(ebRaw||[]).forEach(function(ev){var isDJ=ebIsDjEvent(ev.bands,ev._ebDefaultType,mbCache);ev._ebIsDJ=isDJ;if(isDJ){djCount++;if(!ev._tmSg)ev._tmSg=ebDjGenreHint(ev.bands,ev._ebDefaultType);}if(ev._ebParenTags&&ev._ebParenTags.length&&!ev._tmSg){ev._tmSg=ev._ebParenTags[0];}});Logger.log('ebApplyDjFlags: '+djCount+' DJ events, '+((ebRaw||[]).length-djCount)+' live events');}
+
+function ebDjGenreHint(bands,defaultType){var nameText=(bands||[]).join(' ').toLowerCase();if(/techno|industrial|hard tech/.test(nameText))return'techno';if(/house/.test(nameText))return'house';if(/trance|psytrance/.test(nameText))return'trance';if(/drum.?and.?bass|dnb|jungle/.test(nameText))return'drum and bass';if(/dubstep|bass music/.test(nameText))return'dubstep';if(/disco|funk/.test(nameText))return'disco';if(/hip.?hop|rap/.test(nameText))return'hip-hop';if(/soul|r.?b/.test(nameText))return'soul';return defaultType==='dj'?'club':null;}
+
+function ebParseEvent(eventObj,source,sourceType){
+  if(!eventObj)return null;
+  if(sourceType==='organizer'){var v=eventObj.venue;if(!v||!v.address)return null;
+  var cityName=(v.address.city||'').toLowerCase();
+  var bayAreaCities=['san francisco','oakland','berkeley','san jose','palo alto','san mateo','redwood city','sunnyvale','mountain view','santa clara','milpitas','fremont','hayward','daly city','south san francisco','san rafael','novato','petaluma','santa rosa','sebastopol','sausalito','mill valley','concord','walnut creek','pleasant hill','richmond','el cerrito','emeryville','alameda','san leandro','livermore','pleasanton','dublin','union city','newark','santa cruz','capitola','bolinas'];
+  if(cityName&&bayAreaCities.indexOf(cityName)===-1)return null;}
+  var start=eventObj.start||{},startLocal=start.local||start.utc||'';
+  if(!startLocal)return null;
+  var iso=startLocal.substring(0,10);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(iso))return null;
+  var timeStr='';
+  if(startLocal.length>=16){var tp=startLocal.substring(11,16),hr=parseInt(tp.split(':')[0],10),mn=tp.split(':')[1]||'00';var ampm=hr>=12?'pm':'am';hr=hr>12?hr-12:(hr===0?12:hr);timeStr=hr+(mn!=='00'?':'+mn:'')+ampm;}var venue=eventObj.venue||{},venueName=(venue.name||source.name_hint||'Unknown').trim(),address=venue.address||{},mapsUrl=source.maps||'';
+  if(!mapsUrl&&address.address_1){mapsUrl='https://maps.google.com/?q='+encodeURIComponent(address.address_1+' '+(address.city||'')+' '+(address.region||'')+' '+(address.postal_code||''));}var rawTitle=((eventObj.name&&eventObj.name.text)||'').trim();
+  if(!rawTitle)return null;
+  var title=rawTitle;
+  if(/^SET[:\s]/i.test(title))title=title.replace(/^SET[:\s]+/i,'');var parenTags=[],parenRe=/\(([^)]+)\)/g,parenMatch;while((parenMatch=parenRe.exec(title))!==null){var inner=parenMatch[1].trim().toLowerCase();
+  if(inner.length>1&&inner.length<40)parenTags.push(inner);}title=title.replace(/\([^)]+\)/g,'').trim();var suffixPatterns=[/\s*[-–]\s*$/,/\s+360\s+experience.*$/i,/\s+all\s+night\s+long\s*$/i,/\s+afterparty\s*$/i,/\s+day\s+party\s*$/i,/\s+block\s+party\s*$/i,/\s+boat\s+party\s*$/i,/\s+rooftop\s+party\s*$/i,/\s+presents.*$/i,/\s+pres\.\s*.*$/i,/\s+tour\s*$/i,/\s+live\s+at.*$/i,/\s+in\s+sf\s*$/i,/\s+in\s+san\s+francisco\s*$/i,/\s+in\s+oakland\s*$/i,/\s*-\s*open\s+to\s+all\s+ages.*$/i,/\s*[-–]\s*free\s+entry.*$/i,/\s+w\/\s+special\s+guests?.*$/i,/\s+w\/\s+friends.*$/i,/\s+\+\s*more\s*$/i,/\s+\+\s*friends\s*$/i,/\s+&\s+friends\s*$/i,/\s+special\s+guests?.*$/i];suffixPatterns.forEach(function(re){title=title.replace(re,'').trim();});var bands=title.split(/\s*(?:,|\/|\+|w\/|feat\.?|ft\.?|with|&)\s*/i).map(function(b){return b.trim();}).filter(function(b){return b.length>1;});if(!bands.length)bands=[title];var JUNK_BANDS={'sf':true,'san francisco':true,'oakland':true,'bay area':true,'tba':true,'tbd':true,'special guest':true,'special guests':true,'more':true,'and more':true,'and friends':true};bands=bands.filter(function(b){return!JUNK_BANDS[b.toLowerCase()];});if(!bands.length)return null;var price='';if(eventObj.is_free)price='free';else if(eventObj.ticket_classes&&eventObj.ticket_classes.length){var minCents=null;eventObj.ticket_classes.forEach(function(tc){if(tc.cost&&tc.cost.value&&(minCents===null||tc.cost.value<minCents))minCents=tc.cost.value;});if(minCents!==null)price='$'+(minCents/100).toFixed(0);}var ticketUrl=eventObj.url||'';
+return{date:iso,venue:venueName,maps_url:mapsUrl,_city:address.city||source.city||'',meta:timeStr+(price?' · '+price:''),bands:bands,lk:ticketUrl,so:!!eventObj.is_sold_out,age:'',_source:source.source,_ebDefaultType:source.default_type||'mixed',_ebParenTags:parenTags};
+}
+
+function testEbFetch(){var allEvents=fetchEventbrite();Logger.log('Total EB events fetched: '+allEvents.length);allEvents.slice(0,5).forEach(function(ev){Logger.log(ev.date+' | '+ev.venue+' | '+(ev.bands||[]).join(', ')+' | '+ev._source);});}
+function testEventimFetch(){var events=fetchEventim();Logger.log('Total Eventim events fetched: '+events.length);events.slice(0,15).forEach(function(ev){Logger.log(ev.date+' | '+ev.venue+' | '+(ev.bands||[]).join(', ')+' | sg='+(ev._tmSg||'-')+' | lk='+(ev.lk||'').substring(0,70));});var venueCounts={};events.forEach(function(ev){venueCounts[ev.venue]=(venueCounts[ev.venue]||0)+1;});Logger.log('--- Venue distribution ---');Object.keys(venueCounts).sort(function(a,b){return venueCounts[b]-venueCounts[a];}).forEach(function(v){Logger.log('  '+venueCounts[v]+'  '+v);});}
+
+// ─── SeatGeek API ─────────────────────────────────────────────────────────────
+function fetchSeatgeek(){if(!SG_API_KEY)return[];var allEvents=[],today=new Date(),startIso=today.toISOString().substring(0,10),future=new Date(today.getTime()+180*86400000),endIso=future.toISOString().substring(0,10);SG_VENUES.forEach(function(v){if(!v.id){var id=sgResolveVenueId(v.keyword);if(!id){Logger.log('fetchSeatgeek: no venue ID for "'+v.keyword+'" — skipping');return;}v.id=id;}var page=1,hasMore=true;while(hasMore&&page<=5){Utilities.sleep(300);var url=SG_API_BASE+'/events?client_id='+SG_API_KEY+'&venue.id='+v.id+'&datetime_utc.gte='+startIso+'&datetime_utc.lte='+endIso+'&per_page=50&page='+page;try{var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200){Logger.log('fetchSeatgeek HTTP '+resp.getResponseCode()+' for venue '+v.keyword);break;}var data=JSON.parse(resp.getContentText());(data.events||[]).forEach(function(ev){var parsed=sgParseEvent(ev,v);if(parsed)allEvents.push(parsed);});var meta=data.meta||{};hasMore=(meta.page||1)*(meta.per_page||50)<(meta.total||0);page++;}catch(e){Logger.log('fetchSeatgeek error venue "'+v.keyword+'": '+e);break;}}});Logger.log('fetchSeatgeek: '+allEvents.length+' total events');return allEvents;}
+
+function sgResolveVenueId(keyword){if(!keyword)return null;try{Utilities.sleep(300);var url=SG_API_BASE+'/venues?client_id='+SG_API_KEY+'&q='+encodeURIComponent(keyword)+'&per_page=5';var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200)return null;var data=JSON.parse(resp.getContentText()),venues=data.venues||[];if(!venues.length)return null;var kwWords=keyword.toLowerCase().split(/\s+/).filter(function(w){return w.length>2;});for(var i=0;i<venues.length;i++){var name=(venues[i].name||'').toLowerCase();var matched=kwWords.filter(function(w){return name.indexOf(w)!==-1;}).length;if(matched>=Math.min(2,kwWords.length)){Logger.log('sgResolveVenueId: "'+keyword+'" → '+venues[i].id+' ('+venues[i].name+')');return venues[i].id;}}return null;}catch(e){Logger.log('sgResolveVenueId error "'+keyword+'": '+e);return null;}}
+
+function sgParseEvent(eventObj,venueConfig){if(!eventObj)return null;var dt=eventObj.datetime_local||eventObj.datetime_utc||'';if(!dt)return null;var iso=dt.substring(0,10);if(!/^\d{4}-\d{2}-\d{2}$/.test(iso))return null;var timeStr='';if(dt.length>=16){var tp=dt.substring(11,16),hr=parseInt(tp.split(':')[0],10),mn=tp.split(':')[1]||'00';var ampm=hr>=12?'pm':'am';hr=hr>12?hr-12:(hr===0?12:hr);timeStr=hr+(mn!=='00'?':'+mn:'')+ampm;}var bands=(eventObj.performers||[]).map(function(p){return(p.name||'').trim();}).filter(Boolean);if(!bands.length){var title=eventObj.title||eventObj.short_title||'';bands=title.split(/\s*(?:,|&|with|feat\.?|vs\.?|\+)\s*/i).map(function(b){return b.trim();}).filter(Boolean);}if(!bands.length)return null;var ticketUrl=eventObj.url||'',price='';if(eventObj.stats){var lp=eventObj.stats.lowest_price;if(lp&&lp>0)price='$'+lp;}var sgTag=null;if(eventObj.taxonomies&&eventObj.taxonomies.length){var top=eventObj.taxonomies[0].name||'';
+if(TM_GENRE_MAP[top]&&TM_GENRE_MAP[top].sg)sgTag=TM_GENRE_MAP[top].sg.toLowerCase();}
+var isSports = (eventObj.taxonomies && eventObj.taxonomies.length &&
+  (eventObj.taxonomies[0].name || '').toLowerCase() === 'sports');
+  return{date:iso,venue:venueConfig.name,maps_url:venueConfig.maps||'',_city: venueConfig.city,meta:timeStr+(price?' · '+price:''),bands:bands,lk:ticketUrl,so:false,_source:venueConfig.source||'seatgeek',_tmSg:sgTag, _isSports: isSports};}
+
+// ─── Ticketmaster API ─────────────────────────────────────────────────────────
+function fetchTicketmaster(){if(!TM_API_KEY)return[];var allEvents=[],today=new Date(),startIso=today.toISOString().substring(0,19)+'Z',future=new Date(today.getTime()+180*86400000),endIso=future.toISOString().substring(0,19)+'Z';TM_VENUES.forEach(function(v){if(!v.id){var id=tmResolveVenueId(v.keyword);if(!id){Logger.log('fetchTicketmaster: no venue ID for "'+v.keyword+'" — skipping');return;}v.id=id;}var page=0,totalPages=1;while(page<totalPages&&page<5){Utilities.sleep(300);var url=TM_API_BASE+'/events.json?apikey='+TM_API_KEY+'&venueId='+v.id+'&startDateTime='+startIso+'&endDateTime='+endIso+'&size=50&page='+page;try{var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200){Logger.log('fetchTicketmaster HTTP '+resp.getResponseCode()+' for venue '+v.keyword);break;}var data=JSON.parse(resp.getContentText());var events=data._embedded&&data._embedded.events||[];events.forEach(function(ev){var parsed=tmParseEvent(ev,v);if(parsed)allEvents.push(parsed);});var pg=data.page||{};totalPages=pg.totalPages||1;page++;}catch(e){Logger.log('fetchTicketmaster error venue "'+v.keyword+'": '+e);break;}}});Logger.log('fetchTicketmaster: '+allEvents.length+' total events');return allEvents;}
+
+function tmResolveVenueId(keyword){if(!keyword)return null;try{Utilities.sleep(300);var url=TM_API_BASE+'/venues.json?apikey='+TM_API_KEY+'&keyword='+encodeURIComponent(keyword)+'&size=5';var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200)return null;var data=JSON.parse(resp.getContentText());var venues=data._embedded&&data._embedded.venues||[];if(!venues.length)return null;var kwWords=keyword.toLowerCase().split(/\s+/).filter(function(w){return w.length>2;});for(var i=0;i<venues.length;i++){var name=(venues[i].name||'').toLowerCase();var matched=kwWords.filter(function(w){return name.indexOf(w)!==-1;}).length;if(matched>=Math.min(2,kwWords.length)){Logger.log('tmResolveVenueId: "'+keyword+'" → '+venues[i].id+' ('+venues[i].name+')');return venues[i].id;}}return null;}catch(e){Logger.log('tmResolveVenueId error "'+keyword+'": '+e);return null;}}
+
+function tmParseEvent(eventObj,venueConfig){
+  if(!eventObj)return null;var dates=eventObj.dates||{},start=dates.start||{},iso=start.localDate||'';
+  if(!iso||!/^\d{4}-\d{2}-\d{2}$/.test(iso))
+  return null;var timeStr='';
+  if(start.localTime){var tp=start.localTime.substring(0,5),hr=parseInt(tp.split(':')[0],10),mn=tp.split(':')[1]||'00';var ampm=hr>=12?'pm':'am';hr=hr>12?hr-12:(hr===0?12:hr);timeStr=hr+(mn!=='00'?':'+mn:'')+ampm;}
+  var attractions=eventObj._embedded&&eventObj._embedded.attractions||[];
+  var bands=attractions.map(function(a){return(a.name||'').trim();}).filter(Boolean);
+  if(!bands.length){bands=(eventObj.name||'').split(/\s*(?:,|&|with|feat\.?|vs\.?|\+)\s*/i).map(function(b){return b.trim();}).filter(Boolean);}
+  if(!bands.length)
+  return null;var ticketUrl=eventObj.url||'',price='';
+  if(eventObj.priceRanges&&eventObj.priceRanges.length){var pr=eventObj.priceRanges[0];if(pr.min)price='$'+pr.min;}var tmSg=null;if(eventObj.classifications&&eventObj.classifications.length){var cls=eventObj.classifications[0],genreName=(cls.genre&&cls.genre.name)||'';
+  if(TM_GENRE_MAP[genreName]&&TM_GENRE_MAP[genreName].sg)tmSg=TM_GENRE_MAP[genreName].sg.toLowerCase();}
+  var isSports = false;
+  if (eventObj.classifications && eventObj.classifications.length) {
+  var seg = eventObj.classifications[0].segment;
+  if (seg && seg.name === 'Sports') isSports = true;
+}return{date:iso,venue:venueConfig.name,maps_url:venueConfig.maps||'',_city: venueConfig.city,meta:timeStr+(price?' · '+price:''),bands:bands,lk:ticketUrl,so:false,_source:venueConfig.source||'ticketmaster',_tmSg:tmSg, _isSports: isSports };}
+
+// ─── Yoshi's parser (v2.22 — restored from v2.20) ────────────────────────────
+// v2.21 had regressed to looking for class="event-card" anchors.
+// Correct parser: <li> items with M.D date format in <strong> tags.
+function parseYoshis(html) {
+  var events = [];
+  if (!html) return events;
+  var today = new Date(), curYear = today.getFullYear(), curMonth = today.getMonth() + 1;
+  var chunks = html.split(/<li[^>]*>/i);
+  for (var i = 1; i < chunks.length; i++) {
+    var chunk = chunks[i].split('</li>')[0];
+    var strongM = chunk.match(/<strong[^>]*>([\s\S]*?)<\/strong>/i);
+    if (!strongM) continue;
+    var dateText = strongM[1].replace(/<[^>]+>/g, '').trim();
+    var mdMatches = dateText.match(/\d{1,2}\.\d{1,2}/g);
+    if (!mdMatches || !mdMatches.length) continue;
+    var dates = [];
+    for (var di = 0; di < mdMatches.length; di++) {
+      var parts = mdMatches[di].split('.');
+      var month = parseInt(parts[0], 10), day = parseInt(parts[1], 10);
+      if (month < 1 || month > 12 || day < 1 || day > 31) continue;
+      var year = (month < curMonth - 1) ? curYear + 1 : curYear;
+      if (curMonth >= 11 && month <= 2) year = curYear + 1;
+      dates.push(year + '-' + pad2(month) + '-' + pad2(day));
+    }
+    if (dates.length === 2) {
+      var d1 = new Date(dates[0]), d2 = new Date(dates[1]), filled = [], cur = new Date(d1);
+      while (cur <= d2) {
+        filled.push(cur.getFullYear() + '-' + pad2(cur.getMonth() + 1) + '-' + pad2(cur.getDate()));
+        cur.setDate(cur.getDate() + 1);
+      }
+      if (filled.length <= 7) dates = filled;
+    }
+    if (!dates.length) continue;
+    var linkM = chunk.match(/href=["'](?:https:\/\/yoshis\.com)?(\/events\/(?:buy-tickets|sold-out)\/([^"']+)\/detail)["'][^>]*>\s*<img/i);
+    if (!linkM) continue;
+    var detailPath = linkM[1], isSoldOut = /\/sold-out\//.test(detailPath);
+    var titleM = chunk.match(/<h3[^>]*>\s*<a[^>]*href=["'][^"']+["'][^>]*>([\s\S]*?)<\/a>\s*<\/h3>/i);
+    if (!titleM) continue;
+    var rawTitle = stripHtml(titleM[1]).trim();
+    if (!rawTitle || rawTitle.length < 2) continue;
+    var ticketM = chunk.match(/href=["'](https:\/\/(?:www\.etix\.com|tickets\.yoshis\.com)[^"']+)["']/i);
+    var ticketUrl = ticketM ? ticketM[1] : ('https://yoshis.com' + detailPath);
+    var beforeImg = chunk.substring(0, chunk.search(/href=["'](?:https:\/\/yoshis\.com)?\/events\/(?:buy-tickets|sold-out)/i));
+    var timeM = beforeImg.match(/\b(\d{1,2}(?::\d{2})?\s*(?:AM|PM))\b/i);
+    var timeStr = timeM ? timeM[1].toLowerCase().replace(/\s+/g, '') : '';
+    var priceM = chunk.match(/(\$[\d,]+(?:\s*[-–]\s*\$[\d,]+)?|\bFREE\b|\bSold\s+Out\b)/i);
+    var priceStr = isSoldOut ? 'Sold Out' : (priceM ? priceM[1] : '');
+    var artistStr = rawTitle, colonIdx = rawTitle.indexOf(':');
+    if (colonIdx > 0) {
+      var afterColon = rawTitle.substring(colonIdx + 1).trim();
+      artistStr = afterColon || rawTitle.substring(0, colonIdx).trim();
+    }
+    var bands = artistStr.split(/,\s*|\s+(?:w\/|feat\.?|ft\.?|with|and|\+)\s+/i)
+      .map(function(b) { return b.trim(); }).filter(function(b) { return b.length > 0; });
+    if (!bands.length) bands = [rawTitle];
+    bands = bands.map(function(b) {
+      return b.replace(/\w\S*/g, function(w) { return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase(); });
+    });
+    var meta = [timeStr, priceStr].filter(Boolean).join(' · ');
+    for (var dj = 0; dj < dates.length; dj++) {
+      events.push({ date: dates[dj], venue: "Yoshi's",
+    maps_url: 'https://maps.google.com/?q=510+Embarcadero+West+Oakland+CA', _city: 'Oakland',
+    meta: meta, bands: bands, lk: ticketUrl, _source: 'yoshis' });
+    }
+  }
+  Logger.log('parseYoshis: ' + events.length + ' events');
+  return events;
+}
+
+// ─── Paramount parser ─────────────────────────────────────────────────────────
+function parseParamount(html){if(!html)return[];var events=[];var eventRegex=/<article[^>]*class="[^"]*event[^"]*"[^>]*>([\s\S]*?)<\/article>/gi;var match;while((match=eventRegex.exec(html))!==null){var block=match[1];var titleMatch=block.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i)||block.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i);if(!titleMatch)continue;var title=stripHtml(titleMatch[1]).trim();if(!title)continue;var dateMatch=block.match(/datetime="([^"]+)"/i)||block.match(/(\w+\s+\d+,?\s+\d{4})/);if(!dateMatch)continue;var iso=parseRiotlistDate(dateMatch[1]);if(!iso)continue;var urlMatch=block.match(/href="([^"]+)"/i);var url=urlMatch?urlMatch[1]:'';
+if(url&&!url.startsWith('http'))url='https://www.paramountoakland.org'+url;
+events.push({date:iso,venue:'Paramount Theatre',maps_url:'https://maps.google.com/?q=2025+Broadway+Oakland+CA+94612',_city:'Oakland',meta:'',bands:[title],lk:url,so:false,_source:'paramount'});
+}Logger.log('parseParamount: '+events.length+' events');return events;}
+
+function fetchDnaLounge(){var url='https://www.dnalounge.com/calendar/ical.ics';try{var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200){Logger.log('fetchDnaLounge: HTTP '+resp.getResponseCode());return[];}var ics=resp.getContentText();var events=[],eventBlocks=ics.split('BEGIN:VEVENT');eventBlocks.slice(1).forEach(function(block){var endIdx=block.indexOf('END:VEVENT');if(endIdx>0)block=block.substring(0,endIdx);var summary=(block.match(/SUMMARY:([^\r\n]+)/)||[])[1]||'';var dtstart=(block.match(/DTSTART(?:;[^:]+)?:([^\r\n]+)/)||[])[1]||'';var url=(block.match(/URL:([^\r\n]+)/)||[])[1]||'';if(!summary||!dtstart)return;var iso=dtstart.length>=8?(dtstart.substring(0,4)+'-'+dtstart.substring(4,6)+'-'+dtstart.substring(6,8)):'';if(!iso)return;var bands=summary.split(/\s*(?:,|&|with|feat\.?|vs\.?|\+)\s*/i).map(function(b){return b.trim();}).filter(Boolean);
+events.push({date:iso,venue:'DNA Lounge',maps_url:'https://maps.google.com/?q=375+Eleventh+St+San+Francisco+CA+94103',_city:'San Francisco',meta:'',bands:bands,lk:url,so:false,_source:'dnalounge'});
+});Logger.log('fetchDnaLounge: '+events.length+' events');return events;}catch(e){Logger.log('fetchDnaLounge error: '+e);return[];}}
+
+// ─── Riotlist parser (v2.22 — restored from v2.20) ───────────────────────────
+// v2.21 had regressed to a line-by-line <h2>+<tr>/<td> parser.
+// Correct parser: <ul class="day"> / <ul class="show"> list structure.
+function parseRiotlist(html) {
+  const events = [];
+  const chunks = html.split(/<ul\b[^>]*class\s*=\s*["']day["'][^>]*>/i);
+  for (var i = 1; i < chunks.length; i++) {
+    const chunk = chunks[i];
+    const dli = chunk.match(/<li\b[^>]*class\s*=\s*["']date["'][^>]*>([\s\S]*?)<\/li>/i);
+    if (!dli) continue;
+    const iso = parseRiotlistDate(stripHtml(dli[1]));
+    if (!iso) continue;
+    const sp = /<ul\b[^>]*class\s*=\s*["']show["'][^>]*>([\s\S]*?)<\/ul>/gi;
+    let sm;
+    while ((sm = sp.exec(chunk)) !== null) {
+      const show = sm[1];
+      const ml = show.match(/<li\b[^>]*class\s*=\s*["']meta["'][^>]*>([\s\S]*?)<\/li>/i);
+      if (!ml) continue;
+      let venue = '', murl = '', al = ml[1];
+      const vl = ml[1].match(/<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
+      if (vl) { venue = stripHtml(vl[2]); murl = decodeHtml(vl[1]); al = ml[1].replace(vl[0], ''); }
+      const mt = stripHtml(al).replace(/^[\s\u00b7\u2022]+/, '').trim();
+      const bands = [];
+      const lp = /<li\b([^>]*)>([\s\S]*?)<\/li>/gi;
+      let lm;
+      while ((lm = lp.exec(show)) !== null) {
+        if (/\bclass\s*=\s*["'][^"']*\bmeta\b[^"']*["']/i.test(lm[1])) continue;
+        const b = stripHtml(lm[2]);
+        if (!b) continue;
+        // v2.25: venue-site feeds (e.g. Bottom of the Hill) emit "A ~ B ~ C"
+        if (b.indexOf('~') !== -1) {
+          b.split(/\s*~\s*/).forEach(function(p) { p = p.trim(); if (p) bands.push(p); });
+        } else {
+          bands.push(b);
+        }
+      }
+      events.push({ date: iso, venue: venue, maps_url: murl, meta: mt, bands: bands });
+    }
+  }
+  Logger.log('parseRiotlist: ' + events.length + ' events');
+  return events;
+}
+
+// parseRiotlistDate: expects "D Mon YYYY" format e.g. "17 May 2026"
+// Also used by parseParamount for "Month D, YYYY" format.
+function parseRiotlistDate(text) {
+  const M = { jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12 };
+  const m = text.match(/\b(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s*(\d{4})/i);
+  if (!m) return null;
+  const mo = M[m[2].toLowerCase().substring(0, 3)];
+  return mo ? m[3] + '-' + pad2(mo) + '-' + pad2(parseInt(m[1], 10)) : null;
+}
+
+// riotlist.com/sf now merges several upstream feeds into one page and emits
+// overlapping <ul class="show"> blocks for the same show:
+//   (a) Koepke list   — full bill, "7pm/8pm · All ages", maps q="Castro, San Francisco"
+//   (b) venue sites   — headliner only or "A ~ B ~ C", "8:00 PM", maps q has full address
+//   (c) per-artist    — ONE block per act, 24h time + genre word, maps q ends ", <City>, CA"
+//                       (city is frequently wrong — UC Theatre/Arlene Francis tagged SF)
+// consolidateRiotlist() collapses these to one event per show before merge.
+var RL_FOLD_MAX_GAP_MINS = 180;
+ 
+function rlClusterKey(name) {
+  var s = venueSlug(name || '').replace(/^the-/, '').replace(/theater/g, 'theatre');
+  return (ALIAS_LOOKUP && ALIAS_LOOKUP[s]) || s;
+}
+ 
+function rlBandKey(b) { return artistCacheKey(b || '').replace(/[^a-z0-9]/g, ''); }
+ 
+function rlBandMatch(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  var shortK = a.length <= b.length ? a : b, longK = a.length <= b.length ? b : a;
+  if (shortK.length >= 4 && longK.indexOf(shortK) !== -1) return true;   // "dyingfetusandsanguisugabogg" ⊃ "dyingfetus"
+  return shortK.length >= 5 && mbEditDistance1(a, b);                      // Morrhy/Morphy
+}
+ 
+function rlIsPerArtistFeed(ev) {
+  var q = '';
+  try { q = decodeURIComponent((String(ev.maps_url || '').match(/[?&]q=([^&]*)/) || [])[1] || ''); } catch (e) {}
+  return /,\s*CA\s*$/i.test(q) && !/\d{5}/.test(q);
+}
+ 
+function rlTimeToMins(t) {
+  var m = String(t || '').toLowerCase().match(/^(\d{1,2})(?::(\d{2}))?(am|pm)$/);
+  if (!m) return null;
+  var h = parseInt(m[1], 10) % 12 + (m[3] === 'pm' ? 12 : 0);
+  return h * 60 + (m[2] ? parseInt(m[2], 10) : 0);
+}
+ 
+function rlRichness(ev, perArtist) {
+  return (perArtist ? 0 : 100) + (ev.bands || []).length * 2 +
+         (/\$|all ages|\d+\+/i.test(ev.meta || '') ? 1 : 0);
+}
+ 
+function rlSeed(ev) {
+  var perArtist = rlIsPerArtistFeed(ev);
+  var s = { date: ev.date, venue: ev.venue, maps_url: ev.maps_url, meta: ev.meta,
+            bands: [], _keys: [], _perArtist: perArtist,
+            _mins: rlTimeToMins(parseRlTimes(ev.meta || '').t),
+            _rich: rlRichness(ev, perArtist), _n: 1 };
+  rlAddBands(s, ev.bands || []);
+  return s;
+}
+ 
+function rlAddBands(show, bands) {
+  bands.forEach(function(b) {
+    var k = rlBandKey(b);
+    if (!k) return;
+    if (show._keys.some(function(x) { return rlBandMatch(x, k); })) return;
+    show.bands.push(b); show._keys.push(k);
+  });
+}
+ 
+// Merge src (a raw event or another seed) into target. Richer side supplies
+// venue/meta/maps and leads the band order.
+function rlAbsorb(target, src) {
+  var s = src._keys ? src : rlSeed(src);
+  if (s._rich > target._rich) {
+    var oldBands = target.bands.slice();
+    target.venue = s.venue; target.maps_url = s.maps_url; target.meta = s.meta;
+    target._mins = s._mins; target._rich = s._rich;
+    target.bands = []; target._keys = [];
+    rlAddBands(target, s.bands);
+    rlAddBands(target, oldBands);
+  } else {
+    rlAddBands(target, s.bands);
+    if (target._mins === null && s._mins !== null) target._mins = s._mins;
+  }
+  target._perArtist = target._perArtist && s._perArtist;
+  target._n += s._n || 1;
+}
+ 
+function rlWithinGap(a, b) {
+  if (a._mins === null || b._mins === null) return true;
+  return Math.abs(a._mins - b._mins) <= RL_FOLD_MAX_GAP_MINS;
+}
+ 
+function consolidateRiotlist(rlRaw) {
+  var clusters = {}, order = [];
+  (rlRaw || []).forEach(function(ev) {
+    var k = ev.date + '|' + rlClusterKey(ev.venue);
+    if (!clusters[k]) { clusters[k] = []; order.push(k); }
+    clusters[k].push(ev);
+  });
+ 
+  var out = [], overlapMerges = 0, folds = 0;
+  order.forEach(function(k) {
+    var group = clusters[k];
+    if (group.length === 1) { out.push(group[0]); return; }
+ 
+    // Pass 1 — entries sharing any act are the same show.
+    var shows = [];
+    group.forEach(function(ev) {
+      var keys = (ev.bands || []).map(rlBandKey).filter(Boolean);
+      var hit = null;
+      for (var i = 0; i < shows.length && !hit; i++) {
+        if (keys.some(function(a) { return shows[i]._keys.some(function(b) { return rlBandMatch(a, b); }); }))
+          hit = shows[i];
+      }
+      if (hit) { rlAbsorb(hit, ev); overlapMerges++; }
+      else shows.push(rlSeed(ev));
+    });
+ 
+    // Pass 2 — leftover per-artist-feed shows are support acts: fold them into
+    // the nearest-in-time non-per-artist show at the same venue/date.
+    var anchors = shows.filter(function(s) { return !s._perArtist; });
+    var orphans = shows.filter(function(s) { return s._perArtist; });
+    var kept = anchors.slice();
+    if (anchors.length) {
+      orphans.forEach(function(o) {
+        var best = null, bestGap = Infinity;
+        anchors.forEach(function(a) {
+          if (!rlWithinGap(a, o)) return;
+          var gap = (a._mins === null || o._mins === null) ? 0 : Math.abs(a._mins - o._mins);
+          if (gap < bestGap) { best = a; bestGap = gap; }
+        });
+        if (best) { rlAbsorb(best, o); folds++; } else kept.push(o);
+      });
+    } else if (orphans.length > 1) {
+      // All per-artist entries — merge into one bill. Latest set = headliner first;
+      // earliest set supplies the start time.
+      var sorted = orphans.slice().sort(function(a, b) { return (b._mins || 0) - (a._mins || 0); });
+      var earliest = sorted[sorted.length - 1];
+      var bill = sorted[0], rest = [];
+      sorted.slice(1).forEach(function(o) {
+        if (rlWithinGap(bill, o)) { rlAbsorb(bill, o); folds++; } else rest.push(o);
+      });
+      if (earliest !== bill && rest.indexOf(earliest) === -1) bill.meta = earliest.meta;
+      kept = [bill].concat(rest);
+    } else {
+      kept = orphans;
+    }
+ 
+    kept.forEach(function(s) {
+      out.push({ date: s.date, venue: s.venue, maps_url: s.maps_url, meta: s.meta, bands: s.bands });
+    });
+  });
+ 
+  Logger.log('consolidateRiotlist: ' + (rlRaw || []).length + ' → ' + out.length +
+             ' (' + overlapMerges + ' overlap merges, ' + folds + ' per-artist folds)');
+  return out;
+}
+
+// ─── 19hz parser (v2.22 — restored from v2.20) ───────────────────────────────
+// Improvements vs old v2.21 version:
+//   - Header/th row filtering
+//   - Link from cells[5] (explicit ticket column) with fallback
+//   - normalizeTime() handles ranges + meridiem inference
+//   - parse19hzRecurring passes full HTML, not per-row strings
+function parse19hz(html) {
+  const events = [];
+  (html.match(/<tr[^>]*>([\s\S]*?)<\/tr>/gi) || []).forEach(function(row) {
+    if (/class="[^"]*header[^"]*"/i.test(row) || /<th[\s>]/i.test(row)) return;
+    const tdRaw = [], tdStripped = [], cp = /<td[^>]*>([\s\S]*?)<\/td>/gi;
+    let cm;
+    while ((cm = cp.exec(row)) !== null) {
+      tdRaw.push(cm[1]);
+      tdStripped.push(stripHtml(cm[1]).replace(/\s+/g, ' ').trim());
+    }
+    if (tdStripped.length < 2) return;
+    const dateCell = tdStripped[0] || '', date = parseHzDate(dateCell);
+    if (!date) return;
+    var timeStart = '', timeEnd = '';
+    var timeRangeM = dateCell.match(/\(\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*[-–]\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm))\s*\)/i);
+    if (timeRangeM) {
+      timeStart = normalizeTime(timeRangeM[1].trim(), timeRangeM[2].trim());
+      timeEnd   = normalizeTime(timeRangeM[2].trim(), '');
+    } else {
+      var singleM = dateCell.match(/\(\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm))\s*\)/i);
+      if (singleM) timeStart = normalizeTime(singleM[1].trim(), '');
+    }
+    if (!tdStripped[1]) return;
+    var linkUrl = '', linkLabel = '';
+    if (tdRaw[5]) {
+      var linkM = tdRaw[5].match(/<a[^>]+href=["'](https?:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
+      if (linkM) { linkUrl = linkM[1].trim(); linkLabel = stripHtml(linkM[2]).trim(); }
+    }
+    if (!linkUrl) {
+      var rowLinkM = row.match(/href=["'](https?:\/\/[^"']+)["']/i);
+      if (rowLinkM) linkUrl = rowLinkM[1].trim();
+    }
+    events.push({ date: date, title: tdStripped[1], venue: tdStripped[2] || '',
+      area: tdStripped[3] || '', genres: tdStripped[4] || '', promoter: tdStripped[4] || '',
+      lk: linkUrl, lk_label: linkLabel, time_start: timeStart, time_end: timeEnd });
+  });
+  var recurring = parse19hzRecurring(html);
+  return { oneOff: events, recurring: recurring };
+}
+
+function normalizeTime(t, endT) {
+  if (!t) return '';
+  var tl = t.toLowerCase().trim();
+  var m = tl.match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)$/);
+  if (m) return m[1] + ':' + (m[2] || '00') + m[3];
+  var numOnly = tl.match(/^(\d{1,2})(?::(\d{2}))?$/);
+  if (numOnly && endT) {
+    var endM = endT.toLowerCase().match(/(am|pm)/);
+    if (endM) {
+      var h = parseInt(numOnly[1]), endH = parseInt(endT);
+      var meridiem = (endM[1] === 'am' && h > endH) ? 'pm' : endM[1];
+      return numOnly[1] + ':' + (numOnly[2] || '00') + meridiem;
+    }
+  }
+  return tl;
+}
+
+// parse19hzRecurring: takes full HTML, scans for recurring rows independently.
+// Produces _recurPattern:{dow,ordinal} + stable _recurKey for updateRecurringStore.
+function parse19hzRecurring(html) {
+  const recurring = [];
+  const DOW_MAP = { sunday:0,monday:1,tuesday:2,wednesday:3,thursday:4,friday:5,saturday:6 };
+  const ORDINALS = { first:1,'1st':1,second:2,'2nd':2,third:3,'3rd':3,fourth:4,'4th':4,last:-1 };
+  (html.match(/<tr[^>]*>([\s\S]*?)<\/tr>/gi) || []).forEach(function(row) {
+    if (/class="[^"]*header[^"]*"/i.test(row) || /<th[\s>]/i.test(row)) return;
+    const tdRaw = [], tdStripped = [], cp = /<td[^>]*>([\s\S]*?)<\/td>/gi;
+    let cm;
+    while ((cm = cp.exec(row)) !== null) {
+      tdRaw.push(cm[1]);
+      tdStripped.push(stripHtml(cm[1]).replace(/\s+/g, ' ').trim());
+    }
+    if (!tdStripped[0] || !tdStripped[1]) return;
+    const dateCell = tdStripped[0], dl = dateCell.toLowerCase().trim();
+    var dowM = dl.match(/\b(?:every\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b/);
+    if (!dowM) return;
+    var dow = DOW_MAP[dowM[1]];
+    var ordM = dl.match(/\b(first|second|third|fourth|last|1st|2nd|3rd|4th)\b/);
+    var ordinal = ordM ? (ORDINALS[ordM[1]] || null) : null;
+    var timeStart = '', timeEnd = '';
+    var trM = dateCell.match(/\(\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*[-–]\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm))\s*\)/i);
+    if (trM) {
+      timeStart = normalizeTime(trM[1].trim(), trM[2].trim());
+      timeEnd   = normalizeTime(trM[2].trim(), '');
+    } else {
+      var stM = dateCell.match(/\(\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm))\s*\)/i);
+      if (stM) timeStart = normalizeTime(stM[1].trim(), '');
+    }
+    var linkUrl = '', linkLabel = '';
+    if (tdRaw[5]) {
+      var lM = tdRaw[5].match(/<a[^>]+href=["'](https?:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
+      if (lM) { linkUrl = lM[1].trim(); linkLabel = stripHtml(lM[2]).trim(); }
+    }
+    if (!linkUrl) {
+      var rlM = row.match(/href=["'](https?:\/\/[^"']+)["']/i);
+      if (rlM) linkUrl = rlM[1].trim();
+    }
+    var parsed = parse19hzTitle(tdStripped[1]);
+    var recurKey = 'recur-' + ['sun','mon','tue','wed','thu','fri','sat'][dow] +
+                   (ordinal ? '-' + ordinal : '') + '-' +
+                   venueSlug(parsed.venue || tdStripped[2] || '') + '-' +
+                   slug(tdStripped[1]).substring(0, 25);
+    recurring.push({
+      _recurKey:     recurKey,
+      _recurPattern: { dow: dow, ordinal: ordinal },
+      title:      tdStripped[1],
+      venue:      parsed.venue || tdStripped[2] || '',
+      area:       tdStripped[3] || '',
+      promoter:   tdStripped[4] || '',
+      lk:         linkUrl,
+      lk_label:   linkLabel,
+      time_start: timeStart,
+      time_end:   timeEnd,
+      _parsed:    parsed,
+    });
+  });
+  return recurring;
+}
+
+// ─── Recurring store (v2.22) ──────────────────────────────────────────────────
+const RECURRING_RETIRE_DAYS = 21;
+
+function loadRecurring(){const text=readJsonFile(RECURRING_DOC_NAME);if(!text)return{events:{}};try{return JSON.parse(text);}catch(e){return{events:{}};}}
+function saveRecurring(store){writeJsonFile(RECURRING_DOC_NAME,JSON.stringify(store));}
+
+// updateRecurringStore: handles new _recurKey/_recurPattern format + old freq/dow format
+function updateRecurringStore(store, fresh, today) {
+  if (!store.events) store.events = {};
+  fresh.forEach(function(rec) {
+    var key = rec._recurKey || (rec.freq + '|' + rec.dow + '|' + slug(rec.title).substring(0, 40));
+    var pattern  = rec._recurPattern || null;
+    var timeStart = rec.time_start || rec.time || '';
+    var timeEnd   = rec.time_end   || '';
+    if (!store.events[key]) {
+      store.events[key] = {
+        first_seen:    today,
+        last_seen:     today,
+        _recurPattern: pattern,
+        freq:      rec.freq     || '',
+        dow:       rec.dow      || '',
+        time:      timeStart,
+        time_start:timeStart,
+        time_end:  timeEnd,
+        title:     rec.title    || '',
+        area:      rec.area     || '',
+        price:     rec.price    || '',
+        age:       rec.age      || '',
+        lk:        rec.lk       || '',
+        lk_label:  rec.lk_label || '',
+        promoter:  rec.promoter || rec.area || '',
+      };
+    } else {
+      store.events[key].last_seen   = today;
+      store.events[key].time        = timeStart;
+      store.events[key].time_start  = timeStart;
+      store.events[key].time_end    = timeEnd;
+      if (pattern) store.events[key]._recurPattern = pattern;
+    }
+  });
+  var retireThreshold = offsetDate(-RECURRING_RETIRE_DAYS);
+  Object.keys(store.events).forEach(function(k) {
+    if (store.events[k].last_seen < retireThreshold) delete store.events[k];
+  });
+}
+
+// expandRecurring: handles both new _recurPattern and old freq+dow string formats
+function expandRecurring(store, today) {
+  var out = [];
+  if (!store.events) return out;
+  var dowNameMap = { sunday:0,monday:1,tuesday:2,wednesday:3,thursday:4,friday:5,saturday:6 };
+  var todayDate = new Date(today + 'T00:00:00');
+  Object.keys(store.events).forEach(function(k) {
+    var rec = store.events[k];
+    var targetDow, ordinal;
+    if (rec._recurPattern) {
+      targetDow = rec._recurPattern.dow;
+      ordinal   = rec._recurPattern.ordinal;
+    } else {
+      if (rec.dow === undefined || dowNameMap[rec.dow] === undefined) return;
+      targetDow = dowNameMap[rec.dow];
+      var freqOrdMap = { every:null,weekly:null,monthly:1,first:1,second:2,third:3,fourth:4,last:-1 };
+      ordinal = (rec.freq in freqOrdMap) ? freqOrdMap[rec.freq] : null;
+    }
+    if (targetDow === undefined || targetDow === null) return;
+    for (var w = 0; w < RECURRING_WEEKS_AHEAD; w++) {
+      for (var d = 0; d < 7; d++) {
+        var check = new Date(todayDate);
+        check.setDate(check.getDate() + w * 7 + d);
+        if (check.getDay() !== targetDow) continue;
+        var mm  = String(check.getMonth() + 1).padStart(2, '0');
+        var dd  = String(check.getDate()).padStart(2, '0');
+        var iso = check.getFullYear() + '-' + mm + '-' + dd;
+        if (iso < today) continue;
+        if (ordinal !== null && ordinal !== undefined) {
+          var weekOfMonth = Math.ceil(check.getDate() / 7);
+          var lastDay     = new Date(check.getFullYear(), check.getMonth() + 1, 0).getDate();
+          var isLast      = (lastDay - check.getDate()) < 7;
+          if (ordinal === -1 && !isLast)           continue;
+          if (ordinal ===  1 && weekOfMonth !== 1) continue;
+          if (ordinal ===  2 && weekOfMonth !== 2) continue;
+          if (ordinal ===  3 && weekOfMonth !== 3) continue;
+          if (ordinal ===  4 && weekOfMonth !== 4) continue;
+        }
+        out.push({
+          date:       iso,
+          title:      rec.title      || '',
+          area:       rec.area       || '',
+          price:      rec.price      || '',
+          age:        rec.age        || '',
+          lk:         rec.lk         || '',
+          lk_label:   rec.lk_label   || '',
+          time_start: rec.time_start || rec.time || '',
+          time_end:   rec.time_end   || '',
+          promoter:   rec.promoter   || rec.area || '',
+          _recurring: true,
+        });
+        break;
+      }
+    }
+  });
+  return out;
+}
+
+function parseHzDate(s){if(!s)return'';try{var clean=s.replace(/(\d+)(?:st|nd|rd|th)/gi,'$1').trim();var year=new Date().getFullYear(),m=clean.match(/(\w+)\s+(\d+)/);if(!m)return'';var monthStr=m[1],day=parseInt(m[2],10);var d=new Date(monthStr+' '+day+' '+year);if(isNaN(d.getTime()))return'';if(d<new Date()&&Math.abs(d.getMonth()-new Date().getMonth())>6){year++;d=new Date(monthStr+' '+day+' '+year);}var mm=String(d.getMonth()+1).padStart(2,'0'),dd=String(d.getDate()).padStart(2,'0');return d.getFullYear()+'-'+mm+'-'+dd;}catch(e){return'';}}
+
+// ─── Metadata I/O ─────────────────────────────────────────────────────────────
+// Uses writeDoc/DocumentApp (not writeJsonFile/setContent) to avoid the
+// ~10MB setContent() size limit. Meta accumulates da/dm/fp per event across
+// every build; without pruning it grows unboundedly.
+const META_PRUNE_DAYS = 60; // drop entries not seen in this many days
+
+function loadMeta() {
+  const text = readJsonFile(META_DOC_NAME);
+  if (!text) return { events: {} };
+  try {
+    var data = JSON.parse(text.replace(/[\r\n]/g, ''));
+    if (!data.events) data.events = {};
+    return data;
+  } catch(e) {
+    Logger.log('loadMeta parse error: ' + e);
+    return { events: {} };
+  }
+}
+
+function pruneAndSaveMeta(meta) {
+  var cutoff = offsetDate(-META_PRUNE_DAYS);
+  var before = Object.keys(meta.events).length, pruned = 0;
+  Object.keys(meta.events).forEach(function(k) {
+    var entry = meta.events[k];
+    var lastSeen = entry.dm || entry.da || '2000-01-01';
+    if (lastSeen < cutoff) { delete meta.events[k]; pruned++; }
+  });
+  Logger.log('pruneAndSaveMeta: ' + before + ' → ' + Object.keys(meta.events).length +
+             ' entries (' + pruned + ' pruned older than ' + cutoff + ')');
+  _trashGoogleDocIfExists(META_DOC_NAME);   // one-time migration; no-ops once plain-text file is in place
+  writeJsonFile(META_DOC_NAME, JSON.stringify(meta));
+}
+
+// ─── Doc/file I/O ─────────────────────────────────────────────────────────────
+function writeDoc(name, text) {
+  const folder = DriveApp.getFolderById(FOLDER_ID);
+  const iter = folder.getFilesByName(name);
+  var doc;
+  if (iter.hasNext()) {
+    var existingFile = iter.next();
+    if (existingFile.getMimeType() !== MimeType.GOOGLE_DOCS) {
+      // Plain-text (or other non-Doc) file — written by an older writeJsonFile()
+      // call. Trash it and fall through to recreate as a Google Doc.
+      Logger.log('writeDoc: "' + name + '" MIME=' + existingFile.getMimeType() +
+                 ' is not a Google Doc — trashing and recreating');
+      existingFile.setTrashed(true);
+      // doc stays undefined → falls through to create block below
+    } else {
+      try {
+        doc = DocumentApp.openById(existingFile.getId());
+      } catch(e) {
+        Logger.log('writeDoc: openById failed for "' + name + '": ' + e +
+                   ' — trashing and recreating');
+        existingFile.setTrashed(true);
+        // doc stays undefined → falls through to create block below
+      }
+    }
+  }
+  if (!doc) {
+    doc = DocumentApp.create(name);
+    var newFile = DriveApp.getFileById(doc.getId());
+    folder.addFile(newFile);
+    try { DriveApp.getRootFolder().removeFile(newFile); } catch(e) {}
+  }
+  doc.getBody().setText(text);
+  doc.saveAndClose();
+}
+
+// Trash any Google Doc stored under `name` so writeJsonFile() can own the file.
+// readJsonFile() handles both MIME types, so no read-side changes needed.
+// Safe to call every build — no-ops when no Google Doc exists under that name.
+function _trashGoogleDocIfExists(name) {
+  var folder = DriveApp.getFolderById(FOLDER_ID);
+  var iter = folder.getFilesByName(name);
+  while (iter.hasNext()) {
+    var file = iter.next();
+    if (file.getMimeType() === MimeType.GOOGLE_DOCS) {
+      Logger.log('_trashGoogleDocIfExists: trashing Google Doc "' + name + '" (id=' + file.getId() + ')');
+      file.setTrashed(true);
+    }
+  }
+}
+
+function writeJsonFile(name,text){
+  const folder=DriveApp.getFolderById(FOLDER_ID);const iter=folder.getFilesByName(name);var file;
+  if(iter.hasNext()){file=iter.next();file.setContent(text);}
+  else{file=folder.createFile(name,text,MimeType.PLAIN_TEXT);}
+}
+
+function readJsonFile(name){
+  const folder=DriveApp.getFolderById(FOLDER_ID);const iter=folder.getFilesByName(name);
+  if(!iter.hasNext())return'';
+  var file=iter.next(),mime=file.getMimeType();
+  if(mime===MimeType.GOOGLE_DOCS){
+    try{var doc=DocumentApp.openById(file.getId());var text=doc.getBody().getText();return text.replace(/[\r\n]/g,'');}catch(e){return'';}
+  }
+  try{return file.getBlob().getDataAsString();}catch(e){return'';}
+}
+
+// ─── fetchUrl (v2.22) — upgraded User-Agent, body snippet on non-200 ──────────
+function fetchUrl(url) {
+  try {
+    var resp = UrlFetchApp.fetch(url, {
+      muteHttpExceptions: true,
+      followRedirects: true,
+      validateHttpsCertificates: false,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.5',
+      }
+    });
+    var code = resp.getResponseCode();
+    if (code !== 200) {
+      var snippet = resp.getContentText().substring(0, 200).replace(/\s+/g, ' ');
+      Logger.log('fetchUrl HTTP ' + code + ': ' + url + ' | body: ' + snippet);
+      return '';
+    }
+    return resp.getContentText();
+  } catch(e) {
+    Logger.log('fetchUrl error: ' + e + ' url: ' + url);
+    return '';
+  }
+}
+
+// ─── Utilities ────────────────────────────────────────────────────────────────
+function stripHtml(s){if(!s)return'';return decodeHtml(String(s).replace(/<[^>]+>/g,'').replace(/\s+/g,' ').trim());}
+function decodeHtml(s){if(!s)return'';return String(s).replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&apos;/g,"'").replace(/&nbsp;/g,' ').replace(/&#(\d+);/g,function(_,n){return String.fromCharCode(parseInt(n,10));}).replace(/&#x([0-9a-f]+);/gi,function(_,h){return String.fromCharCode(parseInt(h,16));});}
+
+var VENUE_ALIASES={
+  'great american music hall':'great american music hall','gamh':'great american music hall',
+  'rickshaw stop':'rickshaw stop','rickshaw':'rickshaw stop',
+  'the chapel':'the chapel','chapel sf':'the chapel','chapel':'the chapel',
+  'fillmore':'fillmore','the fillmore':'fillmore',
+  'fox theater':'fox theater','fox theatre':'fox theater','fox':'fox theater',
+  'uc theatre':'uc theatre','uc theater':'uc theatre',
+  'the independent':'the independent','independent sf':'the independent',
+  "yoshi's":"yoshi's",'yoshis':"yoshi's",
+  '1015 folsom':'1015 folsom','1015':'1015 folsom',
+  'hotel utah':'hotel utah','hotel utah saloon':'hotel utah','the hotel utah saloon':'hotel utah',
+  'brick & mortar':'brick & mortar music hall','brick and mortar':'brick & mortar music hall',
+  'brick & mortar music hall':'brick & mortar music hall','brick and mortar music hall':'brick & mortar music hall',
+  'public works':'public works',
+  '924 gilman':'924 gilman street','gilman':'924 gilman street',
+  'arena': 'oakland arena',
+  'oakland arena': 'oakland arena',
+  // Civic Auditorium / Bill Graham
+  'civic auditorium': 'bill graham civic auditorium',
+  // Chase Center / Warriors
+  'warriors stadium': 'chase center',
+  'warriors stadiom': 'chase center',  // riotlist typo
+  // Concord Pavilion
+  'pavilion': 'concord pavilion',
+  // Shoreline
+  'shoreline ampheater': 'shoreline amphitheater',  // riotlist typo
+  // SAP Center / Shark Tank
+  'shark tank': 'sap center',
+  // Audio
+  'audio':    'audio sf',
+  'audio sf': 'audio sf',
+  'audio nightclub' : 'audio sf',
+  // Independent
+  'the independent':   'the independent',
+  'independent':       'the independent',
+  'independent sf':    'the independent',
+  // Great Northern
+  'great northern':     'the great northern',
+  'the great northern': 'the great northern',
+  // Phoenix Theater
+  'phoenix theater':     'phoenix theater',
+  'the phoenix theater': 'phoenix theater',
+  'phoenix theatre':     'phoenix theater',  // EB/folkyeah variant
+  // Paramount
+  'paramount theater':  'paramount theatre',
+  'paramount theatre':  'paramount theatre',
+  // San Jose Civic
+  'san jose civic':        'san jose civic center',
+  'san jose civic center': 'san jose civic center',
+  'the faight collective': 'the faight collective',
+  'faight collective':     'the faight collective',
+  'castro':             'castro theatre',
+  'castro theater':     'castro theatre',
+  'castro theatre':     'castro theatre',
+  'the castro theatre': 'castro theatre',
+  'the uc theatre':     'uc theatre',
+};
+
+var ALIAS_LOOKUP = null;
+function venueSlug(name){
+  if(!name)return'';
+  if(!ALIAS_LOOKUP){ALIAS_LOOKUP={};Object.keys(VENUE_ALIASES).forEach(function(k){ALIAS_LOOKUP[slug(k)]=slug(VENUE_ALIASES[k]);});}
+  var s=slug(name);return ALIAS_LOOKUP[s]||s;
+}
+
+function artistSlug(name){return slug(name).substring(0,20);}
+
+function slug(s) {
+  if (!s) return '';
+  return String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+function pad2(n){return n<10?'0'+n:''+n;}
+
+function formatLocalDate(d){
+  var year=d.getFullYear(),month=pad2(d.getMonth()+1),day=pad2(d.getDate());
+  return year+'-'+month+'-'+day;
+}
+
+// ─── Test helpers ─────────────────────────────────────────────────────────────
+function testEbParseAndLookup(){var testOrg=EB_ORGANIZERS[0];var fakeEv={start:{local:'2026-06-01T21:00:00'},venue:{name:'Test Venue',address:{address_1:'123 Main',city:'San Francisco',region:'CA'}},name:{text:'SET: Hernan Cattaneo (Sudbeat) 360 Experience All Night Long'},ticket_classes:[],url:'https://eventbrite.com/test',is_sold_out:false};var parsed=ebParseEvent(fakeEv,testOrg,'organizer');Logger.log('SET test — bands: '+JSON.stringify(parsed?parsed.bands:null));var names=['Hernan Cattaneo (Sudbeat) 360 Experience All Night Long','JOHN DIGWEED (Bedrock) in SF','Bounce SF pres: Bárbara Lago','The Glitch Mob'];names.forEach(function(n){var normalized=normalizeArtistForLookup(n);Logger.log('normalize: "'+n+'" → "'+normalized+'"');});Logger.log('--- MB lookup test ---');['Hernan Cattaneo (Sudbeat) 360 Experience All Night Long','JOHN DIGWEED (Bedrock) in SF'].forEach(function(n){var result=mbLookup(n);Logger.log('"'+n+'" → '+(result?result.tags.map(function(t){return t.name;}).join(', '):'no result'));});}
+
+function resetEbArtistCache(){var mbCache=loadMbCache();var ebSources={};EB_ORGANIZERS.forEach(function(o){ebSources[o.source]=true;});var ebEvents=fetchEventbrite();ebApplyDjFlags(ebEvents,mbCache);var venueRegistry=loadVenueRegistry(),overrides=loadOverrides(),taxonomy=loadTaxonomy(),meta=loadMeta();var appEvents=ebEvents.map(function(ev){return classifyEvent(ev,meta,mbCache,venueRegistry,overrides,taxonomy);});var reset=0;appEvents.forEach(function(ev){if(!ebSources[ev.s])return;(ev.a||[]).forEach(function(artist){if(!artist||!artist.trim())return;var key=artistCacheKey(artist),entry=mbCache[key];if(!entry||entry.manual)return;var hasContent=(entry.tags&&entry.tags.length>0)||(entry.links&&Object.keys(entry.links).length>0);if(!hasContent){entry.ts='2000-01-01';reset++;Logger.log('reset: "'+artist+'"');}});});saveMbCache(mbCache);Logger.log('resetEbArtistCache: backdated '+reset+' empty entries.');}
+
+function testEnrichEbArtists(){var mbCache=loadMbCache();var ebEvents=fetchEventbrite();if(!ebEvents.length){Logger.log('testEnrichEbArtists: no EB events fetched');return;}ebApplyDjFlags(ebEvents,mbCache);var venueRegistry=loadVenueRegistry(),overrides=loadOverrides(),taxonomy=loadTaxonomy(),meta=loadMeta();var appEvents=ebEvents.map(function(ev){return classifyEvent(ev,meta,mbCache,venueRegistry,overrides,taxonomy);});Logger.log('--- PRE-ENRICHMENT ---');var checked=0;appEvents.forEach(function(ev){if(checked>=10)return;var key=artistCacheKey((ev.a||[])[0]||'');var entry=mbCache[key];Logger.log(ev.d+' | '+(ev.a||[]).join(', ')+' | cached: '+(entry?(entry.tags||[]).length+' tags':'NONE'));checked++;});enrichEbArtists(appEvents,mbCache);Logger.log('--- POST-ENRICHMENT ---');checked=0;appEvents.forEach(function(ev){if(checked>=10)return;var key=artistCacheKey((ev.a||[])[0]||'');var entry=mbCache[key];Logger.log(ev.d+' | '+(ev.a||[]).join(', ')+' | tags: '+(entry?(entry.tags||[]).map(function(t){return t.name;}).join(', '):'NONE')+' | links: '+(entry?Object.keys(entry.links||{}).join(', '):'none'));checked++;});saveMbCache(mbCache);Logger.log('testEnrichEbArtists: cache saved');}
