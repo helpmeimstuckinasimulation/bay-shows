@@ -86,3 +86,15 @@ test('foopee: inline markup, double-encoded &, December->January rollover', () =
   assert.deepEqual([ev[1].date, ev[1]._city, ev[1].bands, ev[1].meta],
     ['2027-01-02', 'San Francisco', ['Plain Band', 'Other Band'], '21+ $15 9pm']);
 });
+
+test('cityToRegion: known, unknown and blank cities', () => {
+  const s = loadScript();
+  const r = (c) => s.cityToRegion(c);
+  assert.equal(r('San Francisco'), 'SF');
+  assert.equal(r('Oakland Hills'), 'East Bay');
+  assert.equal(r('Monte Rio'), 'North Bay');
+  assert.equal(r('Atwater'), 'Central Valley');
+  assert.equal(r('Olympic Valley'), 'Out of Area');
+  assert.equal(r(''), 'SF');
+  assert.ok(plain(s.validRegions()).includes('Out of Area'));
+});

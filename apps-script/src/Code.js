@@ -11,6 +11,9 @@
  *   parseDiceVenueHtml split out of fetchDiceVenue so tests can run it on saved pages.
  *   The List events from foopee are labeled s:"foopee" (was "riotlist"); riotlist
  *   fallback events keep s:"riotlist". Event ids are unchanged ("riotlist-..." prefix).
+ *   Regions: a city that matches no REGION_MAP entry is now "Out of Area" instead
+ *   of SF (Tahoe/Olympic Valley); Monte Rio/Guerneville -> North Bay, Atwater/
+ *   Merced -> Central Valley. Blank city still defaults to SF.
  *   DICE links: venue-page events have no perm_name, so every lk was the bare
  *   "https://dice.fm/event/". Now uses the event id (dice.fm/event/<id> is what
  *   DICE's own venue page links to). Found by the new fixture tests.
@@ -863,15 +866,19 @@ const REGION_MAP = [
   [['san francisco','sf','soma','mission','castro','haight','richmond district','sunset','noe valley','fillmore','tenderloin','south of market'],'SF'],
   [['oakland','berkeley','alameda','emeryville','el cerrito','richmond','albany','kensington','piedmont','castro valley','san lorenzo','hayward','fremont','san leandro','union city','newark','livermore','pleasanton','dublin','concord','walnut creek','pleasant hill','antioch','pittsburg','brentwood','orinda','moraga','lafayette'],'East Bay'],
   [['san jose','palo alto','sunnyvale','campbell','santa clara','milpitas','cupertino','los altos','mountain view','menlo park','redwood city','stanford','san mateo','woodside','los gatos','morgan hill','gilroy','milpitas','saratoga','pacifica','half moon bay'],'Peninsula/South Bay'],
-  [['marin','novato','sebastopol','santa rosa','petaluma','san rafael','corte madera','mill valley','sausalito','bolinas','fairfax','san anselmo','tiburon','inverness','point reyes','vallejo','fairfield','benicia','cotati'],'North Bay'],
+  [['marin','novato','sebastopol','santa rosa','petaluma','san rafael','corte madera','mill valley','sausalito','bolinas','fairfax','san anselmo','tiburon','inverness','point reyes','vallejo','fairfield','benicia','cotati','monte rio','guerneville','forestville'],'North Bay'],
   [['sacramento','west sacramento','davis','folsom','roseville','elk grove','rancho cordova'],'Sacramento'],
   [['santa cruz','capitola','felton','soquel','aptos'],'Santa Cruz'],
   [['fresno'],'Fresno'],
   [['chico'],'Chico'],
   [['american canyon','napa','sonoma'],'Napa/Sonoma'],
-  [['modesto','stockton','turlock'],'Central Valley'],
+  [['modesto','stockton','turlock','merced','atwater'],'Central Valley'],
   [['los angeles','long beach'],'Los Angeles'],
+  // v2.29: catch-all for a known city that matches nothing above (Tahoe, etc.).
+  // No keywords: cityToRegion returns it as the fallback. Must stay last.
+  [[],'Out of Area'],
 ];
+const OUT_OF_AREA_REGION = 'Out of Area';
 
 // ─── Web App endpoints ────────────────────────────────────────────────────────
 function doGet(e){try{const text=readJsonFile(OUTPUT_DOC_NAME);if(!text)return ContentService.createTextOutput(JSON.stringify({error:'bay_shows_merged not found'})).setMimeType(ContentService.MimeType.JSON);return ContentService.createTextOutput(text).setMimeType(ContentService.MimeType.JSON);}catch(err){return ContentService.createTextOutput(JSON.stringify({error:err.toString()})).setMimeType(ContentService.MimeType.JSON);}}
@@ -1744,7 +1751,9 @@ function offsetDate(days){const d=new Date();d.setDate(d.getDate()+days);return 
 function retryThresholdDate(){return offsetDate(-MB_RETRY_DAYS);}
 
 // ─── City / region / field parsers ───────────────────────────────────────────
-function cityToRegion(city){const cl=(city||'').toLowerCase();for(var i=0;i<REGION_MAP.length;i++){const kws=REGION_MAP[i][0];for(var j=0;j<kws.length;j++){if(cl.indexOf(kws[j])!==-1)return REGION_MAP[i][1];}}return'SF';}
+// v2.29: an unknown non-empty city is Out of Area (was SF). No city at all still
+// defaults to SF, since most city-less rows are SF venues.
+function cityToRegion(city){const cl=(city||'').toLowerCase().trim();if(!cl)return'SF';for(var i=0;i<REGION_MAP.length;i++){const kws=REGION_MAP[i][0];for(var j=0;j<kws.length;j++){if(cl.indexOf(kws[j])!==-1)return REGION_MAP[i][1];}}return OUT_OF_AREA_REGION;}
 function extractCity(mapsUrl, venueName) {
   try {
     const q = decodeURIComponent(
