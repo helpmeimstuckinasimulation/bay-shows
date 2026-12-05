@@ -4,15 +4,13 @@
 #     changes its markup, or to refresh stale pages.
 #   - From main it pushes a fixtures-refresh-<run> branch (never main itself);
 #     open a PR from that branch. From any other branch it commits in place.
+# paramount.html is not refreshed here (the site returns 406 to GitHub runners).
 # A failed capture or a parser invariant failure on fresh pages fails the run,
 # but whatever was captured is still committed so it can be debugged.
 name: Capture parser fixtures
 
 on:
   workflow_dispatch:
-  push:
-    branches-ignore: [main]
-    paths: [".github/workflows/capture-fixtures.yml", "apps-script/test/capture.sh", "apps-script/test/scrub.js"]
 
 permissions:
   contents: write
