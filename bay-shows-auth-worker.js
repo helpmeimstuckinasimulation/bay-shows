@@ -3,16 +3,31 @@
  * Handles PKCE authorization code flow for Google Drive access.
  *
  * Endpoints:
- *   GET /auth      — redirects to Google consent screen
- *   GET /callback  — exchanges code for token, redirects back to app
- *   GET /refresh   — uses stored refresh token to mint a new access token
+ *   GET  /auth      — redirects to Google consent screen
+ *   GET  /callback  — exchanges code for tokens, starts a session, redirects back to app
+ *   POST /refresh   — mints a new access token for the caller's session
+ *   POST /logout    — revokes the caller's session
+ *
+ * Security model:
+ *   /callback creates an opaque per-browser session id (32 random bytes) and
+ *   hands it to the app in the URL fragment. /refresh and /logout require it
+ *   as `Authorization: Bearer <session>`. KV stores only SHA-256(session), so a
+ *   KV dump does not yield usable sessions. Refresh tokens are keyed by Google
+ *   account (`sub` from the id_token), so one person signing in can never
+ *   overwrite or obtain another person's token.
+ *
+ *   Why not an HttpOnly cookie: the app (github.io) and this Worker
+ *   (workers.dev) are different sites, so the cookie would be third-party,
+ *   and Safari / iOS home-screen PWAs block third-party cookies outright.
  *
  * Environment variables (Cloudflare dashboard → Worker → Settings → Variables and Secrets):
- *   GOOGLE_CLIENT_ID      — OAuth 2.0 client ID (plain text)
+ *   GOOGLE_CLIENT_ID      — OAuth 2.0 client ID (plain text, also in wrangler.toml)
  *   GOOGLE_CLIENT_SECRET  — OAuth 2.0 client secret (encrypted)
+ *   ALLOWED_EMAILS        — optional, comma-separated. If set, only these Google
+ *                           accounts can sign in. Unset = anyone can.
  *
  * KV binding (Cloudflare dashboard → Worker → Settings → Bindings):
- *   BAY_SHOWS_KV          — KV namespace for PKCE state + refresh token storage
+ *   BAY_SHOWS_KV          — KV namespace for PKCE state, sessions, refresh tokens
  */
 
 const GOOGLE_AUTH_URL  = 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -24,18 +39,32 @@ const REDIRECT_URI = WORKER_BASE + '/callback';
 const APP_CALLBACK = 'https://helpmeimstuckinasimulation.github.io/bay-shows/auth.html';
 const APP_ORIGIN   = 'https://helpmeimstuckinasimulation.github.io';
 
-// KV key for the refresh token. Single-user app so one key is fine.
-const REFRESH_TOKEN_KEY = 'refresh_token:darin';
+// Pre-2026-12 single global key. Deleted on the next sign-in; never read.
+const LEGACY_REFRESH_TOKEN_KEY = 'refresh_token:darin';
 
-// ── CORS headers (needed for /refresh, called directly from the PWA) ─
+// Sessions slide: each successful refresh pushes expiry out by this much.
+const SESSION_TTL_SECONDS = 60 * 60 * 24 * 90; // 90 days
+
+const rtKey      = sub  => 'rt:' + sub;
+const sessionKey = hash => 'sess:' + hash;
+
+// ── CORS / JSON helpers ───────────────────────────────────────────
 
 function corsHeaders() {
   return {
-    'Access-Control-Allow-Origin':      APP_ORIGIN,
-    'Access-Control-Allow-Methods':     'GET, OPTIONS',
-    'Access-Control-Allow-Headers':     'Content-Type',
-    'Access-Control-Allow-Credentials': 'true',
+    'Access-Control-Allow-Origin':  APP_ORIGIN,
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Max-Age':       '86400',
+    'Vary':                         'Origin',
   };
+}
+
+function json(body, status) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...corsHeaders() },
+  });
 }
 
 // ── PKCE helpers ──────────────────────────────────────────────────
@@ -63,12 +92,49 @@ function randomState() {
   return base64url(array);
 }
 
+// ── Session helpers ───────────────────────────────────────────────
+
+function newSessionId() {
+  const array = new Uint8Array(32);
+  crypto.getRandomValues(array);
+  return base64url(array); // 43 chars
+}
+
+async function sha256hex(str) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function bearer(request) {
+  const h = request.headers.get('Authorization') || '';
+  const m = h.match(/^Bearer ([A-Za-z0-9_-]{43})$/);
+  return m ? m[1] : null;
+}
+
+async function lookupSession(request, env) {
+  const session = bearer(request);
+  if (!session) return null;
+  const key = sessionKey(await sha256hex(session));
+  const raw = await env.BAY_SHOWS_KV.get(key);
+  if (!raw) return null;
+  try { return { key, ...JSON.parse(raw) }; } catch { return null; }
+}
+
+// Decode the id_token payload. No signature check needed: it came straight
+// from Google's token endpoint over TLS (OIDC Core §3.1.3.7).
+function idTokenClaims(idToken) {
+  try {
+    const part = idToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(atob(part + '='.repeat((4 - part.length % 4) % 4)));
+  } catch { return null; }
+}
+
 // ── Redirect helper ───────────────────────────────────────────────
+// Params go in the fragment, not the query, so tokens never reach GitHub
+// Pages' server logs or a Referer header.
 
 function redirectToApp(params) {
-  const url = new URL(APP_CALLBACK);
-  Object.keys(params).forEach(k => url.searchParams.set(k, params[k]));
-  return Response.redirect(url.toString(), 302);
+  return Response.redirect(APP_CALLBACK + '#' + new URLSearchParams(params).toString(), 302);
 }
 
 // ── /auth handler ─────────────────────────────────────────────────
@@ -129,32 +195,53 @@ async function handleCallback(request, env) {
   if (!tokenResp.ok) return redirectToApp({ error: 'token_exchange_failed' });
 
   const tokens = await tokenResp.json();
+  const claims = tokens.id_token ? idTokenClaims(tokens.id_token) : null;
+  if (!claims || !claims.sub) return redirectToApp({ error: 'no_identity' });
 
-  // Store the refresh token server-side in KV — never sent to the browser.
-  // Google only returns refresh_token when access_type=offline + prompt=consent.
-  if (tokens.refresh_token) {
-    await env.BAY_SHOWS_KV.put(REFRESH_TOKEN_KEY, tokens.refresh_token);
+  const allowed = (env.ALLOWED_EMAILS || '')
+    .split(',').map(e => e.trim().toLowerCase()).filter(Boolean);
+  if (allowed.length &&
+      !(claims.email_verified && allowed.includes(String(claims.email || '').toLowerCase()))) {
+    return redirectToApp({ error: 'not_allowed' });
   }
 
-  // Send only the short-lived access token back to the browser.
+  // Store the refresh token server-side, keyed by Google account — never sent
+  // to the browser. Google returns one on every prompt=consent sign-in.
+  if (tokens.refresh_token) {
+    await env.BAY_SHOWS_KV.put(rtKey(claims.sub), tokens.refresh_token);
+  } else if (!(await env.BAY_SHOWS_KV.get(rtKey(claims.sub)))) {
+    return redirectToApp({ error: 'no_refresh_token' });
+  }
+  await env.BAY_SHOWS_KV.delete(LEGACY_REFRESH_TOKEN_KEY);
+
+  // Opaque session id for this browser. Only its hash is stored.
+  const session = newSessionId();
+  await env.BAY_SHOWS_KV.put(
+    sessionKey(await sha256hex(session)),
+    JSON.stringify({ sub: claims.sub, created: Date.now() }),
+    { expirationTtl: SESSION_TTL_SECONDS }
+  );
+
   return redirectToApp({
     access_token: tokens.access_token,
     expires_in:   tokens.expires_in || 3600,
+    session,
   });
 }
 
 // ── /refresh handler ──────────────────────────────────────────────
 // Called by index.html when the stored access token has expired.
-// Uses the server-side refresh token to mint a new access token.
-// Returns JSON { access_token, expires_in } — never exposes the refresh token.
+// Requires `Authorization: Bearer <session>`. Returns { access_token,
+// expires_in } for that session's Google account — never the refresh token.
 
 async function handleRefresh(request, env) {
-  const refreshToken = await env.BAY_SHOWS_KV.get(REFRESH_TOKEN_KEY);
+  const sess = await lookupSession(request, env);
+  if (!sess || !sess.sub) return json({ error: 'invalid_session' }, 401);
+
+  const refreshToken = await env.BAY_SHOWS_KV.get(rtKey(sess.sub));
   if (!refreshToken) {
-    return new Response(JSON.stringify({ error: 'no_refresh_token' }), {
-      status: 401,
-      headers: { 'Content-Type': 'application/json', ...corsHeaders() },
-    });
+    await env.BAY_SHOWS_KV.delete(sess.key);
+    return json({ error: 'reauth_required' }, 401);
   }
 
   const tokenResp = await fetch(GOOGLE_TOKEN_URL, {
@@ -169,32 +256,43 @@ async function handleRefresh(request, env) {
   });
 
   if (!tokenResp.ok) {
-    const detail = await tokenResp.text();
-    return new Response(JSON.stringify({ error: 'google_refresh_failed', detail }), {
-      status: 502,
-      headers: { 'Content-Type': 'application/json', ...corsHeaders() },
-    });
+    let err = '';
+    try { err = (await tokenResp.json()).error || ''; } catch {}
+    if (err === 'invalid_grant') {
+      // Revoked or expired at Google. This session can't recover without a
+      // fresh sign-in, which will also overwrite rt:<sub>.
+      await env.BAY_SHOWS_KV.delete(sess.key);
+      return json({ error: 'reauth_required' }, 401);
+    }
+    return json({ error: 'google_refresh_failed' }, 502);
   }
 
   const tokens = await tokenResp.json();
 
   // Google occasionally rotates the refresh token — store the new one if present
   if (tokens.refresh_token) {
-    await env.BAY_SHOWS_KV.put(REFRESH_TOKEN_KEY, tokens.refresh_token);
+    await env.BAY_SHOWS_KV.put(rtKey(sess.sub), tokens.refresh_token);
   }
 
-  return new Response(JSON.stringify({
-    access_token: tokens.access_token,
-    expires_in:   tokens.expires_in || 3600,
-  }), {
-    status: 200,
-    headers: { 'Content-Type': 'application/json', ...corsHeaders() },
-  });
+  // Slide the session's expiry forward.
+  await env.BAY_SHOWS_KV.put(
+    sess.key,
+    JSON.stringify({ sub: sess.sub, created: sess.created }),
+    { expirationTtl: SESSION_TTL_SECONDS }
+  );
+
+  return json({ access_token: tokens.access_token, expires_in: tokens.expires_in || 3600 }, 200);
+}
+
+// ── /logout handler ───────────────────────────────────────────────
+
+async function handleLogout(request, env) {
+  const sess = await lookupSession(request, env);
+  if (sess) await env.BAY_SHOWS_KV.delete(sess.key);
+  return json({ ok: true }, 200);
 }
 
 // ── Main fetch handler (ES module format) ────────────────────────
-// ES modules receive env as a parameter — no globals needed.
-// Cloudflare auto-detects ES module format from the export default below.
 
 export default {
   async fetch(request, env) {
@@ -207,7 +305,14 @@ export default {
 
     if (pathname === '/auth')     return handleAuth(request, env);
     if (pathname === '/callback') return handleCallback(request, env);
-    if (pathname === '/refresh')  return handleRefresh(request, env);
+
+    if (pathname === '/refresh' || pathname === '/logout') {
+      if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
+      // Not the security boundary (a script can forge Origin). The session is.
+      // This just stops other websites from driving these endpoints.
+      if (request.headers.get('Origin') !== APP_ORIGIN) return json({ error: 'bad_origin' }, 403);
+      return pathname === '/refresh' ? handleRefresh(request, env) : handleLogout(request, env);
+    }
 
     return new Response('Bay Shows Auth Worker — OK', { status: 200 });
   }

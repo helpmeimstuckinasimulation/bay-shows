@@ -115,7 +115,7 @@ const getOrRefreshToken = async (openTabFallback = false) => {
   const stored = getStoredToken();
   if (stored) return stored.access_token;
   const stale = lsGet(GDRIVE_AUTH_KEY, null);
-  if (stale && stale.access_token) {
+  if (stale && stale.session) {
     try { return await refreshViaWorker(); } catch {}
   }
   if (openTabFallback) return openAuthTab();
@@ -126,14 +126,27 @@ const GDRIVE_USER_KEY = 'bay-gdrive-user-v1';
 const WORKER_BASE     = 'https://bay-shows-auth.dranahan.workers.dev';
 const AUTH_URL        = 'https://helpmeimstuckinasimulation.github.io/bay-shows/auth.html';
 
+// The Worker only mints tokens for a valid session id, issued at sign-in.
 const refreshViaWorker = async () => {
-  const resp = await fetch(`${WORKER_BASE}/refresh`, { credentials: 'include' });
+  const cur = lsGet(GDRIVE_AUTH_KEY, null);
+  const session = cur && cur.session;
+  if (!session) throw new Error('no_session');
+  const resp = await fetch(`${WORKER_BASE}/refresh`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${session}` },
+  });
+  if (resp.status === 401) {
+    // Session expired or revoked: drop it so we stop retrying; next sign-in issues a new one.
+    lsSet(GDRIVE_AUTH_KEY, { ...cur, session: undefined });
+    throw new Error('reauth_required');
+  }
   if (!resp.ok) throw new Error(`refresh_failed:${resp.status}`);
   const data = await resp.json();
   if (!data.access_token) throw new Error('refresh_no_token');
   lsSet(GDRIVE_AUTH_KEY, {
     access_token: data.access_token,
     expires_at: Date.now() + ((data.expires_in || 3600) * 1000),
+    session,
   });
   return data.access_token;
 };
@@ -174,6 +187,7 @@ const openAuthTab = () => new Promise((resolve, reject) => {
     const tokenData = {
       access_token: event.data.access_token,
       expires_at: event.data.expires_at || (Date.now() + ((event.data.expires_in || 3600) * 1000)),
+      session: event.data.session,
     };
     lsSet(GDRIVE_AUTH_KEY, tokenData);
     resolve(event.data.access_token);
@@ -192,6 +206,7 @@ const openAuthTab = () => new Promise((resolve, reject) => {
       const tokenData = {
         access_token: event.data.access_token,
         expires_at: event.data.expires_at || (Date.now() + 3600 * 1000),
+        session: event.data.session,
       };
       lsSet(GDRIVE_AUTH_KEY, tokenData);
       resolve(event.data.access_token);
