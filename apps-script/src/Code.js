@@ -8,6 +8,7 @@
  *   source, or an aborted build emails the trigger owner (or Script Property
  *   ALERT_EMAIL). Deduped: one email per change, daily repeat, all-clear on
  *   recovery. Fixed the 'Parsed ...' log line dropping its sjz count.
+ *   parseDiceVenueHtml split out of fetchDiceVenue so tests can run it on saved pages.
  *
  * CHANGES IN v2.28:
  *   - buildBayShows() refreshes bay_shows_venues_todo and bay_shows_taxonomy_todo
@@ -2122,7 +2123,12 @@ function fetchDiceVenue(venueConfig, today) {
   var url = 'https://dice.fm/venue/' + venueConfig.slug;
   var html = fetchUrl(url);
   if (!html) { Logger.log('fetchDiceVenue: no HTML for ' + venueConfig.name); return []; }
+  return parseDiceVenueHtml(html, venueConfig, today);
+}
 
+// v2.29: split from fetchDiceVenue so the parser can run against saved pages
+// (apps-script/test). Pure apart from Logger.
+function parseDiceVenueHtml(html, venueConfig, today) {
   var match = html.match(/<script\s+id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
   if (!match) { Logger.log('fetchDiceVenue: __NEXT_DATA__ not found for ' + venueConfig.name); return []; }
 

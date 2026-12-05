@@ -66,3 +66,20 @@ Problems clear: one all-clear email.
 
 Editor helpers: `testBuildHealthAlert` (send a test email; run once after deploy
 to authorize the mail and email scopes), `showBuildHealth`, `resetBuildHealth`.
+
+## Parser tests (`test/`)
+
+`node --test apps-script/test/*.test.js` (Node 20+, no install; Cloud Shell has it).
+The GitHub Action **Apps Script tests** runs the same thing on every push/PR that
+touches `apps-script/`.
+
+- `harness.js` loads `src/*.js` into a Node `vm` with stubbed Apps Script services
+  and the clock frozen at the fixture capture time, so tests run the deployed code
+  as-is (no build step, no copy of the parsers).
+- `fixtures/` holds saved pages for foopee (The List), 19hz, Paramount and two DICE
+  venues, plus `*.expected.json` snapshots of what each parser returned.
+- A parser code change that alters output fails the snapshot check. If the change is
+  intended: `UPDATE_SNAPSHOTS=1 node --test apps-script/test/*.test.js` and commit.
+- When a site changes its markup, run **Actions > Capture parser fixtures > Run
+  workflow** on main. It saves fresh pages to a `fixtures-refresh-<run>` branch and
+  fails if a parser returns nothing on them.
