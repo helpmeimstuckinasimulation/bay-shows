@@ -2425,24 +2425,39 @@ function parseRiotlist(html) {
 // Output matches parseRiotlist() ({date, venue, maps_url, meta, bands}), so the
 // rest of the pipeline (consolidateRiotlist, merge, event ids) is unchanged.
 var FOOPEE_BASE = 'http://www.foopee.com/punk/the-list/';
-var FOOPEE_MAX_PAGES = 12;
+var FOOPEE_MAX_PAGES = 60;   // weekly pages; The List runs months ahead
 var FOOPEE_CITY = { 's.f.': 'San Francisco', 'sf': 'San Francisco', 's.f': 'San Francisco',
                     'oakland': 'Oakland', 'berkeley': 'Berkeley', 'san jose': 'San Jose' };
 
+function foopeePageLinks_(html, into, seen) {
+  var m, re = /href\s*=\s*["']?(by-date\.\d+\.html)/gi;
+  while ((m = re.exec(html || '')) !== null) {
+    if (!seen[m[1]]) { seen[m[1]] = true; into.push(m[1]); }
+  }
+}
+
+// Collects by-date.N.html links from the index and from page 0 (each page also
+// carries the week nav), then fetches all pages in parallel with fetchAll.
 function fetchFoopee() {
   var idx = fetchUrl(FOOPEE_BASE);
   if (!idx) return [];
-  var pages = [], seen = {}, m, re = /href\s*=\s*["']?(by-date\.\d+\.html)/gi;
-  while ((m = re.exec(idx)) !== null) {
-    if (!seen[m[1]]) { seen[m[1]] = true; pages.push(m[1]); }
-  }
-  if (!pages.length) { Logger.log('fetchFoopee: no by-date pages linked from index'); return []; }
-  var events = [];
-  pages.slice(0, FOOPEE_MAX_PAGES).forEach(function(p) {
-    var html = fetchUrl(FOOPEE_BASE + p);
-    if (html) events = events.concat(parseFoopeeByDate(html));
+  var pages = [], seen = {};
+  foopeePageLinks_(idx, pages, seen);
+  if (!seen['by-date.0.html']) { seen['by-date.0.html'] = true; pages.unshift('by-date.0.html'); }
+  var p0 = fetchUrl(FOOPEE_BASE + 'by-date.0.html');
+  foopeePageLinks_(p0, pages, seen);
+  pages.sort(function(a, b) { return parseInt(a.match(/\d+/)[0], 10) - parseInt(b.match(/\d+/)[0], 10); });
+  pages = pages.slice(0, FOOPEE_MAX_PAGES);
+  var reqs = pages.map(function(p) { return { url: FOOPEE_BASE + p, muteHttpExceptions: true, followRedirects: true }; });
+  var resps = [];
+  try { resps = UrlFetchApp.fetchAll(reqs); } catch (e) { Logger.log('fetchFoopee fetchAll error: ' + e); }
+  var events = [], ok = 0;
+  resps.forEach(function(r, i) {
+    if (r.getResponseCode() !== 200) { Logger.log('fetchFoopee HTTP ' + r.getResponseCode() + ' ' + pages[i]); return; }
+    ok++;
+    events = events.concat(parseFoopeeByDate(r.getContentText()));
   });
-  Logger.log('fetchFoopee: ' + pages.length + ' pages, ' + events.length + ' events');
+  Logger.log('fetchFoopee: ' + ok + '/' + pages.length + ' pages, ' + events.length + ' events');
   return events;
 }
 
@@ -2472,11 +2487,11 @@ function parseFoopeeByDate(html, todayOpt) {
     var rest = chunk.substring(club.index + club[0].length);
     var bands = [], bm, bre = /<a\b[^>]*by-band[^>]*>([\s\S]*?)<\/a>/gi, lastEnd = 0;
     while ((bm = bre.exec(rest)) !== null) {
-      var b = stripHtml(bm[1]);
+      var b = decodeHtml(stripHtml(bm[1]));   // foopee double-encodes: &amp;amp;
       if (b) bands.push(b);
       lastEnd = bm.index + bm[0].length;
     }
-    var tail = stripHtml(rest.substring(lastEnd));
+    var tail = decodeHtml(stripHtml(rest.substring(lastEnd)));
     if (!bands.length) {
       // No band links: "Band A, Band B a/a $10 8pm" — split names off before the details.
       var dIdx = tail.search(/\s(?:a\/a|\d{1,2}\+|\$|free\b|\d{1,2}(?::\d{2})?\s*(?:am|pm))/i);
@@ -2501,17 +2516,28 @@ function fetchListRaw() {
   return html ? parseRiotlist(html) : [];
 }
 
-// Manual check (Run > testFoopee): counts, a few samples, and raw markup if 0 parse.
+// Manual check (Run > testFoopee): runs the full multi-page fetch, logs page/event
+// counts and date span, samples, and raw markup for any line whose details look cut
+// off (unbalanced "("), so parser gaps can be told apart from gaps in the source.
 function testFoopee() {
-  var idx = fetchUrl(FOOPEE_BASE);
-  var page = (idx.match(/by-date\.\d+\.html/i) || [])[0];
-  if (!page) { Logger.log('testFoopee: no by-date link. index head: ' + idx.substring(0, 1500)); return; }
-  var html = fetchUrl(FOOPEE_BASE + page), ev = parseFoopeeByDate(html);
-  Logger.log('testFoopee: ' + page + ' ' + html.length + 'b -> ' + ev.length + ' events');
-  ev.slice(0, 5).forEach(function(e) { Logger.log(JSON.stringify(e)); });
+  var ev = fetchFoopee();
   if (!ev.length) {
-    var at = Math.max(0, html.search(/<li\b/i));
-    Logger.log('raw sample: ' + html.substring(at, at + 2500));
+    var idx = fetchUrl(FOOPEE_BASE), p0 = fetchUrl(FOOPEE_BASE + 'by-date.0.html');
+    Logger.log('testFoopee: 0 events. index head: ' + idx.substring(0, 1200));
+    var at = Math.max(0, p0.search(/<li\b/i));
+    Logger.log('page0 raw sample: ' + p0.substring(at, at + 2500));
+    return;
+  }
+  var dates = ev.map(function(e) { return e.date; }).sort();
+  Logger.log('testFoopee: ' + ev.length + ' events, ' + dates[0] + ' .. ' + dates[dates.length - 1]);
+  ev.slice(0, 3).forEach(function(e) { Logger.log(JSON.stringify(e)); });
+  var cut = ev.filter(function(e) { return (e.meta.match(/\(/g) || []).length > (e.meta.match(/\)/g) || []).length; });
+  Logger.log('testFoopee: ' + cut.length + ' events with unbalanced "(" in meta');
+  if (cut.length) {
+    var p0raw = fetchUrl(FOOPEE_BASE + 'by-date.0.html'), i = p0raw.indexOf(cut[0].bands[0]);
+    if (i < 0) i = p0raw.indexOf(cut[0].venue);
+    Logger.log('first: ' + JSON.stringify(cut[0]));
+    if (i >= 0) Logger.log('raw around it (page 0): ' + p0raw.substring(Math.max(0, i - 200), i + 900));
   }
 }
 
