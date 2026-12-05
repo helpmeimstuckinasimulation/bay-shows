@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
   push:
     branches-ignore: [main]
-    paths: [".github/workflows/capture-fixtures.yml", "apps-script/test/capture.sh"]
+    paths: [".github/workflows/capture-fixtures.yml", "apps-script/test/capture.sh", "apps-script/test/scrub.js"]
 
 permissions:
   contents: write

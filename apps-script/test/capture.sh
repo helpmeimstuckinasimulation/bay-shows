@@ -7,10 +7,12 @@ set -euo pipefail
 mkdir -p "$(dirname "$0")/fixtures"
 cd "$(dirname "$0")/fixtures"
 UA='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+# Same headers as fetchUrl() in Code.js; Paramount answers 406 without an HTML Accept.
+ACCEPT='Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
 fail=0
 get() {  # get <file> <url>
   local code
-  code=$(curl -sSL --compressed -A "$UA" -H 'Accept-Language: en-US,en;q=0.5' --max-time 60 -o "$1.tmp" -w '%{http_code}' "$2" || echo 000)
+  code=$(curl -sSL --compressed -A "$UA" -H "$ACCEPT" -H 'Accept-Language: en-US,en;q=0.5' --max-time 60 -o "$1.tmp" -w '%{http_code}' "$2" || echo 000)
   if [[ "$code" == 200 && -s "$1.tmp" ]]; then
     mv "$1.tmp" "$1"; echo "ok   $code $(wc -c <"$1")b $1"
   else
@@ -23,6 +25,7 @@ get 19hz.html               'https://19hz.info/eventlisting_BayArea.php'
 get paramount.html          'https://www.paramountoakland.org/events'
 get dice-halcyon-sf-mabv.html 'https://dice.fm/venue/halcyon-sf-mabv'
 get dice-crybaby-mxo7v.html   'https://dice.fm/venue/crybaby-mxo7v'
+node "$(dirname "$0")/../scrub.js" ./*.html
 # Pacific time, since that's what the Apps Script project runs in.
 printf '{\n  "captured_at": "%s"\n}\n' "$(TZ=America/Los_Angeles date +%Y-%m-%dT%H:%M:%S%:z)" > manifest.json
 exit $fail

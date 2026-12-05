@@ -32,20 +32,23 @@ function checkSnapshot(name, value) {
     name + ': parser output changed. If intended, rerun with UPDATE_SNAPSHOTS=1 and commit the .expected.json.');
 }
 
-function checkEvents(label, events, min, { bandsKey = 'bands' } = {}) {
+// 19hz rows carry "Artists @ Venue" in title (split later by parse19hzTitle), so
+// they're checked for a title instead of venue + bands.
+function checkEvents(label, events, min, hz) {
   assert.ok(Array.isArray(events), label + ': not an array');
   assert.ok(events.length >= min, `${label}: ${events.length} events, expected at least ${min}`);
   events.forEach((e, i) => {
     assert.match(e.date, ISO, `${label}[${i}] date`);
+    if (hz) { assert.ok(e.title && e.title.trim(), `${label}[${i}] missing title`); return; }
     assert.ok(e.venue && String(e.venue).trim(), `${label}[${i}] missing venue`);
-    if (bandsKey) assert.ok(Array.isArray(e[bandsKey]) && e[bandsKey].length && e[bandsKey].every(Boolean), `${label}[${i}] bands`);
+    assert.ok(Array.isArray(e.bands) && e.bands.length && e.bands.every(Boolean), `${label}[${i}] bands`);
   });
 }
 
 const fixtures = [
   { file: 'foopee-by-date-0.html', min: 40, run: (s, html) => s.parseFoopeeByDate(html) },
   { file: 'foopee-by-date-1.html', min: 40, run: (s, html) => s.parseFoopeeByDate(html) },
-  { file: '19hz.html', min: 50, bandsKey: null, run: (s, html) => s.parse19hz(html).oneOff,
+  { file: '19hz.html', min: 50, hz: true, run: (s, html) => s.parse19hz(html).oneOff,
     extra: (s, html) => assert.ok(Array.isArray(s.parse19hz(html).recurring)) },
   { file: 'paramount.html', min: 1, run: (s, html) => s.parseParamount(html) },
   { file: 'dice-halcyon-sf-mabv.html', min: 1, run: (s, html) => diceRun(s, html, 'halcyon-sf-mabv') },
@@ -64,7 +67,7 @@ for (const fx of fixtures) {
   test(fx.file, { skip: have ? false : 'fixture not captured yet (run capture-fixtures workflow)' }, () => {
     const s = script(), html = read(fx.file);
     const events = fx.run(s, html);
-    checkEvents(fx.file, events, fx.min, { bandsKey: fx.bandsKey === null ? null : 'bands' });
+    checkEvents(fx.file, events, fx.min, fx.hz);
     if (fx.extra) fx.extra(s, html);
     checkSnapshot(fx.file.replace(/\.html$/, ''), events);
   });
