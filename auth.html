@@ -71,9 +71,12 @@
     }
 
     function handleReturn() {
-      const params    = new URLSearchParams(window.location.search);
+      // Worker sends params in the fragment (never hits a server log);
+      // fall back to the query string for older Worker versions.
+      const params    = new URLSearchParams(window.location.hash.slice(1) || window.location.search);
       const token     = params.get('access_token');
       const expiresIn = parseInt(params.get('expires_in') || '3600', 10);
+      const session   = params.get('session');
       const error     = params.get('error');
 
       if (error) {
@@ -81,6 +84,9 @@
           'google_error:access_denied': 'Sign-in cancelled.',
           'invalid_state':              'Session expired — please try again.',
           'token_exchange_failed':      'Google token exchange failed. Try again.',
+          'not_allowed':                'This Google account is not allowed to sign in.',
+          'no_identity':                'Google did not return an account id. Try again.',
+          'no_refresh_token':           'Google did not grant offline access. Try again.',
         };
         showError(messages[error] || `Sign-in error: ${error}`);
         if (window.opener) {
@@ -98,6 +104,7 @@
         const tokenData = {
           access_token: token,
           expires_at:   Date.now() + expiresIn * 1000,
+          session:      session || undefined,
         };
 
         // 1. Write to localStorage
@@ -129,7 +136,7 @@
         //    Wait 900ms to give postMessage a chance to work first; if the tab
         //    is still open after that, the opener didn't receive it, so redirect.
         showSuccess();
-        // Clean the ?access_token= from the URL bar immediately
+        // Clean the tokens from the URL bar immediately
         window.history.replaceState(null, '', window.location.pathname);
 
         setTimeout(() => {
