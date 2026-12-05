@@ -1,5 +1,11 @@
 /**
- * bay_shows_builder.gs  v2.29
+ * bay_shows_builder.gs  v2.30
+ *
+ * CHANGES IN v2.30:
+ *   - Eventbrite: dropped Noise Pop and Hesher's Pizza (dead on EB). New optional
+ *     org.season window; New Music Bay Area, LakeFest, YBG Festival, Rebel Soul and
+ *     Flossin for Smiles are skipped off-season. fetchEventbrite logs off-season
+ *     skips and in-season zero orgs on separate lines.
  *
  * CHANGES IN v2.29:
  *   Build health alerts (Health.js): after each build, per-source counts are
@@ -124,6 +130,12 @@ const EB_LIVE_MB_TAGS = [
      'hip-hop','hip hop','rap','funk','disco','new wave','synthpop','darkwave',
 'shoegaze','noise','experimental','ambient','electronic','live','band',
 ];
+// Optional season: {start:'MM-DD', end:'MM-DD'} (inclusive, may wrap the year).
+// Outside it fetchEventbrite skips the org, so 0s from annual-event orgs don't
+// show up as noise. Start each window a few months early: EB_DAYS_AHEAD is 180,
+// and tickets usually go on sale well before the event.
+// Audit 2026-12-05 (organizer pages + past-events): all IDs valid. Dropped Noise Pop
+// (no EB events since Aug 2024; tickets moved to tixr) and Hesher's Pizza (none since May 2025).
 const EB_ORGANIZERS = [
   { keyword: 'Public Works SF',              id: '17405142071', default_type: 'dj',
     name_hint: 'Public Works',    city: 'San Francisco',
@@ -152,9 +164,6 @@ const EB_ORGANIZERS = [
   { keyword: 'TrapSoul Bay Area',            id: '8474102372', default_type: 'dj',
     name_hint: 'TrapSoul',        city: 'Oakland',
     maps: '', source: 'trapsoul' },
-  { keyword: 'Noise Pop Presents San Francisco', id: '27658561079', default_type: 'live',
-    name_hint: 'Noise Pop',       city: 'San Francisco',
-    maps: '', source: 'noisepop' },
   { keyword: 'The Great Northern SF',        id: '17594122740', default_type: 'live',
     name_hint: 'The Great Northern', city: 'San Francisco',
     maps: 'https://maps.google.com/?q=119+Utah+St+San+Francisco+CA+94103',
@@ -175,7 +184,8 @@ const EB_ORGANIZERS = [
     maps: '', source: 'kpfa' },
   { keyword: 'New Music Bay Area',           id: '47460744803', default_type: 'live',
     name_hint: 'New Music Bay Area', city: 'San Francisco',
-    maps: '', source: 'newmusicba' },
+    maps: '', source: 'newmusicba',
+    season: { start: '03-01', end: '06-21' } },  // Garden of Memory, Jun 21 only
   { keyword: 'Biscuits and Blues SF',        id: '1129272961', default_type: 'live',
     name_hint: 'Biscuits and Blues', city: 'San Francisco',
     maps: 'https://maps.google.com/?q=401+Mason+St+San+Francisco+CA+94102',
@@ -195,9 +205,6 @@ const EB_ORGANIZERS = [
   { keyword: 'Noble Cinema Studios SF',      id: '68231408763', default_type: 'live',
     name_hint: 'Noble Cinema Studios', city: 'San Francisco',
     maps: '', source: 'noblecinema' },
-  { keyword: 'Heshers Pizza Presents',      id: '70950590723', default_type: 'live',
-    name_hint: 'Heshers Pizza', city: 'Oakland',
-    maps: 'https://maps.app.goo.gl/ge4Cti2tTUfL5HWV7', source: 'hesherspizza' },
   { keyword: '(((folkYEAH!)))',      id: '617904263', default_type: 'live',
     name_hint: '(((folkYEAH!)))', city: '',
     maps: '', source: 'folkyeah' },
@@ -215,17 +222,20 @@ const EB_ORGANIZERS = [
     maps: '', source: 'urbanpeace' },
   { keyword: 'LakeFest Oakland',             id: '84191915683', default_type: 'mixed',
     name_hint: 'LakeFest Oakland', city: 'Oakland',
-    maps: '', source: 'lakefest' },
+    maps: '', source: 'lakefest',
+    season: { start: '02-01', end: '06-30' } },  // annual, late June
   { keyword: 'Yerba Buena Gardens Festival SF', id: '7205909733', default_type: 'mixed',
     name_hint: 'Yerba Buena Gardens Festival', city: 'San Francisco',
     maps: 'https://maps.google.com/?q=Yerba+Buena+Gardens+San+Francisco+CA',
-    source: 'ybgf' },
+    source: 'ybgf',
+    season: { start: '03-01', end: '10-31' } },  // festival season May-Oct
   { keyword: 'Juneteenth SF',                id: '46748533983', default_type: 'mixed',
     name_hint: 'Juneteenth SF',   city: 'San Francisco',
     maps: '', source: 'juneteenthsf' },
   { keyword: 'Rebel Soul Records Oakland',   id: '121309954816', default_type: 'mixed',
     name_hint: 'Rebel Soul Records', city: 'Oakland',
-    maps: '', source: 'rebelsoul' },
+    maps: '', source: 'rebelsoul',
+    season: { start: '02-01', end: '06-30' } },  // Rebel Soul Fest, June (1 event so far)
   { keyword: 'Throwin Bos Oakland',          id: '18766605064', default_type: 'mixed',
     name_hint: "Throwin' Bo's",   city: 'Oakland',
     maps: '', source: 'throwinbos' },
@@ -234,7 +244,8 @@ const EB_ORGANIZERS = [
     maps: '', source: 'uta' },
   { keyword: 'FLOSSIN FOR SMILES Oakland',   id: '121226763525', default_type: 'mixed',
     name_hint: 'FLOSSIN FOR SMILES', city: 'Oakland',
-    maps: '', source: 'flossin' },
+    maps: '', source: 'flossin',
+    season: { start: '02-01', end: '06-30' } },  // fundraiser, June (1 event so far)
   { keyword: 'All Day All Night Events San Francisco',  id: '14549904341',  default_type: 'dj',
   name_hint: 'All Day All Night',  city: 'San Francisco',
   maps: 'https://maps.google.com/?q=Audio+Nightclub+San+Francisco+CA',
@@ -2329,7 +2340,10 @@ function testDiceFetch() {
 }
 
 // ─── Eventbrite API ───────────────────────────────────────────────────────────
-function fetchEventbrite(){if(!EB_API_KEY)return[];var allEvents=[],today=new Date(),startIso=today.toISOString().substring(0,10)+'T00:00:00Z',future=new Date(today.getTime()+EB_DAYS_AHEAD*86400000),endIso=future.toISOString().substring(0,10)+'T23:59:59Z',headers={'Authorization':'Bearer '+EB_API_KEY},opts={muteHttpExceptions:true,headers:headers};EB_ORGANIZERS.forEach(function(org){if(!org.id)org.id=ebResolveOrganizerId(org.keyword)||'';});EB_ORGANIZERS.forEach(function(org){if(!org.id){Logger.log('fetchEventbrite: no organizer ID for "'+org.keyword+'" — skipping');return;}var page=1,hasMore=true;while(hasMore&&page<=10){Utilities.sleep(300);var url=EB_API_BASE+'/organizers/'+org.id+'/events/?status=live&start_date.range_start='+startIso+'&start_date.range_end='+endIso+'&expand=ticket_classes,venue&page='+page;try{var resp=UrlFetchApp.fetch(url,opts);var code=resp.getResponseCode();if(code===401){Logger.log('fetchEventbrite: 401 — check EB_API_KEY');return;}if(code===404){Logger.log('fetchEventbrite org 404: "'+org.keyword+'" id='+org.id);org.id='';return;}if(code!==200){Logger.log('fetchEventbrite org HTTP '+code+': "'+org.keyword+'"');break;}var data=JSON.parse(resp.getContentText());(data.events||[]).forEach(function(ev){var parsed=ebParseEvent(ev,org,'organizer');if(parsed)allEvents.push(parsed);});var pg=data.pagination||{};hasMore=!!(pg.has_more_items);Logger.log('fetchEventbrite org: '+org.name_hint+' p'+page+' — '+(data.events||[]).length+' events'+(hasMore?' (more)':''));page++;}catch(e){Logger.log('fetchEventbrite org error "'+org.keyword+'": '+e);break;}}});Logger.log('fetchEventbrite: '+allEvents.length+' total events');return allEvents;}
+function fetchEventbrite(){if(!EB_API_KEY)return[];var allEvents=[],today=new Date(),startIso=today.toISOString().substring(0,10)+'T00:00:00Z',future=new Date(today.getTime()+EB_DAYS_AHEAD*86400000),endIso=future.toISOString().substring(0,10)+'T23:59:59Z',headers={'Authorization':'Bearer '+EB_API_KEY},opts={muteHttpExceptions:true,headers:headers};EB_ORGANIZERS.forEach(function(org){if(!org.id)org.id=ebResolveOrganizerId(org.keyword)||'';});var todayLocal=formatLocalDate(today),offSeason=[],zeroOrgs=[];EB_ORGANIZERS.forEach(function(org){if(!org.id){Logger.log('fetchEventbrite: no organizer ID for "'+org.keyword+'" — skipping');return;}if(!ebInSeason_(org,todayLocal)){offSeason.push(org.name_hint);return;}var before=allEvents.length,page=1,hasMore=true;while(hasMore&&page<=10){Utilities.sleep(300);var url=EB_API_BASE+'/organizers/'+org.id+'/events/?status=live&start_date.range_start='+startIso+'&start_date.range_end='+endIso+'&expand=ticket_classes,venue&page='+page;try{var resp=UrlFetchApp.fetch(url,opts);var code=resp.getResponseCode();if(code===401){Logger.log('fetchEventbrite: 401 — check EB_API_KEY');return;}if(code===404){Logger.log('fetchEventbrite org 404: "'+org.keyword+'" id='+org.id);org.id='';return;}if(code!==200){Logger.log('fetchEventbrite org HTTP '+code+': "'+org.keyword+'"');break;}var data=JSON.parse(resp.getContentText());(data.events||[]).forEach(function(ev){var parsed=ebParseEvent(ev,org,'organizer');if(parsed)allEvents.push(parsed);});var pg=data.pagination||{};hasMore=!!(pg.has_more_items);Logger.log('fetchEventbrite org: '+org.name_hint+' p'+page+' — '+(data.events||[]).length+' events'+(hasMore?' (more)':''));page++;}catch(e){Logger.log('fetchEventbrite org error "'+org.keyword+'": '+e);break;}}if(allEvents.length===before)zeroOrgs.push(org.name_hint);});if(offSeason.length)Logger.log('fetchEventbrite: off-season, skipped: '+offSeason.join(', '));if(zeroOrgs.length)Logger.log('fetchEventbrite: in season but 0 events: '+zeroOrgs.join(', '));Logger.log('fetchEventbrite: '+allEvents.length+' total events');return allEvents;}
+
+// True when org has no season, or todayIso (YYYY-MM-DD, local) falls inside it.
+function ebInSeason_(org,todayIso){if(!org||!org.season)return true;var md=todayIso.substring(5,10),a=org.season.start,b=org.season.end;return a<=b?(md>=a&&md<=b):(md>=a||md<=b);}
 
 function ebResolveOrganizerId(keyword){if(!keyword)return null;try{Utilities.sleep(300);var url=EB_API_BASE+'/events/search/?q='+encodeURIComponent(keyword)+'&location.address='+encodeURIComponent('San Francisco Bay Area CA')+'&location.within=60mi&categories='+EB_CATEGORY_ID+'&expand=organizer&page_size=10';var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true,headers:{'Authorization':'Bearer '+EB_API_KEY}});if(resp.getResponseCode()!==200){Logger.log('ebResolveOrganizerId: HTTP '+resp.getResponseCode()+' for "'+keyword+'"');return null;}var data=JSON.parse(resp.getContentText());var events=data.events||[];var kwWords=keyword.toLowerCase().replace(/[^a-z0-9 ]/g,'').split(/\s+/).filter(function(w){return w.length>3;});for(var i=0;i<events.length;i++){var org=events[i].organizer;if(!org||!org.id)continue;var orgName=(org.name||'').toLowerCase();var matchCount=kwWords.filter(function(w){return orgName.indexOf(w)!==-1;}).length;if(matchCount>=Math.min(2,kwWords.length)){Logger.log('ebResolveOrganizerId: "'+keyword+'" → id='+org.id+' name="'+org.name+'"');return org.id;}}Logger.log('ebResolveOrganizerId: no confident match for "'+keyword+'"');return null;}catch(e){Logger.log('ebResolveOrganizerId error "'+keyword+'": '+e);return null;}}
 
