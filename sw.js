@@ -1,6 +1,6 @@
 // Bay Shows PWA - Service Worker
 // Cache version — bump this to force full cache refresh
-const CACHE_VERSION = 'bay-shows-v8';
+const CACHE_VERSION = 'bay-shows-v9';
 const DATA_CACHE = 'bay-shows-data-v1';
 
 // Base path matches GitHub Pages deployment at /bay-shows/
@@ -13,9 +13,9 @@ const STATIC_ASSETS = [
 `${BASE}/manifest.json`,
 `${BASE}/icon-192.svg`,
 `${BASE}/icon-512.svg`,
-'https://unpkg.com/react@18/umd/react.production.min.js',
-'https://unpkg.com/react-dom@18/umd/react-dom.production.min.js',
-'https://unpkg.com/@babel/standalone/babel.min.js',
+// Exact versions: must match the <script> tags (and SRI hashes) in index.html.
+'https://unpkg.com/react@18.3.1/umd/react.production.min.js',
+'https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js',
 'https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,300;0,400;0,500;0,700;1,300;1,400&display=swap',
 ];
 
