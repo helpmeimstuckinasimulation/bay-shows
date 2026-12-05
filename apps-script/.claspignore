@@ -1,0 +1,6 @@
+# Paths are relative to rootDir (src/). Push only script sources and the manifest.
+**/**
+!**/*.js
+!**/*.gs
+!**/*.html
+!appsscript.json

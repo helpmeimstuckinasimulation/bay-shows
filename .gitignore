@@ -1,0 +1,6 @@
+# clasp OAuth credentials: never commit
+.clasprc.json
+**/.clasprc.json
+# local tooling
+node_modules/
+.DS_Store

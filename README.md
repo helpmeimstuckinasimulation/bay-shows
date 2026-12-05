@@ -15,6 +15,8 @@ Bay Area live music discovery — deployable to GitHub Pages with no build step.
 
 ## Data source
 
+The builder that produces this feed is versioned under [`apps-script/`](apps-script/README.md) (clasp).
+
 Events are fetched from a Google Drive document written daily by a Google Apps Script:
 
 ```
