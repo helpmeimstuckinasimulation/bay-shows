@@ -22,7 +22,7 @@ get() {  # get <file> <url>
 get foopee-by-date-0.html   'http://www.foopee.com/punk/the-list/by-date.0.html'
 get foopee-by-date-1.html   'http://www.foopee.com/punk/the-list/by-date.1.html'
 get 19hz.html               'https://19hz.info/eventlisting_BayArea.php'
-get paramount.html          'https://www.paramountoakland.org/events'
+# paramount.html: the site returns 406 to GitHub runners; refresh it by hand from a browser (see the note at the top of the file).
 get dice-halcyon-sf-mabv.html 'https://dice.fm/venue/halcyon-sf-mabv'
 get dice-crybaby-mxo7v.html   'https://dice.fm/venue/crybaby-mxo7v'
 node ../scrub.js ./*.html   # cwd is test/fixtures

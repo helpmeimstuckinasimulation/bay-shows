@@ -11,6 +11,9 @@
  *   parseDiceVenueHtml split out of fetchDiceVenue so tests can run it on saved pages.
  *   The List events from foopee are labeled s:"foopee" (was "riotlist"); riotlist
  *   fallback events keep s:"riotlist". Event ids are unchanged ("riotlist-..." prefix).
+ *   DICE links: venue-page events have no perm_name, so every lk was the bare
+ *   "https://dice.fm/event/". Now uses the event id (dice.fm/event/<id> is what
+ *   DICE's own venue page links to). Found by the new fixture tests.
  *
  * CHANGES IN v2.28:
  *   - buildBayShows() refreshes bay_shows_venues_todo and bay_shows_taxonomy_todo
@@ -2243,7 +2246,7 @@ function diceParseEvent(item, venueConfig, today) {
     date: iso, venue: venueConfig.name, maps_url: venueConfig.maps || '',
     _city: venueConfig.city,
     meta: [timeStr, priceStr, ageStr].filter(Boolean).join(' · '),
-    bands: bands, lk: 'https://dice.fm/event/' + (item.perm_name || ''),
+    bands: bands, lk: (item.perm_name || item.id) ? 'https://dice.fm/event/' + (item.perm_name || item.id) : '',  // v2.29: venue pages carry id, not perm_name
     so: soldOut, _source: venueConfig.source || 'dice',
   };
   if (venueConfig.genre_hint) out._tmSg = venueConfig.genre_hint;
