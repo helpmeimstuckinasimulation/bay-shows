@@ -1,0 +1,27 @@
+# Runs the Apps Script parsers against saved pages (apps-script/test/fixtures)
+# plus unit tests for build health alerts. No npm install: Node's built-in runner.
+name: Apps Script tests
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["apps-script/**", ".github/workflows/apps-script-tests.yml"]
+  pull_request:
+    paths: ["apps-script/**", ".github/workflows/apps-script-tests.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntax check
+        run: for f in apps-script/src/*.js; do node --check "$f"; done
+      - name: Parser fixtures + unit tests
+        run: node --test apps-script/test/*.test.js

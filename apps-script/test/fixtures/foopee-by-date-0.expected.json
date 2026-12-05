@@ -1,0 +1,705 @@
+[
+ {
+  "date": "2026-12-05",
+  "venue": "4 Star Theater",
+  "maps_url": "https://maps.google.com/?q=4%20Star%20Theater%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "a/a 7pm/8pm",
+  "bands": [
+   "Dagmar Zuniga"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "924 Gilman Street",
+  "maps_url": "https://maps.google.com/?q=924%20Gilman%20Street%2C%20Berkeley",
+  "_city": "Berkeley",
+  "meta": "a/a $5/$10 noon",
+  "bands": [
+   "Punk Yoga"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "924 Gilman Street",
+  "maps_url": "https://maps.google.com/?q=924%20Gilman%20Street%2C%20Berkeley",
+  "_city": "Berkeley",
+  "meta": "a/a $20/$25 6:30pm/7:30pm (sold out)",
+  "bands": [
+   "First Day Back",
+   "Punxsutawney"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Arena",
+  "maps_url": "https://maps.google.com/?q=Arena%2C%20Oakland",
+  "_city": "Oakland",
+  "meta": "a/a (18+ recommended) $57.05+ 7pm",
+  "bands": [
+   "John Summit",
+   "Cassian",
+   "Mesto"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Back Water Arts, 681 Quinn Ave.",
+  "maps_url": "https://maps.google.com/?q=Back%20Water%20Arts%2C%20681%20Quinn%20Ave.%2C%20San%20Jose",
+  "_city": "San Jose",
+  "meta": "a/a $12-$15 sliding 7pm",
+  "bands": [
+   "Beatus Ille",
+   "Later Alligator",
+   "Memo And The Notebooks",
+   "Celedon"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Bottom of the Hill",
+  "maps_url": "https://maps.google.com/?q=Bottom%20of%20the%20Hill%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "21+ $25.31 8pm",
+  "bands": [
+   "Sonny & His Rhinestone Sunsets",
+   "Kelly McFarling",
+   "Noelle & The Deserters"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Caravan Lounge",
+  "maps_url": "https://maps.google.com/?q=Caravan%20Lounge%2C%20San%20Jose",
+  "_city": "San Jose",
+  "meta": "21+ free 10pm",
+  "bands": [
+   "Ethnocide",
+   "Metalmorfosis"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Castro",
+  "maps_url": "https://maps.google.com/?q=Castro%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "a/a 6pm/7pm and 9pm/9:30pm shows # (sold out)",
+  "bands": [
+   "Marc Maron (live taping)"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Catalyst",
+  "maps_url": "https://maps.google.com/?q=Catalyst%2C%20Santa%20Cruz",
+  "_city": "Santa Cruz",
+  "meta": "16+ $43.60 7pm/8pm",
+  "bands": [
+   "Expendables"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Civic Auditorium",
+  "maps_url": "https://maps.google.com/?q=Civic%20Auditorium%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "18+ $78.15 8pm",
+  "bands": [
+   "It's Murph",
+   "Tobiahs"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "DNA Lounge",
+  "maps_url": "https://maps.google.com/?q=DNA%20Lounge%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "a/a $25/$36 8:30pm",
+  "bands": [
+   "Exhumed",
+   "Jarhead Fertilizer",
+   "Savage Master",
+   "Molder"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "FML Studios, 2400 Filbert Street",
+  "maps_url": "https://maps.google.com/?q=FML%20Studios%2C%202400%20Filbert%20Street%2C%20Oakland",
+  "_city": "Oakland",
+  "meta": "a/a $10 6:30pm/7pm",
+  "bands": [
+   "Amanita Supernova",
+   "Dusty Slims",
+   "Strawberry Panic",
+   "Mox"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Faction Brewing",
+  "maps_url": "https://maps.google.com/?q=Faction%20Brewing%2C%20Alameda",
+  "_city": "Alameda",
+  "meta": "a/a $5 (12 and under free) 10am til 6pm (Rock n Roll Flea Market)",
+  "bands": [
+   "Knights Of Molino (4:30pm), Psycotic Pineapple",
+   "Deke Dickerson (solo electric)",
+   "Pollo Del Mar",
+   "Surf Monster",
+   "dj Sid Presley",
+   "vendors"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Fillmore",
+  "maps_url": "https://maps.google.com/?q=Fillmore%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "a/a $125 7pm/8pm",
+  "bands": [
+   "Rex Foundaton Benefit"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Fireside Lounge",
+  "maps_url": "https://maps.google.com/?q=Fireside%20Lounge%2C%20Alameda",
+  "_city": "Alameda",
+  "meta": "21+ 5pm",
+  "bands": [
+   "Okamoniks",
+   "Greyhound Playboys",
+   "Solo Organ",
+   "C.J. Briggs",
+   "Headboggle",
+   "djs"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "First Church of the Buzzard",
+  "maps_url": "https://maps.google.com/?q=First%20Church%20of%20the%20Buzzard%2C%20Oakland",
+  "_city": "Oakland",
+  "meta": "a/a $20 6pm/7pm",
+  "bands": [
+   "Habak",
+   "Catharsis",
+   "Mutilated Tongue",
+   "Mordeo",
+   "Choke",
+   "Canaille"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Fox Theater",
+  "maps_url": "https://maps.google.com/?q=Fox%20Theater%2C%20Oakland",
+  "_city": "Oakland",
+  "meta": "a/a $88.45 ($154.25 2 day ticket) 7pm",
+  "bands": [
+   "String Cheese Incident"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Hopmonk Tavern",
+  "maps_url": "https://maps.google.com/?q=Hopmonk%20Tavern%2C%20Sebastopol",
+  "_city": "Sebastopol",
+  "meta": "21+ 7pm/8pm",
+  "bands": [
+   "Roy Rogers & The Delta Rhythm Kings"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Hotel Utah",
+  "maps_url": "https://maps.google.com/?q=Hotel%20Utah%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "21+ $12/$15 8pm",
+  "bands": [
+   "Rolling Blackout",
+   "Lost Ethos",
+   "Watching Us"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "I Hate Records, 413 Haight Street",
+  "maps_url": "https://maps.google.com/?q=I%20Hate%20Records%2C%20413%20Haight%20Street%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "a/a $5-$10 7pm-10pm",
+  "bands": [
+   "False Flag",
+   "Special Forces 805",
+   "Drugs",
+   "Fatale"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Independent",
+  "maps_url": "https://maps.google.com/?q=Independent%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "21+ $57.05 8:30pm/9pm",
+  "bands": [
+   "Dragon Smoke",
+   "Heeters",
+   "dj Harry Duncan"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Ivy Room",
+  "maps_url": "https://maps.google.com/?q=Ivy%20Room%2C%20Albany",
+  "_city": "Albany",
+  "meta": "21+ 7pm/8pm (Flamin' Groovies cancelled)",
+  "bands": [
+   "Harold Ray & East Side Dynamite",
+   "Seagulls",
+   "dj Booth"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Jury Room",
+  "maps_url": "https://maps.google.com/?q=Jury%20Room%2C%20Santa%20Cruz",
+  "_city": "Santa Cruz",
+  "meta": "21+ $10 9pm",
+  "bands": [
+   "Dead Kampers",
+   "Surf Creeps",
+   "Kevin Moan"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Kilowatt",
+  "maps_url": "https://maps.google.com/?q=Kilowatt%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "21+ $13.39 1pm (Dan Rancid's Birthday Party)",
+  "bands": [
+   "Afflicted",
+   "Jackson Saints",
+   "Fast Friends"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Knockout",
+  "maps_url": "https://maps.google.com/?q=Knockout%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "21+ $10 5pm/6pm til 9pm (early show)",
+  "bands": [
+   "Transient",
+   "Quincallero",
+   "Scott Arford",
+   "dj Pinch-I-Lesli"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Masonic",
+  "maps_url": "https://maps.google.com/?q=Masonic%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "a/a $59.75 ($75.75 seated) 5:30pm/6:35pm",
+  "bands": [
+   "Trivium",
+   "In Flames",
+   "Orbit Culture",
+   "Frozen Soul"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Merchants Saloon, 401 2nd St.",
+  "maps_url": "https://maps.google.com/?q=Merchants%20Saloon%2C%20401%202nd%20St.%2C%20Oakland",
+  "_city": "Oakland",
+  "meta": "21+ $15 8pm (Canker Benefit)",
+  "bands": [
+   "Freak Accident",
+   "Phantsmal Abyss",
+   "Sterile Eyes",
+   "Crystal Logic"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "O'Reilly's, 1840 Haight Street",
+  "maps_url": "https://maps.google.com/?q=O'Reilly's%2C%201840%20Haight%20Street%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "21+ $10/$15 8pm",
+  "bands": [
+   "Superbloom",
+   "Gozzard",
+   "Hot Tub Action",
+   "Cancer And Capricorn"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Oakland Event Center, 1500 Broadway",
+  "maps_url": "https://maps.google.com/?q=Oakland%20Event%20Center%2C%201500%20Broadway%2C%20Oakland",
+  "_city": "Oakland",
+  "meta": "21+ $25 9pm til 2am",
+  "bands": [
+   "Plush Motel"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "On Broadway at Mabuhay Gardens",
+  "maps_url": "https://maps.google.com/?q=On%20Broadway%20at%20Mabuhay%20Gardens%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "a/a $25/$390 6:30pm/7:30pm",
+  "bands": [
+   "Exhumed",
+   "Jarhead fertilizer",
+   "Savage Master",
+   "Molder"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Phoenix Theater",
+  "maps_url": "https://maps.google.com/?q=Phoenix%20Theater%2C%20Petaluma",
+  "_city": "Petaluma",
+  "meta": "a/a $15.49 7:30pm/8pm (122nd Birthday)",
+  "bands": [
+   "Toast Machine",
+   "Coffin Hunters",
+   "Punked Out Pretty"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Rickshaw Stop",
+  "maps_url": "https://maps.google.com/?q=Rickshaw%20Stop%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "a/a $22/$25 8pm/9pm",
+  "bands": [
+   "Alison's Halo",
+   "Cathedral Bells"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Taraval Castle",
+  "maps_url": "https://maps.google.com/?q=Taraval%20Castle%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "a/a $10 6pm (message bands for location)",
+  "bands": [
+   "Altar",
+   "Reward",
+   "Learus",
+   "Cork Tree"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Thee Stork Club",
+  "maps_url": "https://maps.google.com/?q=Thee%20Stork%20Club%2C%20Oakland",
+  "_city": "Oakland",
+  "meta": "21+ $12/$15 8pm",
+  "bands": [
+   "Sarah Coolidge",
+   "Freight Train Lady",
+   "Suver"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Thrillhouse Recorrds",
+  "maps_url": "https://maps.google.com/?q=Thrillhouse%20Recorrds%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "a/a free 4pm",
+  "bands": [
+   "Fun Control (record release)",
+   "Throat Rip",
+   "Huck",
+   "Lawnmower",
+   "Fixxer"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "UC Theater",
+  "maps_url": "https://maps.google.com/?q=UC%20Theater%2C%20Berkeley",
+  "_city": "Berkeley",
+  "meta": "a/a $65 7pm/8pm",
+  "bands": [
+   "Kamasi Washington",
+   "Bartees Strange",
+   "Hannah Lew"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Up the Creek Records",
+  "maps_url": "https://maps.google.com/?q=Up%20the%20Creek%20Records%2C%20Walnut%20Creek",
+  "_city": "Walnut Creek",
+  "meta": "a/a $15 6pm til 9pm",
+  "bands": [
+   "Right Proper",
+   "Peaboo And The Cats",
+   "Coral 9"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Uptown Theater",
+  "maps_url": "https://maps.google.com/?q=Uptown%20Theater%2C%20Napa",
+  "_city": "Napa",
+  "meta": "12+ (under 16 with adult) 7pm/8pm",
+  "bands": [
+   "Gary Allan"
+  ]
+ },
+ {
+  "date": "2026-12-05",
+  "venue": "Warfield",
+  "maps_url": "https://maps.google.com/?q=Warfield%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "6+ 7pm/8pm",
+  "bands": [
+   "Berner",
+   "Paul Wall",
+   "Baby Bash"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "5861 San Pablo Ave",
+  "maps_url": "https://maps.google.com/?q=5861%20San%20Pablo%20Ave%2C%20Oakland",
+  "_city": "Oakland",
+  "meta": "a/a $15 7pm/7:30pm",
+  "bands": [
+   "Nostalgia",
+   "Secret Society",
+   "Until All Vanished",
+   "Here Angels Fear To Tread",
+   "Tuckers Telephone"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "924 Gilman Street",
+  "maps_url": "https://maps.google.com/?q=924%20Gilman%20Street%2C%20Berkeley",
+  "_city": "Berkeley",
+  "meta": "a/a $18/$22 6:30pm/7pm",
+  "bands": [
+   "Sunday Cruise",
+   "Dino Gala",
+   "Friend"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "Arena",
+  "maps_url": "https://maps.google.com/?q=Arena%2C%20Oakland",
+  "_city": "Oakland",
+  "meta": "a/a 8pm",
+  "bands": [
+   "Gracie Abrams",
+   "Rachel Chinouriri"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "Bimbo's 365 Club",
+  "maps_url": "https://maps.google.com/?q=Bimbo's%20365%20Club%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "21+ $57.17 7pm/8pm",
+  "bands": [
+   "Squirrel Nut Zippers"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "Bottom of the Hill",
+  "maps_url": "https://maps.google.com/?q=Bottom%20of%20the%20Hill%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "21+ $15/$20 7pm/7:30pm",
+  "bands": [
+   "Spencer Noble",
+   "Nina Durango",
+   "Arcade 9",
+   "mc Stefan Aronson",
+   "Blckspkz"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "Brick and Mortar",
+  "maps_url": "https://maps.google.com/?q=Brick%20and%20Mortar%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "a/a $28.80 (under 21 plus $5) 7pm/8pm",
+  "bands": [
+   "Geordie Kieffer"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "Castro Theater",
+  "maps_url": "https://maps.google.com/?q=Castro%20Theater%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "a/a 6pm/7pm",
+  "bands": [
+   "Film \"Repro Man\"",
+   "Q&A with Alex Cox",
+   "Zander Schloss",
+   "Keith Morris"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "Cornerstone",
+  "maps_url": "https://maps.google.com/?q=Cornerstone%2C%20Berkeley",
+  "_city": "Berkeley",
+  "meta": "a/a 7pm/8pm",
+  "bands": [
+   "Chase Petra"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "FML Studios, 2400 Filbert Street",
+  "maps_url": "https://maps.google.com/?q=FML%20Studios%2C%202400%20Filbert%20Street%2C%20Oakland",
+  "_city": "Oakland",
+  "meta": "a/a $10 6:30pm",
+  "bands": [
+   "Amity St.",
+   "Young Lovers",
+   "Lost Objects",
+   "Typoe"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "Fillmore",
+  "maps_url": "https://maps.google.com/?q=Fillmore%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "a/a 8pm",
+  "bands": [
+   "Matt Rogers (comedian)"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "Great American Music Hall",
+  "maps_url": "https://maps.google.com/?q=Great%20American%20Music%20Hall%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "(now march 14th)",
+  "bands": [
+   "POSTPONED: Zorn",
+   "Medeski",
+   "Lombardo"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "Hopmonk",
+  "maps_url": "https://maps.google.com/?q=Hopmonk%2C%20Sebastopol",
+  "_city": "Sebastopol",
+  "meta": "a/a 2:30pm/4pm",
+  "bands": [
+   "Dragon Smoke",
+   "Tracorum"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "Independent",
+  "maps_url": "https://maps.google.com/?q=Independent%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "a/a $33.55 7:30pm/8pm",
+  "bands": [
+   "Fireworks (playing Gospel)",
+   "Stateside",
+   "Holy Blade"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "Ivy Room",
+  "maps_url": "https://maps.google.com/?q=Ivy%20Room%2C%20Albany",
+  "_city": "Albany",
+  "meta": "21+ $30 6pm/7pm",
+  "bands": [
+   "Scott Amendola & Friends",
+   "Jeff Parker",
+   "Paul Bryan",
+   "Ben Goldberg"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "Kilowatt",
+  "maps_url": "https://maps.google.com/?q=Kilowatt%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "21+ free 7pm",
+  "bands": [
+   "Titty Milk Facial",
+   "Georgette",
+   "Trona (record release)"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "Neck Of The Woods",
+  "maps_url": "https://maps.google.com/?q=Neck%20Of%20The%20Woods%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "a/a $20 7pm/8pm",
+  "bands": [
+   "My Point Of You",
+   "Star 99",
+   "Grad Nite",
+   "16-Millimeter Shrine"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "Regency Ballroom",
+  "maps_url": "https://maps.google.com/?q=Regency%20Ballroom%2C%20San%20Francisco",
+  "_city": "San Francisco",
+  "meta": "a/a 7pm/8pm",
+  "bands": [
+   "Ripe"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "Ritz",
+  "maps_url": "https://maps.google.com/?q=Ritz%2C%20San%20Jose",
+  "_city": "San Jose",
+  "meta": "a/a $18/$22 6:30pm",
+  "bands": [
+   "Slow Joy",
+   "Awannabe",
+   "Casino Youth"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "San Jose Civic Center",
+  "maps_url": "https://maps.google.com/?q=San%20Jose%20Civic%20Center%2C%20San%20Jose",
+  "_city": "San Jose",
+  "meta": "5+ 8pm",
+  "bands": [
+   "Alicia Villarreal"
+  ]
+ },
+ {
+  "date": "2026-12-06",
+  "venue": "Stay Gold Deli",
+  "maps_url": "https://maps.google.com/?q=Stay%20Gold%20Deli%2C%20Oakland",
+  "_city": "Oakland",
+  "meta": "a/a $10 6pm/7pm",
+  "bands": [
+   "Dog House",
+   "Nothing Special",
+   "Driver Coaster",
+   "Try Harder",
+   "Dowse"
+  ]
+ }
+]

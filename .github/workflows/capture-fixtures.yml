@@ -1,0 +1,54 @@
+# Re-captures the live sample pages the parser tests run against, regenerates
+# the expected-output snapshots, and commits them.
+#   - Run manually (Actions > Capture parser fixtures > Run workflow) when a site
+#     changes its markup, or to refresh stale pages.
+#   - From main it pushes a fixtures-refresh-<run> branch (never main itself);
+#     open a PR from that branch. From any other branch it commits in place.
+# paramount.html is not refreshed here (the site returns 406 to GitHub runners).
+# A failed capture or a parser invariant failure on fresh pages fails the run,
+# but whatever was captured is still committed so it can be debugged.
+name: Capture parser fixtures
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Capture pages
+        id: capture
+        continue-on-error: true
+        run: bash apps-script/test/capture.sh
+      - name: Regenerate snapshots
+        run: |
+          rm -f apps-script/test/fixtures/*.expected.json
+          UPDATE_SNAPSHOTS=1 node --test apps-script/test/*.test.js || true
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add apps-script/test/fixtures
+          if git diff --cached --quiet; then echo "No fixture changes"; exit 0; fi
+          git commit -m "Capture parser fixtures ($(TZ=America/Los_Angeles date +%F))"
+          if [ "${GITHUB_REF_NAME}" = "main" ]; then
+            b="fixtures-refresh-${GITHUB_RUN_ID}"
+            git push origin "HEAD:refs/heads/$b"
+            echo "Pushed $b; open a PR: https://github.com/${GITHUB_REPOSITORY}/compare/main...$b" >> "$GITHUB_STEP_SUMMARY"
+          else
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+      - name: Check parsers on fresh pages
+        run: node --test apps-script/test/*.test.js
+      - name: Fail if any page could not be captured
+        if: steps.capture.outcome == 'failure'
+        run: |
+          echo "One or more pages failed to download; see the Capture pages step."
+          exit 1

@@ -1,5 +1,22 @@
 /**
- * bay_shows_builder.gs  v2.28
+ * bay_shows_builder.gs  v2.29
+ *
+ * CHANGES IN v2.29:
+ *   Build health alerts (Health.js): after each build, per-source counts are
+ *   compared with the median of the last 7 runs (Script Property BUILD_HEALTH).
+ *   A source at 0, a source below 50% of a baseline of 20+, a disabled API
+ *   source, or an aborted build emails the trigger owner (or Script Property
+ *   ALERT_EMAIL). Deduped: one email per change, daily repeat, all-clear on
+ *   recovery. Fixed the 'Parsed ...' log line dropping its sjz count.
+ *   parseDiceVenueHtml split out of fetchDiceVenue so tests can run it on saved pages.
+ *   The List events from foopee are labeled s:"foopee" (was "riotlist"); riotlist
+ *   fallback events keep s:"riotlist". Event ids are unchanged ("riotlist-..." prefix).
+ *   Regions: a city that matches no REGION_MAP entry is now "Out of Area" instead
+ *   of SF (Tahoe/Olympic Valley); Monte Rio/Guerneville -> North Bay, Atwater/
+ *   Merced -> Central Valley. Blank city still defaults to SF.
+ *   DICE links: venue-page events have no perm_name, so every lk was the bare
+ *   "https://dice.fm/event/". Now uses the event id (dice.fm/event/<id> is what
+ *   DICE's own venue page links to). Found by the new fixture tests.
  *
  * CHANGES IN v2.28:
  *   - buildBayShows() refreshes bay_shows_venues_todo and bay_shows_taxonomy_todo
@@ -849,15 +866,19 @@ const REGION_MAP = [
   [['san francisco','sf','soma','mission','castro','haight','richmond district','sunset','noe valley','fillmore','tenderloin','south of market'],'SF'],
   [['oakland','berkeley','alameda','emeryville','el cerrito','richmond','albany','kensington','piedmont','castro valley','san lorenzo','hayward','fremont','san leandro','union city','newark','livermore','pleasanton','dublin','concord','walnut creek','pleasant hill','antioch','pittsburg','brentwood','orinda','moraga','lafayette'],'East Bay'],
   [['san jose','palo alto','sunnyvale','campbell','santa clara','milpitas','cupertino','los altos','mountain view','menlo park','redwood city','stanford','san mateo','woodside','los gatos','morgan hill','gilroy','milpitas','saratoga','pacifica','half moon bay'],'Peninsula/South Bay'],
-  [['marin','novato','sebastopol','santa rosa','petaluma','san rafael','corte madera','mill valley','sausalito','bolinas','fairfax','san anselmo','tiburon','inverness','point reyes','vallejo','fairfield','benicia','cotati'],'North Bay'],
+  [['marin','novato','sebastopol','santa rosa','petaluma','san rafael','corte madera','mill valley','sausalito','bolinas','fairfax','san anselmo','tiburon','inverness','point reyes','vallejo','fairfield','benicia','cotati','monte rio','guerneville','forestville'],'North Bay'],
   [['sacramento','west sacramento','davis','folsom','roseville','elk grove','rancho cordova'],'Sacramento'],
   [['santa cruz','capitola','felton','soquel','aptos'],'Santa Cruz'],
   [['fresno'],'Fresno'],
   [['chico'],'Chico'],
   [['american canyon','napa','sonoma'],'Napa/Sonoma'],
-  [['modesto','stockton','turlock'],'Central Valley'],
+  [['modesto','stockton','turlock','merced','atwater'],'Central Valley'],
   [['los angeles','long beach'],'Los Angeles'],
+  // v2.29: catch-all for a known city that matches nothing above (Tahoe, etc.).
+  // No keywords: cityToRegion returns it as the fallback. Must stay last.
+  [[],'Out of Area'],
 ];
+const OUT_OF_AREA_REGION = 'Out of Area';
 
 // ─── Web App endpoints ────────────────────────────────────────────────────────
 function doGet(e){try{const text=readJsonFile(OUTPUT_DOC_NAME);if(!text)return ContentService.createTextOutput(JSON.stringify({error:'bay_shows_merged not found'})).setMimeType(ContentService.MimeType.JSON);return ContentService.createTextOutput(text).setMimeType(ContentService.MimeType.JSON);}catch(err){return ContentService.createTextOutput(JSON.stringify({error:err.toString()})).setMimeType(ContentService.MimeType.JSON);}}
@@ -978,7 +999,7 @@ function migrateFromCommunitySheet(){var folder=DriveApp.getFolderById(FOLDER_ID
 function buildBayShows() {
   const buildStartMs = Date.now();
   const today = formatLocalDate(new Date());
-  Logger.log('buildBayShows v2.28 start ' + today);
+  Logger.log('buildBayShows v2.29 start ' + today);
 
   // 1. Fetch sources
   const rlList        = fetchListRaw();   // v2.27: foopee (The List), riotlist fallback
@@ -999,10 +1020,17 @@ function buildBayShows() {
     ' yoshis='  + (yoshisHtml    ? yoshisHtml.length    + 'b' : 'FAIL') +
     ' paramount='+(paramountHtml ? paramountHtml.length + 'b' : 'FAIL'));
 
-  if (!rlList.length && !hzHtml) { Logger.log('Both primary fetches failed – aborting'); return; }
+  if (!rlList.length && !hzHtml) {
+    Logger.log('Both primary fetches failed – aborting');
+    reportBuildAbort_('both primary fetches (The List and 19hz) failed');
+    return;
+  }
 
   // 2. Parse primary sources
   const rlRaw        = rlList.length ? consolidateRiotlist(rlList) : [];
+  // v2.29: label The List events by origin (feed s:"foopee"). Event ids keep the
+  // historical "riotlist-" prefix (assignEventIds), so saved tags/edits still match.
+  rlRaw.forEach(function(ev) { ev._listOrigin = rlList.origin || 'riotlist'; });
   const hzParsed     = hzHtml        ? parse19hz(hzHtml)             : { oneOff: [], recurring: [] };
   const yoshisRaw    = yoshisHtml    ? parseYoshis(yoshisHtml)       : [];
   const paramountRaw = paramountHtml ? parseParamount(paramountHtml) : [];
@@ -1029,8 +1057,8 @@ function buildBayShows() {
     ' dice:' + diceRaw.length +
     ' adds:' + communityRaw.length +
     ' edits:' + Object.keys(userChanges.edits).length +
-    ' cancels:' + Object.keys(userChanges.cancels).length)+
-    ' sjz:' + sjzEvents.length ;
+    ' cancels:' + Object.keys(userChanges.cancels).length +
+    ' sjz:' + sjzEvents.length);
 
   // 3. Load metadata, caches, registries
   const meta           = loadMeta();
@@ -1128,6 +1156,14 @@ function buildBayShows() {
   });
   writeJsonFile(OUTPUT_DOC_NAME, payload);
   Logger.log('Done. Wrote ' + future.length + ' events (' + payload.length + ' chars)');
+
+  // 11b. Build health alerts (v2.29). null = source disabled (no API key).
+  checkBuildHealth_({
+    rl: rlRaw.length, hz: hzRaw.length, yoshis: yoshisRaw.length, paramount: paramountRaw.length,
+    tm: tmEvents ? tmRaw.length : null, sg: sgEvents ? sgRaw.length : null,
+    eb: ebEvents ? ebRaw.length : null, eventim: eventimRaw.length, dice: diceRaw.length,
+    total: future.length
+  });
 
   // 12. Stamp rebuilt dates on processed user changes rows
   stampRebuiltDates(userChanges.sheet, today);
@@ -1489,7 +1525,7 @@ var finalPrice = priceRef.value || price;
   const seenTags={};
   const dedupedTags=rawTags.filter(function(t){const k=t.toLowerCase().trim();if(!k||seenTags[k])return false;seenTags[k]=true;return true;});
  
-  const source=isHz?'19hz':(ev._source||'riotlist');
+  const source=isHz?'19hz':(ev._source||ev._listOrigin||'riotlist');
   const id=ev._communityId||ev._id||eventId(source,date,venue,'',false);
   const mkey=isHz?metaKey('hz',ev):(isCommunity?('comm|'+date+'|'+venueSlug(venue)):metaKey('rl',ev));
   const mentry=(meta&&meta.events&&meta.events[mkey])||{};
@@ -1504,7 +1540,7 @@ var finalPrice = priceRef.value || price;
   // Build structured links object. Source for merged rl+hz records is 'riotlist'
   // but the lk came from 19hz, so route it through the 19hz heuristic.
   var linkSource=source;
-  if(source==='riotlist'&&ev._hzPromoter!==undefined&&rawLk)linkSource='19hz';
+  if((source==='riotlist'||source==='foopee')&&ev._hzPromoter!==undefined&&rawLk)linkSource='19hz';
   var links=buildEventLinks(linkSource,rawLk);
  
   // Flat lk for PWA backward compat: highest-priority link wins.
@@ -1715,7 +1751,9 @@ function offsetDate(days){const d=new Date();d.setDate(d.getDate()+days);return 
 function retryThresholdDate(){return offsetDate(-MB_RETRY_DAYS);}
 
 // ─── City / region / field parsers ───────────────────────────────────────────
-function cityToRegion(city){const cl=(city||'').toLowerCase();for(var i=0;i<REGION_MAP.length;i++){const kws=REGION_MAP[i][0];for(var j=0;j<kws.length;j++){if(cl.indexOf(kws[j])!==-1)return REGION_MAP[i][1];}}return'SF';}
+// v2.29: an unknown non-empty city is Out of Area (was SF). No city at all still
+// defaults to SF, since most city-less rows are SF venues.
+function cityToRegion(city){const cl=(city||'').toLowerCase().trim();if(!cl)return'SF';for(var i=0;i<REGION_MAP.length;i++){const kws=REGION_MAP[i][0];for(var j=0;j<kws.length;j++){if(cl.indexOf(kws[j])!==-1)return REGION_MAP[i][1];}}return OUT_OF_AREA_REGION;}
 function extractCity(mapsUrl, venueName) {
   try {
     const q = decodeURIComponent(
@@ -2102,7 +2140,12 @@ function fetchDiceVenue(venueConfig, today) {
   var url = 'https://dice.fm/venue/' + venueConfig.slug;
   var html = fetchUrl(url);
   if (!html) { Logger.log('fetchDiceVenue: no HTML for ' + venueConfig.name); return []; }
+  return parseDiceVenueHtml(html, venueConfig, today);
+}
 
+// v2.29: split from fetchDiceVenue so the parser can run against saved pages
+// (apps-script/test). Pure apart from Logger.
+function parseDiceVenueHtml(html, venueConfig, today) {
   var match = html.match(/<script\s+id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
   if (!match) { Logger.log('fetchDiceVenue: __NEXT_DATA__ not found for ' + venueConfig.name); return []; }
 
@@ -2212,7 +2255,7 @@ function diceParseEvent(item, venueConfig, today) {
     date: iso, venue: venueConfig.name, maps_url: venueConfig.maps || '',
     _city: venueConfig.city,
     meta: [timeStr, priceStr, ageStr].filter(Boolean).join(' · '),
-    bands: bands, lk: 'https://dice.fm/event/' + (item.perm_name || ''),
+    bands: bands, lk: (item.perm_name || item.id) ? 'https://dice.fm/event/' + (item.perm_name || item.id) : '',  // v2.29: venue pages carry id, not perm_name
     so: soldOut, _source: venueConfig.source || 'dice',
   };
   if (venueConfig.genre_hint) out._tmSg = venueConfig.genre_hint;
@@ -2628,11 +2671,15 @@ function parseFoopeeByDate(html, todayOpt) {
 }
 
 // Primary "The List" feed for the build: foopee, then riotlist if foopee is empty.
+// v2.29: the returned array carries .origin ('foopee' | 'riotlist') so events can
+// be labeled with where they really came from (feed field s).
 function fetchListRaw() {
   var ev = fetchFoopee();
-  if (ev.length) return ev;
+  if (ev.length) { ev.origin = 'foopee'; return ev; }
   var html = fetchUrl(RL_URL);
-  return html ? parseRiotlist(html) : [];
+  var rl = html ? parseRiotlist(html) : [];
+  rl.origin = 'riotlist';
+  return rl;
 }
 
 // Manual check (Run > testFoopee): runs the full multi-page fetch, logs page/event
