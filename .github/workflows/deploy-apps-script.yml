@@ -1,0 +1,117 @@
+# Deploys the Apps Script (Bay Shows Builder) when a change to it lands on main:
+# runs the parser tests, then `clasp push --force` and `clasp redeploy` of the
+# EXISTING production deployment, so the /exec URL in index.html never changes.
+# Never `clasp deploy` here: that would mint a new URL.
+#
+# Credentials: the clasp OAuth token (~/.clasprc.json from Cloud Shell) lives
+# ONLY as the CLASPRC_JSON secret of the `apps-script-prod` environment, which
+# is restricted to the main branch. PR runs (including forks) never see it.
+# Setup and rotation steps: apps-script/README.md, "Auto-deploy on merge".
+#
+# Manual run: Actions > Deploy Apps Script > Run workflow (main only).
+# ~/deploy.sh in Cloud Shell still works as a fallback; both target the same
+# deployment id.
+name: Deploy Apps Script
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps-script/src/**"
+      - "apps-script/.clasp.json"
+      - "apps-script/.claspignore"
+      - ".github/workflows/deploy-apps-script.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time, in merge order; never cancel a deploy mid-flight.
+concurrency:
+  group: deploy-apps-script
+  cancel-in-progress: false
+
+env:
+  # Production web app deployment (the /exec URL in index.html).
+  DEPLOYMENT_ID: AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ
+  CLASP_VERSION: 3.4.1
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Syntax check
+        run: for f in apps-script/src/*.js; do node --check "$f"; done
+      - name: Parser fixtures + unit tests
+        run: node --test apps-script/test/*.test.js
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: apps-script-prod
+      url: https://script.google.com/macros/s/${{ env.DEPLOYMENT_ID }}/exec
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Install clasp
+        # Pinned version; --ignore-scripts so no package install hook runs
+        # in a job that holds the token.
+        run: npm install --global --ignore-scripts --no-audit --no-fund "@google/clasp@${CLASP_VERSION}"
+
+      - name: Write clasp credentials
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+        run: |
+          if [ -z "$CLASPRC_JSON" ]; then
+            echo "::error::CLASPRC_JSON is not set on the apps-script-prod environment. See apps-script/README.md (Auto-deploy on merge)."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
+          node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))' "$HOME/.clasprc.json" \
+            || { echo "::error::CLASPRC_JSON is not valid JSON (paste the whole ~/.clasprc.json)."; exit 1; }
+
+      - name: Push code
+        working-directory: apps-script
+        # --force: overwrite the remote manifest without the interactive prompt.
+        run: clasp push --force
+
+      - name: Redeploy existing deployment
+        working-directory: apps-script
+        run: |
+          subject="$(git log -1 --format=%s | cut -c1-80)"
+          desc="$(TZ=America/Los_Angeles date '+%F %H:%M') ${GITHUB_SHA::7} ${subject}"
+          clasp redeploy "$DEPLOYMENT_ID" -d "$desc" --json | tee "$RUNNER_TEMP/redeploy.json"
+          version="$(node -p 'require(process.argv[1]).versionNumber' "$RUNNER_TEMP/redeploy.json")"
+          echo "Redeployed \`${DEPLOYMENT_ID:0:12}…\` to version **${version}**: ${desc}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Warn near the 200-version cap
+        # Each redeploy creates a script version; Apps Script allows 200 per
+        # project, and old ones can only be deleted in the editor
+        # (Project history > Bulk delete versions).
+        working-directory: apps-script
+        continue-on-error: true
+        run: |
+          count="$(clasp list-versions --json | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).length')"
+          echo "Script versions in use: ${count}/200" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$count" -ge 180 ]; then
+            echo "::warning::${count}/200 Apps Script versions. Bulk-delete old ones in the editor (Project history) before deploys start failing."
+          fi
+
+      - name: Remove credentials
+        if: always()
+        run: rm -f "$HOME/.clasprc.json"
