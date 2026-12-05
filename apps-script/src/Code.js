@@ -1,5 +1,12 @@
 /**
- * bay_shows_builder.gs  v2.30
+ * bay_shows_builder.gs  v2.31
+ *
+ * CHANGES IN v2.31:
+ *   - Feed v2 (FeedV2.js): each build also writes bay_shows_feed_v2 (compact
+ *     events + venue table, no artist links) and bay_shows_artist_links. doGet
+ *     serves them for ?v=2 and ?part=links, falling back to the legacy feed if
+ *     they're missing. A plain /exec request still returns the legacy feed
+ *     unchanged, so PWA clients that haven't updated keep working.
  *
  * CHANGES IN v2.30:
  *   - Eventbrite: dropped Noise Pop and Hesher's Pizza (dead on EB). New optional
@@ -892,7 +899,7 @@ const REGION_MAP = [
 const OUT_OF_AREA_REGION = 'Out of Area';
 
 // ─── Web App endpoints ────────────────────────────────────────────────────────
-function doGet(e){try{const text=readJsonFile(OUTPUT_DOC_NAME);if(!text)return ContentService.createTextOutput(JSON.stringify({error:'bay_shows_merged not found'})).setMimeType(ContentService.MimeType.JSON);return ContentService.createTextOutput(text).setMimeType(ContentService.MimeType.JSON);}catch(err){return ContentService.createTextOutput(JSON.stringify({error:err.toString()})).setMimeType(ContentService.MimeType.JSON);}}
+function doGet(e){try{const docName=feedDocForRequest_(e&&e.parameter);let text=readJsonFile(docName);if(!text&&docName!==OUTPUT_DOC_NAME)text=readJsonFile(OUTPUT_DOC_NAME);if(!text)return ContentService.createTextOutput(JSON.stringify({error:'bay_shows_merged not found'})).setMimeType(ContentService.MimeType.JSON);return ContentService.createTextOutput(text).setMimeType(ContentService.MimeType.JSON);}catch(err){return ContentService.createTextOutput(JSON.stringify({error:err.toString()})).setMimeType(ContentService.MimeType.JSON);}}
 
 function doPost(e){try{var body;try{body=JSON.parse(e.postData.contents);}catch(pe){return jsonResponse({ok:false,error:'Invalid JSON'});}var token=body.token;if(!token)return jsonResponse({ok:false,error:'Missing auth token'});var tokenRes;try{tokenRes=UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?access_token='+encodeURIComponent(token),{muteHttpExceptions:true});}catch(fe){return jsonResponse({ok:false,error:'Token verification failed'});}if(tokenRes.getResponseCode()!==200)return jsonResponse({ok:false,error:'Invalid or expired token'});var tokenInfo;try{tokenInfo=JSON.parse(tokenRes.getContentText());}catch(te){return jsonResponse({ok:false,error:'Token parse error'});}var submitterEmail=(tokenInfo.email||'').toLowerCase().trim();if(!submitterEmail)return jsonResponse({ok:false,error:'Could not determine submitter email'});if(!isEmailAllowed(submitterEmail))return jsonResponse({ok:false,error:'Not authorized.'});var type=(body.type||'add').toLowerCase().trim();if(['add','edit','cancel'].indexOf(type)===-1)return jsonResponse({ok:false,error:'Invalid type: must be add, edit, or cancel'});var ev=body.event||{};if(type==='add'&&!ev.d&&(!ev.a&&!ev.v))return jsonResponse({ok:false,error:'Missing required fields for add: date + artist or venue'});if((type==='edit'||type==='cancel')&&!ev.event_id)return jsonResponse({ok:false,error:'Missing event_id for '+type});var id='uc-'+type+'-'+formatLocalDate(new Date())+'-'+Utilities.getUuid().substring(0,8);var now=new Date().toISOString();appendUserChange({type:type,event_id:type==='add'?id:String(ev.event_id||'').trim(),d:String(ev.d||'').trim(),v:String(ev.v||'').trim(),a:String(ev.a||'').trim(),t:String(ev.t||'').trim(),tStart:String(ev.tStart||'').trim(),tEnd:String(ev.tEnd||'').trim(),g:String(ev.g||'').trim(),p:String(ev.p||'').trim(),age:String(ev.age||'').trim(),lk:String(ev.lk||'').trim(),n:String(ev.n||'').trim().substring(0,500),submittedBy:submitterEmail,submittedAt:now,approved:'TRUE',rebuilt:''});Logger.log('doPost: '+type+' from '+submitterEmail+(type==='add'?' id='+id:' target='+ev.event_id)+(ev.a?' artist='+ev.a:'')+(ev.v?' venue='+ev.v:''));return jsonResponse({ok:true,id:id,type:type,submittedBy:submitterEmail});}catch(globalErr){Logger.log('doPost: unexpected error: '+globalErr);return jsonResponse({ok:false,error:'Server error: '+globalErr.message});}}
 
@@ -1142,7 +1149,7 @@ function buildBayShows() {
   const regionList = feedRegionList_(future);
 
   // 11. Write merged events
-  const payload = JSON.stringify({
+  const feedObj = {
     _meta: {
       built_at:         new Date().toISOString(),
       event_count:      future.length,
@@ -1164,9 +1171,13 @@ function buildBayShows() {
     regions:  regionList,
     artistLinks: buildArtistLinksMap(mbCache, future),
     events: future,
-  });
+  };
+  const payload = JSON.stringify(feedObj);
   writeJsonFile(OUTPUT_DOC_NAME, payload);
   Logger.log('Done. Wrote ' + future.length + ' events (' + payload.length + ' chars)');
+
+  // 11a. Compact feed + separate artist links for index.html v19.5+ (v2.31, FeedV2.js).
+  writeFeedV2Docs_(feedObj);
 
   // 11b. Build health alerts (v2.29). null = source disabled (no API key).
   checkBuildHealth_({
