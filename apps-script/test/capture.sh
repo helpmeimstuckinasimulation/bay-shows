@@ -4,6 +4,7 @@
 # sites; Claude's sandbox can't). Then regenerate snapshots:
 #   UPDATE_SNAPSHOTS=1 node --test apps-script/test/*.test.js
 set -euo pipefail
+mkdir -p "$(dirname "$0")/fixtures"
 cd "$(dirname "$0")/fixtures"
 UA='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
 fail=0
