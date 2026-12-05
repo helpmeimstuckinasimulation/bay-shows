@@ -827,10 +827,10 @@ function validRegions(){const regions=[''];REGION_MAP.forEach(function(entry){re
 const REGION_MAP = [
   [['san francisco','sf','soma','mission','castro','haight','richmond district','sunset','noe valley','fillmore','tenderloin','south of market'],'SF'],
   [['oakland','berkeley','alameda','emeryville','el cerrito','richmond','albany','kensington','piedmont','castro valley','san lorenzo','hayward','fremont','san leandro','union city','newark','livermore','pleasanton','dublin','concord','walnut creek','pleasant hill','antioch','pittsburg','brentwood','orinda','moraga','lafayette'],'East Bay'],
-  [['san jose','palo alto','sunnyvale','campbell','santa clara','milpitas','cupertino','los altos','mountain view','menlo park','redwood city','stanford','san mateo','woodside','los gatos','morgan hill','gilroy','milpitas','saratoga'],'Peninsula/South Bay'],
-  [['marin','novato','sebastopol','santa rosa','petaluma','san rafael','corte madera','mill valley','sausalito','bolinas','fairfax','san anselmo','tiburon','inverness'],'North Bay'],
+  [['san jose','palo alto','sunnyvale','campbell','santa clara','milpitas','cupertino','los altos','mountain view','menlo park','redwood city','stanford','san mateo','woodside','los gatos','morgan hill','gilroy','milpitas','saratoga','pacifica','half moon bay'],'Peninsula/South Bay'],
+  [['marin','novato','sebastopol','santa rosa','petaluma','san rafael','corte madera','mill valley','sausalito','bolinas','fairfax','san anselmo','tiburon','inverness','point reyes','vallejo','fairfield','benicia','cotati'],'North Bay'],
   [['sacramento','west sacramento','davis','folsom','roseville','elk grove','rancho cordova'],'Sacramento'],
-  [['santa cruz','capitola'],'Santa Cruz'],
+  [['santa cruz','capitola','felton','soquel','aptos'],'Santa Cruz'],
   [['fresno'],'Fresno'],
   [['chico'],'Chico'],
   [['american canyon','napa','sonoma'],'Napa/Sonoma'],
@@ -2503,7 +2503,10 @@ function parseFoopeeByDate(html, todayOpt) {
     if (!venue || !bands.length) continue;
     events.push({ date: curDate, venue: venue,
       maps_url: 'https://maps.google.com/?q=' + encodeURIComponent(venue + (city ? ', ' + city : '')),
-      meta: meta, bands: bands });
+      // v2.27.1: carry the city explicitly. extractCity() reads the maps query as
+      // "Venue, City, CA" and takes the second-to-last part, which for foopee's
+      // "Venue, City" is the venue name (so every unregistered venue fell back to SF).
+      _city: city, meta: meta, bands: bands });
   }
   return events;
 }
@@ -2596,7 +2599,7 @@ function rlRichness(ev, perArtist) {
  
 function rlSeed(ev) {
   var perArtist = rlIsPerArtistFeed(ev);
-  var s = { date: ev.date, venue: ev.venue, maps_url: ev.maps_url, meta: ev.meta,
+  var s = { date: ev.date, venue: ev.venue, maps_url: ev.maps_url, _city: ev._city, meta: ev.meta,
             bands: [], _keys: [], _perArtist: perArtist,
             _mins: rlTimeToMins(parseRlTimes(ev.meta || '').t),
             _rich: rlRichness(ev, perArtist), _n: 1 };
@@ -2619,7 +2622,7 @@ function rlAbsorb(target, src) {
   var s = src._keys ? src : rlSeed(src);
   if (s._rich > target._rich) {
     var oldBands = target.bands.slice();
-    target.venue = s.venue; target.maps_url = s.maps_url; target.meta = s.meta;
+    target.venue = s.venue; target.maps_url = s.maps_url; target._city = s._city; target.meta = s.meta;
     target._mins = s._mins; target._rich = s._rich;
     target.bands = []; target._keys = [];
     rlAddBands(target, s.bands);
@@ -2694,7 +2697,7 @@ function consolidateRiotlist(rlRaw) {
     }
  
     kept.forEach(function(s) {
-      out.push({ date: s.date, venue: s.venue, maps_url: s.maps_url, meta: s.meta, bands: s.bands });
+      out.push({ date: s.date, venue: s.venue, maps_url: s.maps_url, _city: s._city, meta: s.meta, bands: s.bands });
     });
   });
  
