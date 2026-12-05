@@ -14,16 +14,17 @@ Properties and Cloudflare Worker secrets.
  sources ──► Apps Script "Bay Shows Builder" ──► bay_shows_merged (Drive JSON)
                │  reads/writes Google Sheets            │
                │  (taxonomy, venues, overrides, …)      ▼
-               └──────────── doGet /exec ◄──── index.html (GitHub Pages)
-                                                        │  Drive sync (prefs/tags)
-                                     Cloudflare Worker ◄┘  bay-shows-auth (OAuth)
+               ├──────────── doGet /exec ◄──── index.html (GitHub Pages)
+               │ PUT /feed (each build)    (fallback)  │  ▲ GET /feed (first)
+               ▼                                        │  │ Drive sync (prefs/tags)
+             Cloudflare Worker bay-shows-auth ◄─────────┘──┘ (OAuth + feed edge copy, KV)
 ```
 
 | Piece | Where | Deploys by |
 |---|---|---|
 | Front end: `index.html`, `sw.js`, `manifest.json`, `auth.html`, icons | repo root | GitHub Pages from `main` (no build step) |
 | Feed builder + community POST endpoint | [`apps-script/`](apps-script/README.md) (clasp) | `clasp push` + `clasp redeploy` (manual) |
-| OAuth / Drive token refresh | `bay-shows-auth-worker.js`, `wrangler.toml` | Cloudflare Workers Builds on merge to `main` |
+| OAuth / Drive token refresh, feed edge copy | `bay-shows-auth-worker.js`, `wrangler.toml` | Cloudflare Workers Builds on merge to `main` |
 
 ### Front end
 
@@ -45,7 +46,15 @@ The app fetches the feed from the Apps Script web app (`WEB_APP_URL` in
   URL prefixes stripped), fetched once the list has rendered.
 
 Both fall back to the legacy feed if the v2 docs are missing, and the app accepts
-either shape. Loading is stale-while-revalidate: a cached feed renders at once and,
+either shape.
+
+Since v19.6 / Apps Script v2.32 the app reads both from the Worker's **edge copy**
+first (`https://bay-shows-auth.dranahan.workers.dev/feed` and `/feed?part=links`).
+Each build PUTs them there (Bearer `FEED_PUSH_SECRET`), and the Worker serves them
+from KV behind a 60 s per-data-center cache, about 0.1-0.3 s against `/exec`'s
+~2.5 s. The app falls back to `/exec` when the edge copy 404s, errors, takes over
+5 s, is more than 26 h old, or is older than the feed already cached. A failed
+push shows up as source `edge` in the build health email. Loading is stale-while-revalidate: a cached feed renders at once and,
 if older than 6 hours, is refreshed in the background.
 
 Genre, subgenre and region display lists (`GENRES`, `SUBGENRES_BY_TOP`,
@@ -90,6 +99,12 @@ sync prefs and saved events to the user's Drive. The Worker hands the app an
 opaque per-browser session id; `POST /refresh` and `/logout` require it as a
 Bearer token, and KV stores only its hash. `GOOGLE_CLIENT_SECRET` is a Worker
 secret; `wrangler.toml` holds only public config.
+
+It also hosts the feed edge copy: `GET /feed[?part=links]` is public (the feed is
+public data), CORS-limited to the app's origin; `PUT /feed` needs
+`Authorization: Bearer <FEED_PUSH_SECRET>` and an `X-Built-At` header, and refuses
+a push older than the stored copy. The Worker never parses the body (the free
+plan's 10 ms CPU limit). KV keys: `feed:v2`, `feed:links`, `feed:built:<part>`.
 
 ## Working on it
 

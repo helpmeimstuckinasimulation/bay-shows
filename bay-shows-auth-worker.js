@@ -7,6 +7,8 @@
  *   GET  /callback  — exchanges code for tokens, starts a session, redirects back to app
  *   POST /refresh   — mints a new access token for the caller's session
  *   POST /logout    — revokes the caller's session
+ *   GET  /feed      — edge copy of the Apps Script feed (?part=v2 default, ?part=links)
+ *   PUT  /feed      — Apps Script pushes a new copy (Bearer FEED_PUSH_SECRET)
  *
  * Security model:
  *   /callback creates an opaque per-browser session id (32 random bytes) and
@@ -25,9 +27,12 @@
  *   GOOGLE_CLIENT_SECRET  — OAuth 2.0 client secret (encrypted)
  *   ALLOWED_EMAILS        — optional, comma-separated. If set, only these Google
  *                           accounts can sign in. Unset = anyone can.
+ *   FEED_PUSH_SECRET      — encrypted. Shared with Apps Script (Script Property of the
+ *                           same name). Unset = PUT /feed is refused; GET still works.
  *
  * KV binding (Cloudflare dashboard → Worker → Settings → Bindings):
- *   BAY_SHOWS_KV          — KV namespace for PKCE state, sessions, refresh tokens
+ *   BAY_SHOWS_KV          — KV namespace for PKCE state, sessions, refresh tokens,
+ *                           and the feed copy (feed:v2, feed:links, feed:built:<part>)
  */
 
 const GOOGLE_AUTH_URL  = 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -292,12 +297,120 @@ async function handleLogout(request, env) {
   return json({ ok: true }, 200);
 }
 
+// ── Feed edge copy ────────────────────────────────────────────────
+// Apps Script's doGet costs ~2.5 s per request no matter how small the doc, so
+// each build PUTs the compact feed here and the PWA reads it from KV. The feed
+// is public data (the Apps Script web app is anonymous), so GET needs no auth.
+// The PWA treats this copy as an optimization: on 404, error, timeout or a
+// stale _meta.built_at it falls back to Apps Script /exec.
+//
+// Hot path: Cache API (per data center, FEED_EDGE_TTL) in front of KV. A push
+// can't purge other data centers' caches, and KV itself takes up to ~60 s to
+// propagate, so a new build reaches every reader within ~2 minutes.
+//
+// PUT does no JSON.parse: a 0.8 MB parse can exceed the free plan's 10 ms CPU
+// limit. built_at comes from the X-Built-At header instead.
+
+const FEED_PARTS     = { v2: 'feed:v2', links: 'feed:links' };
+const FEED_MAX_BYTES = 20 * 1024 * 1024;   // KV values cap at 25 MiB; v2 is ~0.8 MB
+const FEED_EDGE_TTL  = 60;                 // seconds in each data center's cache
+const feedBuiltKey   = part => 'feed:built:' + part;
+
+function feedHeaders(extra) {
+  return {
+    'Content-Type':                  'application/json; charset=utf-8',
+    'Access-Control-Allow-Origin':   APP_ORIGIN,
+    'Access-Control-Expose-Headers': 'X-Built-At',
+    'Vary':                          'Origin',
+    ...extra,
+  };
+}
+
+function feedPart(url) {
+  const p = url.searchParams.get('part') || 'v2';
+  return Object.prototype.hasOwnProperty.call(FEED_PARTS, p) ? p : null;
+}
+
+// Constant-time compare of two strings via their SHA-256 digests (equal length).
+async function secretMatches(given, expected) {
+  if (!given || !expected) return false;
+  const [a, b] = await Promise.all([given, expected].map(s =>
+    crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))));
+  const x = new Uint8Array(a), y = new Uint8Array(b);
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
+}
+
+const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+
+async function handleFeedGet(request, env, ctx) {
+  const part = feedPart(new URL(request.url));
+  if (!part) return json({ error: 'unknown_part' }, 404);
+
+  // Cache key ignores the request's headers and any other query params.
+  const cacheKey = new Request('https://feed.cache/' + part);
+  const cache = typeof caches !== 'undefined' ? caches.default : null;
+  if (cache) {
+    const hit = await cache.match(cacheKey);
+    if (hit) return new Response(hit.body, { status: 200, headers: feedHeaders({
+      'Cache-Control': 'no-cache', 'X-Built-At': hit.headers.get('X-Built-At') || '', 'X-Edge-Cache': 'HIT' }) });
+  }
+
+  const { value, metadata } = await env.BAY_SHOWS_KV.getWithMetadata(FEED_PARTS[part], { type: 'stream' });
+  if (!value) return json({ error: 'feed_not_pushed' }, 404);
+  const builtAt = (metadata && metadata.built_at) || '';
+
+  if (cache) {
+    const [toClient, toCache] = value.tee();
+    ctx.waitUntil(cache.put(cacheKey, new Response(toCache, { headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'max-age=' + FEED_EDGE_TTL, 'X-Built-At': builtAt } })));
+    return new Response(toClient, { status: 200, headers: feedHeaders({
+      'Cache-Control': 'no-cache', 'X-Built-At': builtAt, 'X-Edge-Cache': 'MISS' }) });
+  }
+  return new Response(value, { status: 200, headers: feedHeaders({ 'Cache-Control': 'no-cache', 'X-Built-At': builtAt }) });
+}
+
+async function handleFeedPut(request, env) {
+  const m = (request.headers.get('Authorization') || '').match(/^Bearer (\S{16,256})$/);
+  if (!env.FEED_PUSH_SECRET || !m || !(await secretMatches(m[1], env.FEED_PUSH_SECRET))) {
+    return json({ error: 'unauthorized' }, 401);
+  }
+  const part = feedPart(new URL(request.url));
+  if (!part) return json({ error: 'unknown_part' }, 404);
+
+  const builtAt = request.headers.get('X-Built-At') || '';
+  if (!ISO_RE.test(builtAt)) return json({ error: 'bad_built_at' }, 400);
+
+  const declared = Number(request.headers.get('Content-Length') || 0);
+  if (declared > FEED_MAX_BYTES) return json({ error: 'too_large' }, 413);
+  const body = await request.text();
+  if (body.length > FEED_MAX_BYTES) return json({ error: 'too_large' }, 413);
+  if (body[0] !== '{' || body.indexOf(builtAt) === -1) return json({ error: 'bad_body' }, 400);
+
+  // Never let a slow or replayed older push overwrite a newer copy.
+  const current = await env.BAY_SHOWS_KV.get(feedBuiltKey(part));
+  if (current && current > builtAt) return json({ error: 'older_than_current', current }, 409);
+
+  await env.BAY_SHOWS_KV.put(FEED_PARTS[part], body, { metadata: { built_at: builtAt } });
+  await env.BAY_SHOWS_KV.put(feedBuiltKey(part), builtAt);
+  return json({ ok: true, part, built_at: builtAt, chars: body.length }, 200);
+}
+
 // ── Main fetch handler (ES module format) ────────────────────────
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url      = new URL(request.url);
     const pathname = url.pathname;
+
+    if (pathname === '/feed') {
+      if (request.method === 'GET' || request.method === 'HEAD') return handleFeedGet(request, env, ctx);
+      if (request.method === 'PUT') return handleFeedPut(request, env);
+      if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: feedHeaders({}) });
+      return json({ error: 'method_not_allowed' }, 405);
+    }
 
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: corsHeaders() });

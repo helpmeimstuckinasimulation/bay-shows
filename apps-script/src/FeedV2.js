@@ -1,4 +1,4 @@
-// ─── Feed v2 (v2.31) ──────────────────────────────────────────────────────────
+// ─── Feed v2 (v2.31; edge push v2.32) ──────────────────────────────────────────────────────────
 // A compact copy of the feed for index.html v19.5+, written next to the legacy
 // bay_shows_merged doc (which stays byte-for-byte as before for older clients
 // and for readMergedEvents_). doGet serves it for ?v=2; ?part=links serves the
@@ -149,16 +149,69 @@ function buildArtistLinksV2_(artistLinks, builtAt) {
 // Called by buildBayShows after the legacy feed is written. A failure here only
 // costs v2 clients a fallback to the legacy feed (doGet serves it when the v2
 // docs are missing), so it is logged, not thrown.
+// v2.32: also pushes both docs to the Cloudflare Worker edge copy. Returns that
+// push's health count: 1 ok, 0 failed, null not configured (no FEED_PUSH_SECRET).
 function writeFeedV2Docs_(legacy) {
+  var v2, links;
   try {
-    var v2 = JSON.stringify(buildFeedV2_(legacy));
+    v2 = JSON.stringify(buildFeedV2_(legacy));
     writeJsonFile(FEED_V2_DOC_NAME, v2);
-    var links = JSON.stringify(buildArtistLinksV2_(legacy.artistLinks, (legacy._meta || {}).built_at));
+    links = JSON.stringify(buildArtistLinksV2_(legacy.artistLinks, (legacy._meta || {}).built_at));
     writeJsonFile(ARTIST_LINKS_DOC_NAME, links);
     Logger.log('Feed v2: ' + v2.length + ' chars, artist links ' + links.length + ' chars');
   } catch (e) {
     Logger.log('Feed v2 write failed (clients fall back to the legacy feed): ' + e);
+    return 0;
   }
+  return pushFeedToEdge_({ v2: v2, links: links }, (legacy._meta || {}).built_at);
+}
+
+// ─── Edge copy (v2.32) ────────────────────────────────────────────────────────
+// doGet takes ~2.5 s however small the doc (Apps Script spin-up + Drive read),
+// so the PWA reads the feed from the bay-shows-auth Worker, which serves the
+// last pushed copy from KV. The PWA falls back to /exec if the Worker copy is
+// missing, unreachable or stale, so a failed push degrades to the old speed.
+// Auth: Script Property FEED_PUSH_SECRET must equal the Worker secret of the
+// same name. The Worker refuses a push older than the copy it holds.
+var EDGE_FEED_URL = 'https://bay-shows-auth.dranahan.workers.dev/feed';
+
+// parts: {v2: text, links: text}. Never throws.
+function pushFeedToEdge_(parts, builtAt) {
+  try {
+    var secret = PropertiesService.getScriptProperties().getProperty('FEED_PUSH_SECRET');
+    if (!secret) { Logger.log('Edge push skipped: Script Property FEED_PUSH_SECRET not set'); return null; }
+    if (!builtAt) { Logger.log('Edge push skipped: feed has no _meta.built_at'); return 0; }
+    var names = Object.keys(parts).filter(function(k) { return parts[k]; });
+    var resps = UrlFetchApp.fetchAll(names.map(function(part) {
+      return {
+        url: EDGE_FEED_URL + '?part=' + encodeURIComponent(part),
+        method: 'put',
+        contentType: 'application/json; charset=utf-8',
+        payload: parts[part],
+        headers: { Authorization: 'Bearer ' + secret, 'X-Built-At': builtAt },
+        muteHttpExceptions: true
+      };
+    }));
+    var ok = true;
+    resps.forEach(function(r, i) {
+      var code = r.getResponseCode();
+      if (code !== 200) { ok = false; Logger.log('Edge push ' + names[i] + ': HTTP ' + code + ' ' + r.getContentText().slice(0, 200)); }
+    });
+    Logger.log('Edge push ' + (ok ? 'OK' : 'FAILED') + ' (' + names.join(', ') + ', built_at ' + builtAt + ')');
+    return ok ? 1 : 0;
+  } catch (e) {
+    Logger.log('Edge push failed: ' + e);
+    return 0;
+  }
+}
+
+// Manual (run from the editor): push the current Drive copies without a
+// rebuild, e.g. right after setting FEED_PUSH_SECRET.
+function pushFeedToEdge() {
+  var v2 = readJsonFile(FEED_V2_DOC_NAME), links = readJsonFile(ARTIST_LINKS_DOC_NAME);
+  if (!v2) { Logger.log('pushFeedToEdge: ' + FEED_V2_DOC_NAME + ' not found; run buildBayShows'); return; }
+  var builtAt = (JSON.parse(v2)._meta || {}).built_at;
+  pushFeedToEdge_({ v2: v2, links: links }, builtAt);
 }
 
 // Which Drive doc doGet serves for a request. Unknown params get the legacy feed.
