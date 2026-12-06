@@ -53,7 +53,18 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.6
+// BAY SHOWS PWA  v19.7
+//
+// Changes vs v19.6:
+//   - "New since last visit": shows whose first-seen build time (feed `fs`,
+//     Apps Script v2.34) is after your last-visit marker get a NEW badge and an
+//     accent edge, and the NEW header button filters to them. The marker is the
+//     built_at of the feed you last looked at (10 s+ on screen), saved when the
+//     app is hidden, so highlights last the whole visit. A return after 30+ min
+//     away counts as a new visit. Synced through Drive (bay_shows_seen.json,
+//     newest marker wins across devices); localStorage only when signed out.
+//     Replaces the old id-snapshot NEW badge (bay-events-snap-v9), which never
+//     advanced after the first visit.
 //
 // Changes vs v19.5:
 //   - The feed and artist links load from the bay-shows-auth Worker's edge
@@ -97,7 +108,8 @@ const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 fee
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
 const LINKS_CACHE_KEY  = 'bay-artist-links-v1';
 const TAGS_KEY     = 'bay-events-tags-v9';
-const SNAP_KEY     = 'bay-events-snap-v9';
+const OLD_SNAP_KEY = 'bay-events-snap-v9';   // pre-v19.7 NEW badge; removed on load
+const SEEN_KEY     = 'bay-last-seen-v1';     // v19.7: {at: ms}, built_at of the last feed you looked at
 const MANUAL_KEY   = 'bay-events-manual-v9';
 const PREFS_KEY    = 'bay-prefs-v18';
 const HIDDEN_KEY   = 'bay-hidden-v1';
@@ -119,6 +131,7 @@ const COMMUNITY_ENDPOINT = WEB_APP_URL;
 const GDRIVE_AUTH_KEY = 'bay-gdrive-token-v1';
 const GOOG_PREFS_FILE = 'bay_shows_prefs.json';
 const GOOG_TAGS_FILE  = 'bay_shows_tags.json';
+const GOOG_SEEN_FILE  = 'bay_shows_seen.json';   // v19.7: last-visit marker, max-merged
 const GDRIVE_FILEID_KEY = 'bay-gdrive-fileid-v1';
 
 const EB_DJ_SOURCES = new Set([
@@ -304,15 +317,36 @@ async function driveRead(token, filename) {
   try { return await r.json(); } catch { return null; }
 }
 
-async function driveWrite(token, filename, obj) {
+async function driveWrite(token, filename, obj, opts = {}) {
   const fileId = await driveFileId(token, filename);
   const form = new FormData();
   form.append('metadata', new Blob([JSON.stringify({ mimeType: 'application/json' })], { type: 'application/json' }));
   form.append('file', new Blob([JSON.stringify(obj)], { type: 'application/json' }));
   await fetch(
     `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=multipart`,
-    { method: 'PATCH', headers: { Authorization: `Bearer ${token}` }, body: form }
+    { method: 'PATCH', headers: { Authorization: `Bearer ${token}` }, body: form, keepalive: !!opts.keepalive }
   );
+}
+
+// v19.7: merge the last-visit marker with Drive's copy (newest wins) and write
+// back whichever side is behind. Returns Drive's marker (ms) or null.
+async function syncSeenWithDrive(token) {
+  const local = lsGet(SEEN_KEY, null);
+  const remote = await driveRead(token, GOOG_SEEN_FILE);
+  const merged = mergeSeen(local, remote);
+  if (merged && seenAt(merged) !== seenAt(local)) lsSet(SEEN_KEY, merged);
+  if (merged && seenAt(merged) !== seenAt(remote)) await driveWrite(token, GOOG_SEEN_FILE, merged);
+  return seenAt(remote);
+}
+
+// Called as the page is hidden, so it can't wait on a token refresh or a file
+// lookup: it only writes when both are on hand. A skipped write is caught up by
+// syncSeenWithDrive on the next visit (the local marker is merged in then).
+function pushSeenToDrive(seen) {
+  const t = lsGet(GDRIVE_AUTH_KEY, null);
+  if (!t || !t.access_token || !(t.expires_at > Date.now() + 60 * 1000)) return;
+  if (!_driveFileIds[GOOG_SEEN_FILE]) return;
+  driveWrite(t.access_token, GOOG_SEEN_FILE, seen, { keepalive: true }).catch(() => {});
 }
 
 function mergeTags(local, remote) {
@@ -887,7 +921,33 @@ const dateLabel = dateStr => {
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   return `${days[dt.getDay()]} ${months[m - 1]} ${d}`;
 };
-const isNew = (event, snap) => snap && !snap[event.id];
+// NEW_SINCE_BEGIN: "new since last visit" (tested by apps-script/test/newsince.test.js)
+// A marker is {at: ms}: the built_at of the last feed the user looked at.
+const seenAt = v => (v && typeof v.at === 'number' && isFinite(v.at)) ? v.at : null;
+function mergeSeen(a, b) {
+  const x = seenAt(a), y = seenAt(b);
+  if (x === null && y === null) return null;
+  return { at: Math.max(x === null ? -Infinity : x, y === null ? -Infinity : y) };
+}
+// New = first seen by a build after the marker. No marker (first visit) means
+// nothing is new; recurring nights get a fresh instance every week, so they're
+// never new; events without fs (pre-v2.34 meta, local adds) are never new.
+function isNewSince(e, since) {
+  if (since === null || since === undefined || !e || !e.fs || e.rec) return false;
+  const t = Date.parse(e.fs);
+  return isFinite(t) && t > since;
+}
+// The marker after looking at a feed built at builtAt: moves forward only, and
+// ignores a built_at that is unparseable or in the future (clock or data bug).
+function nextSeen(cur, builtAt, now) {
+  const b = Date.parse(builtAt);
+  if (!isFinite(b) || b > now + 5 * 60 * 1000) return cur;
+  const c = seenAt(cur);
+  return c !== null && c >= b ? cur : { at: b };
+}
+// NEW_SINCE_END
+const NEW_MIN_VIEW_MS    = 10 * 1000;        // on screen this long before the marker may advance
+const NEW_SESSION_GAP_MS = 30 * 60 * 1000;   // hidden this long = the next open is a new visit
 const gcalUrl = event => {
   const base = 'https://calendar.google.com/calendar/render?action=TEMPLATE';
   const title = encodeURIComponent(`${fmtA(event.a) || event.v} @ ${event.v}`);
@@ -1259,12 +1319,12 @@ function EtBadge({ et }) {
 }
 
 // ── EventCard ─────────────────────────────────────────────────────
-function EventCard({ event, tags, tickets, hidden, djOverrides, tagIndex, snap, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit, driveUser, showEtBadge }) {
+function EventCard({ event, tags, tickets, hidden, djOverrides, tagIndex, newSince, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit, driveUser, showEtBadge }) {
   const tagged = isTagged(event, tags, tagIndex);
   const hasTicket = tickets && tickets[event.id];
   const isHidden = hidden && hidden[event.id];
   const genre = GENRES[resolveGenre(event.g)] || GENRES.other;
-  const newEvent = isNew(event, snap);
+  const newEvent = isNewSince(event, newSince);
   const isDJ = event._isDJ;
 
   if (isHidden) return null;
@@ -1304,7 +1364,8 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, tagIndex, snap, 
 
   return React.createElement("div", {
     className: 'card-hover',
-    style: { ...S.card, position: 'relative' }
+    style: { ...S.card, position: 'relative',
+             ...(newEvent ? { boxShadow: 'inset 3px 0 0 var(--accent)', background: 'linear-gradient(90deg, #e8ff4714, transparent 45%)' } : null) }
   },
     React.createElement("div", { style: { display: 'flex', alignItems: 'flex-start', gap: '8px' } },
       React.createElement("div", { style: { ...S.artistName, flex: 1, display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px', rowGap: '3px' } },
@@ -1327,7 +1388,7 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, tagIndex, snap, 
           React.createElement("span", { key: `g${gi}`, style: inlineBadge(g.color) }, g.label)
         ),
         !OTHER_ET_TYPES.has(event.et) && sgText && React.createElement("span", { style: inlineBadge('#888899') }, sgText),
-        newEvent && React.createElement("span", { style: inlineBadge('var(--accent)') }, "NEW"),
+        newEvent && React.createElement("span", { style: inlineBadge('#e8ff47') }, "NEW"),
         isDJ && React.createElement("span", { style: inlineBadge('#5b6cff') }, "DJ"),
         event.rec && React.createElement("span", { style: inlineBadge('#888855') }, "recurring"),
         (event.community || event._manual || event.so === 'community' || event.so === 'manual') &&
@@ -2496,7 +2557,11 @@ function App() {
   const [error, setError] = useState(null);
   const [cacheInfo, setCacheInfo] = useState(null);
   const [tags, setTags] = useState(() => lsGet(TAGS_KEY, {}));
-  const snap = useMemo(() => lsGet(SNAP_KEY, {}), []);
+  // v19.7: newSince is this visit's baseline (fixed for the visit so highlights
+  // don't vanish as you look); the stored marker advances when the app is hidden.
+  const [newSince, setNewSince] = useState(() => seenAt(lsGet(SEEN_KEY, null)));
+  const [newOnly, setNewOnly] = useState(false);
+  const feedBuiltRef = useRef(null);
   const [tickets, setTickets] = useState(() => lsGet(TICKETS_KEY, {}));
   const [hidden, setHidden] = useState(() => lsGet(HIDDEN_KEY, {}));
   const [djOverrides, setDjOverrides] = useState(() => lsGet(DJ_OVERRIDE_KEY, {}));
@@ -2617,6 +2682,7 @@ function App() {
       setDriveUser({ email: user.email });
       lsSet(GDRIVE_USER_KEY, { email: user.email });
       scheduleTokenRefresh();
+      try { mergeDriveSeen(await syncSeenWithDrive(token)); } catch {}
       const drivePrefs = await driveRead(token, GOOG_PREFS_FILE);
       if (drivePrefs) { savePrefs({ ...PREFS_DEFAULTS, ...prefs, ...drivePrefs }); }
       else { await driveWrite(token, GOOG_PREFS_FILE, prefs); }
@@ -2642,6 +2708,7 @@ function App() {
     getOrRefreshToken().then(tok => {
       if (!tok) return;
       scheduleTokenRefresh();
+      syncSeenWithDrive(tok).then(mergeDriveSeen).catch(() => {});
       fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: `Bearer ${tok}` } })
         .then(r => r.json())
         .then(u => { if (u.email) { setDriveUser({ email: u.email }); lsSet(GDRIVE_USER_KEY, { email: u.email }); } })
@@ -2674,7 +2741,60 @@ function App() {
     try { await driveWrite(tok, GOOG_PREFS_FILE, newPrefs); } catch {}
   }, []);
 
-  const snapRef = useRef(false);
+  // Another device's marker counts too: shows you saw there aren't new here.
+  const mergeDriveSeen = useCallback((remoteAt) => {
+    if (remoteAt === null || remoteAt === undefined) return;
+    setNewSince(p => p === null ? remoteAt : Math.max(p, remoteAt));
+  }, []);
+
+  const advanceSeen = useCallback(() => {
+    const cur = lsGet(SEEN_KEY, null);
+    const next = nextSeen(cur, feedBuiltRef.current, Date.now());
+    if (next === cur) return null;
+    lsSet(SEEN_KEY, next);
+    pushSeenToDrive(next);
+    return next;
+  }, []);
+
+  const markAllSeen = useCallback(() => {
+    const next = advanceSeen();
+    const at = seenAt(next || lsGet(SEEN_KEY, null));
+    if (at !== null) setNewSince(p => p === null ? at : Math.max(p, at));
+    setNewOnly(false);
+  }, [advanceSeen]);
+
+  // The marker advances when the app is hidden (tab switch, app switch, close),
+  // once the feed has been on screen NEW_MIN_VIEW_MS in this visit. Coming back
+  // after NEW_SESSION_GAP_MS starts a new visit with the advanced marker.
+  useEffect(() => {
+    try { localStorage.removeItem(OLD_SNAP_KEY); } catch {}
+    let visibleSince = document.visibilityState === 'visible' ? Date.now() : null;
+    let viewedMs = 0, hiddenAt = null;
+    const onHide = () => {
+      if (visibleSince === null) return;
+      viewedMs += Date.now() - visibleSince;
+      visibleSince = null;
+      hiddenAt = Date.now();
+      if (viewedMs >= NEW_MIN_VIEW_MS) advanceSeen();
+    };
+    const onShow = () => {
+      if (visibleSince !== null) return;
+      visibleSince = Date.now();
+      if (hiddenAt !== null && Date.now() - hiddenAt >= NEW_SESSION_GAP_MS) {
+        viewedMs = 0;
+        setNewSince(seenAt(lsGet(SEEN_KEY, null)));
+        setNewOnly(false);
+        getOrRefreshToken().then(tok => tok && syncSeenWithDrive(tok).then(mergeDriveSeen)).catch(() => {});
+      }
+    };
+    const onVis = () => (document.visibilityState === 'hidden' ? onHide() : onShow());
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pagehide', onHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pagehide', onHide);
+    };
+  }, [advanceSeen, mergeDriveSeen]);
 
   const saveTags = t => { setTags(t); lsSet(TAGS_KEY, t); _debouncedTagWrite.current(t); };
   const savePrefs = p => {
@@ -2689,15 +2809,8 @@ function App() {
   // only blocks the screen on a first visit with nothing cached.
   const applyFeed = useCallback((data, fromCache, stale = false) => {
     applyFeedLists(data.taxonomy, data.regions);
-    if (!snapRef.current) {
-      const snap = lsGet(SNAP_KEY, null);
-      if (!snap) {
-        const newSnap = {};
-        data.events.forEach(e => { newSnap[e.id] = 1; });
-        lsSet(SNAP_KEY, newSnap);
-      }
-      snapRef.current = true;
-    }
+    // The marker can only advance to a feed that actually rendered events.
+    if (data.events.length && data.meta && data.meta.built_at) feedBuiltRef.current = data.meta.built_at;
     setEvents(data.events);
     if (data.inlineLinks) setArtistLinks(data.inlineLinks);
     setCacheInfo({ fromCache, ts: data.ts, meta: data.meta, stale });
@@ -2836,7 +2949,7 @@ function App() {
     return ep;
   }, [prefs, activePage, headerRegion]);
 
-  const filtered = useMemo(() => {
+  const baseFiltered = useMemo(() => {
     const today = todayStr();
     const q = searchQuery.trim().toLowerCase();
 
@@ -2925,6 +3038,14 @@ function App() {
       return midpointMins(a) - midpointMins(b);
     });
   }, [allEvents, effectivePrefs, tags, tickets, hidden, searchQuery, myChangesView, myChangedIds, activePage, driveUser]);
+
+  // v19.7: NEW count follows the other filters; the NEW toggle narrows to it.
+  const newCount = useMemo(
+    () => baseFiltered.reduce((n, e) => n + (isNewSince(e, newSince) ? 1 : 0), 0),
+    [baseFiltered, newSince]);
+  const filtered = useMemo(
+    () => newOnly ? baseFiltered.filter(e => isNewSince(e, newSince)) : baseFiltered,
+    [baseFiltered, newOnly, newSince]);
 
   const pageRegionTotal = useMemo(() => {
     const today = todayStr();
@@ -3039,9 +3160,10 @@ function App() {
     if (regionLabel) parts.push(regionLabel);
     parts.push(cacheInfo.fromCache ? 'cached' : 'live');
     if (cacheInfo.stale) parts.push('stale');
+    if (newOnly) parts.push('new since ' + new Date(newSince).toLocaleDateString([], { month: 'short', day: 'numeric' }));
     if (builtAt) parts.push('updated ' + builtAt);
     return parts.join(' · ');
-  }, [loading, cacheInfo, filtered.length, pageRegionTotal, activePage, headerRegion]);
+  }, [loading, cacheInfo, filtered.length, pageRegionTotal, activePage, headerRegion, newOnly, newSince]);
 
   // Determine whether to show et badges (only on 'other' and 'events' pages)
   const showEtBadge = activePage === 'other' || activePage === 'events';
@@ -3069,9 +3191,19 @@ function App() {
             activePage, onPageChange: handlePageChange,
             activeRegion: headerRegion, onRegionChange: handleRegionChange,
           }),
-          React.createElement("div", { style: S.subtitle }, subtitleText)
+          React.createElement("div", { style: S.subtitle }, subtitleText,
+            newOnly && React.createElement("span", {
+              style: { marginLeft: '6px', textDecoration: 'underline', cursor: 'pointer', color: 'var(--accent)', whiteSpace: 'nowrap' },
+              onClick: markAllSeen
+            }, "mark all seen"))
         ),
         React.createElement("div", { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
+          (newCount > 0 || newOnly) && React.createElement("button", {
+            title: newSince !== null ? `New since ${new Date(newSince).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : 'New shows',
+            style: { ...S.actionBtn, fontSize: '10px', fontWeight: 700, letterSpacing: '0.05em', whiteSpace: 'nowrap',
+                     color: newOnly ? 'var(--bg)' : 'var(--accent)', background: newOnly ? 'var(--accent)' : 'transparent', borderColor: 'var(--accent)' },
+            onClick: () => setNewOnly(v => !v)
+          }, `NEW ${newCount}`),
           React.createElement("button", {
             style: { ...S.actionBtn, color: prefs.showSaved ? 'var(--accent)' : 'var(--text3)' },
             onClick: () => savePrefs({ ...prefs, showSaved: !prefs.showSaved })
@@ -3217,7 +3349,7 @@ function App() {
               timeBuckets[tb].map((event, i) =>
                 React.createElement(EventCard, {
                   key: event.id, event,
-                  tags, tickets, hidden, djOverrides, tagIndex, snap,
+                  tags, tickets, hidden, djOverrides, tagIndex, newSince,
                   onToggleTag: toggleTag, onToggleTicket: toggleTicket,
                   onHide: hideEvent, onToggleDJ: toggleDJ,
                   onArtistClick: (name) => setArtistPanel({ name }),
