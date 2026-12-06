@@ -1,6 +1,10 @@
 // Bay Shows PWA - Service Worker
 // Cache version — bump this to force full cache refresh
-const CACHE_VERSION = 'bay-shows-v14';
+// Bump on every app release (index.html "BAY SHOWS PWA vX"): the app shell is
+// served cache-first, so an unchanged sw.js leaves installed apps on the old
+// index.html. apps-script/test/sw-version.test.js checks the two match.
+const APP_VERSION   = '19.9';
+const CACHE_VERSION = 'bay-shows-v15';
 const DATA_CACHE = 'bay-shows-data-v1';
 
 // Base path matches GitHub Pages deployment at /bay-shows/
