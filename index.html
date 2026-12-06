@@ -59,10 +59,12 @@
 //   - Starred shows calendar: in the share sheet (↑), "Subscribe to starred
 //     shows" gets a secret calendar link from the Worker (/cal/<token>.ics)
 //     and offers it as webcal:// (iPhone/Mac Calendar), Google Calendar, or a
-//     copyable link. This device then pushes the starred set to the Worker
-//     whenever it changes (only where Subscribe was turned on). The link can
-//     be reset or turned off from the same place. Cancelled shows stay on it,
-//     marked CANCELLED; past shows are kept.
+//     copyable link. Every signed-in device pushes its stars (with the time
+//     each was starred) and its unstars (remembered in bay-unstarred-v1) when
+//     they change; the Worker merges per show and the newest action wins, so
+//     phone and laptop can't overwrite each other. Other devices find the
+//     link on open. The link can be reset or turned off from the same place.
+//     Cancelled shows stay on it, marked CANCELLED; past shows are kept.
 //
 // Changes vs v19.7:
 //   - 📅 now opens the device's default calendar app: a tap serves the show as
@@ -133,7 +135,9 @@ const HIDDEN_KEY   = 'bay-hidden-v1';
 const TICKETS_KEY  = 'bay-tickets-v1';
 const DJ_OVERRIDE_KEY = 'bay-dj-override-v1';
 const OVERRIDES_KEY   = 'bay-overrides-v1';
-const CAL_SUB_KEY     = 'bay-cal-sub-v1';   // v19.9: {on, url, sig, count, at} starred-calendar link on this device
+const CAL_SUB_KEY     = 'bay-cal-sub-v1';   // v19.9: {on, url, sig, count, at} starred-calendar link, as last seen here
+const UNSTARRED_KEY   = 'bay-unstarred-v1'; // v19.9: {tagId: {t, d}} unstars, for the calendar's per-show merge
+const CAL_UNSTAR_KEEP_DAYS = 400;
 const TTL_MS       = 6 * 60 * 60 * 1000;   // after this the cached feed is refreshed in the background
 const FEED_URL     = WEB_APP_URL + '?v=2';
 const LINKS_URL    = WEB_APP_URL + '?part=links';
@@ -1075,21 +1079,43 @@ function buildIcs(e, tm, nowMs) {
   lines.push(...veventLines(e, tm, calUtcStamp(nowMs)), 'END:VCALENDAR');
   return lines.map(icsFold).join('\r\n') + '\r\n';
 }
-// v19.9 subscribed calendar: one starred show as {u, d, v} for the Worker's
-// POST /cal, where v is the folded VEVENT (CRLF, no trailing newline).
-function subEvent(e, tm) {
-  return { u: calUid(e), d: String(e.d || ''), v: veventLines(e, tm, null).map(icsFold).join('\r\n') };
+// v19.9 subscribed calendar: one starred show as {u, d, t, v} for the Worker's
+// POST /cal, where t is when it was starred (ms) and v the folded VEVENT
+// (CRLF, no trailing newline).
+function subEvent(e, tm, t) {
+  return { u: calUid(e), d: String(e.d || ''), t: calStarTime(t), v: veventLines(e, tm, null).map(icsFold).join('\r\n') };
 }
-// Starred shows -> sorted, de-duplicated subEvents. `isStarred` and `timings`
-// are passed in so this block stays free of app state (and testable).
-function starredSubEvents(events, isStarred, timings) {
+// Tag values are Date.now() at starring; anything else (very old tags) counts
+// as "starred at the beginning of time", so any unstar beats it.
+const calStarTime = t => (typeof t === 'number' && t > 1e12 && t < 1e14 ? Math.floor(t) : 0);
+// Starred shows -> sorted, de-duplicated subEvents. `starredAt(e)` returns the
+// tag's timestamp (falsy = not starred); passed in so this block stays free of
+// app state (and testable).
+function starredSubEvents(events, starredAt, timings) {
   const byUid = new Map();
   for (const e of events || []) {
-    if (!e || !e.d || !isStarred(e)) continue;
-    const s = subEvent(e, timings(e));
+    if (!e || !e.d) continue;
+    const t = starredAt(e);
+    if (!t) continue;
+    const s = subEvent(e, timings(e), t);
     if (!byUid.has(s.u)) byUid.set(s.u, s);
   }
   return [...byUid.values()].sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : a.u < b.u ? -1 : a.u > b.u ? 1 : 0));
+}
+// Unstar records kept on this device ({tagId: {t, d}}) -> [{u, d, t}], minus
+// shows starred again since. Records past `keepDays` are dropped.
+function calUnstars(unstarred, stars, todayStr, keepDays) {
+  const starred = new Set(stars.map(s => s.u));
+  const [y, m, d] = String(todayStr).split('-').map(Number);
+  const oldest = new Date(Date.UTC(y, m - 1, d - keepDays)).toISOString().slice(0, 10);
+  const out = [];
+  for (const id of Object.keys(unstarred || {})) {
+    const r = unstarred[id];
+    if (!r || !calStarTime(r.t) || !/^\d{4}-\d{2}-\d{2}$/.test(r.d || '') || r.d < oldest) continue;
+    const u = calUid({ id });
+    if (!starred.has(u)) out.push({ u, d: r.d, t: calStarTime(r.t) });
+  }
+  return out.sort((a, b) => (a.u < b.u ? -1 : 1));
 }
 // FNV-1a over the pushed JSON: "has the starred calendar changed since the last push?"
 function calSig(s) {
@@ -2616,15 +2642,13 @@ function buildShareText(savedEvents) {
 // ── Starred shows calendar (v19.9) ───────────────────────────────
 // The Worker serves the starred shows as a subscribed calendar at a secret
 // link (/cal/<token>.ics). This device pushes the starred set to it whenever
-// it changes, but only once Subscribe was turned on here (CAL_SUB_KEY.on), so
-// two devices with different local stars don't take turns overwriting it.
+// it changes, along with its unstars; the Worker merges per show by time.
 const CAL_API = WORKER_BASE + '/cal';
-const calApi = async (action, events) => {
+const calApi = async (action, payload) => {
   const cur = lsGet(GDRIVE_AUTH_KEY, null);
   const session = cur && cur.session;
   if (!session) throw new Error('sign_in');
-  const body = { action };
-  if (events) body.events = events;
+  const body = { action, ...(payload || {}) };
   const resp = await fetch(CAL_API, {
     method: 'POST',
     headers: { Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
@@ -2692,7 +2716,7 @@ function CalSubscribe({ driveUser, calSub, calBusy, calError, onEnable, onRotate
           React.createElement("div", { style: { ...row, marginTop: '6px' } },
             React.createElement("button", { style: { ...btn, fontSize: '10px', color: 'var(--text3)' }, onClick: () => setConfirm('rotate') }, "Reset link"),
             React.createElement("button", { style: { ...btn, fontSize: '10px', color: 'var(--text3)' }, onClick: () => setConfirm('disable') }, "Turn off")),
-          React.createElement("div", { style: note }, "Starring or unstarring updates it. iPhone Calendar checks about hourly, Google Calendar can take up to a day. Past shows stay on it.")),
+          React.createElement("div", { style: note }, "Starring or unstarring on any device you're signed in on updates it. Calendar apps check about hourly, Google Calendar can take up to a day. Past shows stay on it.")),
     err);
 }
 
@@ -3401,46 +3425,74 @@ function App() {
     setTimeout(() => { const el = dayRefs.current[dayKey]; if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 50);
   };
 
-  const toggleTag    = id => { const next = { ...tags }; if (next[id]) delete next[id]; else next[id] = Date.now(); saveTags(next); };
+  // v19.9: unstars are remembered (with the show's date) so the starred
+  // calendar can tell "unstarred here" from "never starred on this device".
+  const [unstarred, setUnstarred] = useState(() => lsGet(UNSTARRED_KEY, {}));
+  const toggleTag    = id => {
+    const next = { ...tags };
+    const un = { ...unstarred };
+    if (next[id]) {
+      delete next[id];
+      const ev = allEvents.find(e => e.id === id);
+      un[id] = { t: Date.now(), d: (ev && ev.d) || todayStr() };
+    } else {
+      next[id] = Date.now();
+      delete un[id];
+    }
+    saveTags(next); setUnstarred(un); lsSet(UNSTARRED_KEY, un);
+  };
   const toggleTicket = id => { const next = { ...tickets }; if (next[id]) delete next[id]; else next[id] = Date.now(); setTickets(next); lsSet(TICKETS_KEY, next); };
   const hideEvent    = id => { const next = { ...hidden, [id]: Date.now() }; setHidden(next); lsSet(HIDDEN_KEY, next); };
   const toggleDJ     = (id, val) => { const next = { ...djOverrides, [id]: val }; setDjOverrides(next); lsSet(DJ_OVERRIDE_KEY, next); };
 
-  // v19.9: starred shows calendar. Pushes when the starred set (or a starred
-  // show's details) changes, only on a device where Subscribe was turned on.
+  // v19.9: starred shows calendar. Every signed-in device pushes its stars
+  // (with star times) and its unstar records whenever they change; the Worker
+  // merges per show, newest action wins, so phone and laptop can't undo each
+  // other. On open, a status check finds the link set up on another device.
   const [calSub, setCalSub] = useState(() => lsGet(CAL_SUB_KEY, null));
   const [calBusy, setCalBusy] = useState(false);
   const [calError, setCalError] = useState(null);
   const saveCalSub = v => { setCalSub(v); if (v) lsSet(CAL_SUB_KEY, v); else { try { localStorage.removeItem(CAL_SUB_KEY); } catch {} } };
-  const calEvents = useMemo(
-    () => (allEvents.length ? starredSubEvents(allEvents, e => !!isTagged(e, tags, tagIndex), eventTimings) : null),
-    [allEvents, tags, tagIndex]);
-  const calEventsSig = useMemo(() => (calEvents ? calSig(JSON.stringify(calEvents)) : null), [calEvents]);
+  const calPayload = useMemo(() => {
+    if (!allEvents.length) return null;
+    const stars = starredSubEvents(allEvents, e => isTagged(e, tags, tagIndex), eventTimings);
+    return { stars, unstars: calUnstars(unstarred, stars, todayStr(), CAL_UNSTAR_KEEP_DAYS) };
+  }, [allEvents, tags, tagIndex, unstarred]);
+  const calPayloadSig = useMemo(() => (calPayload ? calSig(JSON.stringify(calPayload)) : null), [calPayload]);
   const calApplied = (res, sig) => {
     setCalError(null);
     if (!res || !res.enabled) { saveCalSub(null); return; }
-    saveCalSub({ on: true, url: res.url, sig: sig || null, count: res.count, at: Date.now() });
+    setCalSub(prev => {
+      const next = { on: true, url: res.url, sig: sig !== undefined ? sig : (prev && prev.url === res.url ? prev.sig : null), count: res.count, at: Date.now() };
+      lsSet(CAL_SUB_KEY, next);
+      return next;
+    });
   };
-  const calRun = async (action, withEvents) => {
+  const calRun = async (action, withStars) => {
     setCalBusy(true);
     try {
-      const sig = withEvents && calEvents ? calEventsSig : null;
-      calApplied(await calApi(action, withEvents && calEvents ? calEvents : undefined), sig);
+      const send = withStars && calPayload;
+      calApplied(await calApi(action, send ? calPayload : null), send ? calPayloadSig : undefined);
     } catch (e) { setCalError(e.message); }
     finally { setCalBusy(false); }
   };
   const calEnable  = () => calRun('enable', true);
   const calRotate  = () => calRun('rotate', true);
   const calDisable = () => calRun('disable', false);
+  // Once per sign-in: is the calendar on for this account (maybe set up on another device)?
   useEffect(() => {
-    if (!driveUser || !calSub || !calSub.on || !calEvents || calEventsSig === calSub.sig) return;
+    if (!driveUser) return;
+    calApi('status').then(res => calApplied(res)).catch(() => {});
+  }, [driveUser && driveUser.email]);
+  useEffect(() => {
+    if (!driveUser || !calSub || !calSub.on || !calPayload || calPayloadSig === calSub.sig) return;
     const t = setTimeout(async () => {
       try {
-        calApplied(await calApi('push', calEvents), calEventsSig);
+        calApplied(await calApi('push', calPayload), calPayloadSig);
       } catch (e) { setCalError(e.message); }
     }, 2000);
     return () => clearTimeout(t);
-  }, [driveUser, calSub && calSub.on, calSub && calSub.sig, calEventsSig]);
+  }, [driveUser && driveUser.email, calSub && calSub.on, calSub && calSub.sig, calPayloadSig]);
 
   const submitEdit = useCallback(async (event_id, fields) => {
     const now = Date.now();

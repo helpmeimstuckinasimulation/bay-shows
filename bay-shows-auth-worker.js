@@ -11,6 +11,7 @@
  *   GET  /ics       — echoes an app-built VCALENDAR as text/calendar (add to calendar)
  *   PUT  /feed      — Apps Script pushes a new copy (Bearer FEED_PUSH_SECRET)
  *   POST /cal       — the app pushes the caller's starred shows (Bearer session);
+ *                     (merged per show by timestamp across devices);
  *                     also enable / rotate / disable / status of the secret link
  *   GET  /cal/<token>.ics — subscribed calendar of those shows (the token is the auth)
  *
@@ -469,21 +470,27 @@ function handleIcs(request) {
 // Calendar apps can't sign in, so the feed is public at an unguessable URL
 // (/cal/<32 random bytes>.ics). Only the signed-in app (Bearer session) can
 // write it or change the link. Per Google account:
-//   cal:<sub>                 {token, events:[{u,d,v}], updated}
+//   cal:<sub>                 {token, items: {uid: {d, t, v} | {d, t, off: 1}}, updated}
 //   caltok:<sha256(token)>    sub
-// The token sits in cal:<sub> in plain text so any of the person's devices can
-// show the link again; KV already holds refresh tokens, so a KV dump was
+// The token sits in cal:<sub> in plain text so every one of the person's
+// devices can show the link; KV already holds refresh tokens, so a KV dump was
 // already game over.
 //
-// The app builds each VEVENT (same code as /ics) and pushes the whole starred
-// set whenever it changes. Past shows are kept even when a push leaves them
-// out, because the feed drops them after the date: the calendar keeps a
-// history of shows you starred. Unstarring a show after its date therefore
-// doesn't remove it.
+// Several devices push (phone and laptop), each from its own local stars, which
+// may be out of date. So the Worker never replaces the set: it merges per show,
+// last writer wins by timestamp. A star carries the time it was starred; an
+// unstar is a record {off} carrying the time it was unstarred. A device that
+// still has an old star can't bring back a show another device unstarred later,
+// and a device that never saw a star leaves it alone. Shows nobody unstarred
+// stay, including past ones the feed has dropped; records older than
+// CAL_KEEP_PAST_DAYS are pruned.
 const CAL_MAX_BODY   = 1024 * 1024;
-const CAL_MAX_EVENTS = 400;
+const CAL_MAX_STARS  = 600;
+const CAL_MAX_UNSTARS = 2000;
+const CAL_MAX_ITEMS  = 3000;
 const CAL_MAX_VEVENT = 8192;
 const CAL_KEEP_PAST_DAYS = 400;
+const CAL_MAX_SKEW_MS = 24 * 60 * 60 * 1000;   // a device clock this far ahead is refused
 const CAL_TZ = 'America/Los_Angeles';
 const CAL_VEVENT_ALLOWED = new Set(['UID', 'DTSTART', 'DTEND', 'SUMMARY', 'LOCATION', 'DESCRIPTION', 'URL', 'STATUS']);
 const CAL_VTIMEZONE = [
@@ -497,6 +504,7 @@ const CAL_VTIMEZONE = [
 const calKey    = sub  => 'cal:' + sub;
 const calTokKey = hash => 'caltok:' + hash;
 const DATE_RE   = /^\d{4}-\d{2}-\d{2}$/;
+const UID_RE    = /^[A-Za-z0-9._@-]{1,160}$/;
 
 function laDate(ms, addDays) {
   const d = new Date(ms + (addDays || 0) * 86400000);
@@ -505,14 +513,12 @@ function laDate(ms, addDays) {
 
 function calUrl(token) { return WORKER_BASE + '/cal/' + token + '.ics'; }
 
-// One pushed show: a single VEVENT whose UID matches `u`, allowed properties only.
-function validSubEvent(x) {
-  if (!x || typeof x !== 'object') return false;
-  const { u, d, v } = x;
-  if (typeof u !== 'string' || !/^[A-Za-z0-9._@-]{1,160}$/.test(u)) return false;
-  if (typeof d !== 'string' || !DATE_RE.test(d)) return false;
+const validStamp = (t, nowMs) => Number.isSafeInteger(t) && t >= 0 && t <= nowMs + CAL_MAX_SKEW_MS;
+
+// One VEVENT whose UID matches `u`, allowed properties only, CRLF line ends.
+function validVevent(u, v) {
   if (typeof v !== 'string' || !v || v.length > CAL_MAX_VEVENT) return false;
-  if (/\r(?!\n)|[^\r]\n/.test(v)) return false;                 // CRLF only
+  if (/\r(?!\n)|[^\r]\n/.test(v)) return false;
   const lines = v.replace(/\r\n[ \t]/g, '').split('\r\n');
   if (lines[0] !== 'BEGIN:VEVENT' || lines[lines.length - 1] !== 'END:VEVENT') return false;
   let uid = 0;
@@ -525,29 +531,60 @@ function validSubEvent(x) {
   return uid === 1;
 }
 
+// A pushed star {u, d, t, v} or unstar {u, d, t}.
+function validCalOp(x, isStar, nowMs) {
+  if (!x || typeof x !== 'object') return false;
+  if (typeof x.u !== 'string' || !UID_RE.test(x.u)) return false;
+  if (typeof x.d !== 'string' || !DATE_RE.test(x.d)) return false;
+  if (!validStamp(x.t, nowMs)) return false;
+  return isStar ? validVevent(x.u, x.v) : x.v === undefined;
+}
+
 async function readCal(env, sub) {
   const raw = await env.BAY_SHOWS_KV.get(calKey(sub));
   if (!raw) return null;
-  try { return JSON.parse(raw); } catch { return null; }
+  try {
+    const cal = JSON.parse(raw);
+    if (!cal.items || typeof cal.items !== 'object') cal.items = {};
+    return cal;
+  } catch { return null; }
 }
 
 async function writeCal(env, sub, cal) {
   await env.BAY_SHOWS_KV.put(calKey(sub), JSON.stringify(cal));
 }
 
+const calOn = cal => Object.keys(cal.items || {}).filter(u => !cal.items[u].off);
+
 function calStatus(cal) {
   if (!cal || !cal.token) return { enabled: false };
-  return { enabled: true, url: calUrl(cal.token), count: (cal.events || []).length, updated: cal.updated || null };
+  return { enabled: true, url: calUrl(cal.token), count: calOn(cal).length, updated: cal.updated || null };
 }
 
-// New push + past shows from the previous copy that the push left out.
-function mergeCalEvents(prev, pushed, nowMs) {
-  const today = laDate(nowMs), oldest = laDate(nowMs, -CAL_KEEP_PAST_DAYS);
-  const seen = new Set(pushed.map(e => e.u));
-  const kept = (prev || []).filter(e => e && e.d < today && e.d >= oldest && !seen.has(e.u));
-  const all = pushed.concat(kept).sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : 0));
-  // Over the cap, drop the oldest first.
-  return all.length > CAL_MAX_EVENTS ? all.slice(all.length - CAL_MAX_EVENTS) : all;
+// Per-show last-writer-wins. Ties go to the unstar (the safer reading). When
+// both sides are stars, the incoming VEVENT replaces the stored one (it is
+// built from a newer feed, or the same one) and the later star time is kept.
+function mergeCalItems(items, stars, unstars, nowMs) {
+  const out = { ...(items || {}) };
+  for (const x of stars) {
+    const cur = out[x.u];
+    if (!cur || x.t > cur.t || (!cur.off && x.t <= cur.t)) {
+      out[x.u] = { d: x.d, t: cur && !cur.off ? Math.max(cur.t, x.t) : x.t, v: x.v };
+    }
+  }
+  for (const x of unstars) {
+    const cur = out[x.u];
+    if (!cur || x.t >= cur.t) out[x.u] = { d: cur ? cur.d : x.d, t: x.t, off: 1 };
+  }
+  const oldest = laDate(nowMs, -CAL_KEEP_PAST_DAYS);
+  for (const u of Object.keys(out)) if (out[u].d < oldest) delete out[u];
+  const keys = Object.keys(out);
+  if (keys.length > CAL_MAX_ITEMS) {
+    // Over the cap: drop unstar records first, then the oldest shows.
+    keys.sort((a, b) => (out[a].off ? 0 : 1) - (out[b].off ? 0 : 1) || (out[a].d < out[b].d ? -1 : 1));
+    for (const u of keys.slice(0, keys.length - CAL_MAX_ITEMS)) delete out[u];
+  }
+  return out;
 }
 
 async function newCalToken(env, sub, cal) {
@@ -568,17 +605,25 @@ async function handleCalPost(request, env) {
   let body;
   try { body = JSON.parse(text); } catch { return json({ error: 'bad_json' }, 400); }
   const action = body && body.action;
+  const now = Date.now();
 
-  let pushed = null;
-  if (body && body.events !== undefined) {
-    if (!Array.isArray(body.events) || body.events.length > CAL_MAX_EVENTS) return json({ error: 'bad_events' }, 400);
-    if (!body.events.every(validSubEvent)) return json({ error: 'bad_events' }, 400);
-    pushed = body.events.map(({ u, d, v }) => ({ u, d, v }));
+  let stars = null, unstars = [];
+  if (body && (body.stars !== undefined || body.unstars !== undefined)) {
+    stars = body.stars || [];
+    unstars = body.unstars || [];
+    if (!Array.isArray(stars) || stars.length > CAL_MAX_STARS || !stars.every(x => validCalOp(x, true, now))) return json({ error: 'bad_stars' }, 400);
+    if (!Array.isArray(unstars) || unstars.length > CAL_MAX_UNSTARS || !unstars.every(x => validCalOp(x, false, now))) return json({ error: 'bad_unstars' }, 400);
+    stars = stars.map(({ u, d, t, v }) => ({ u, d, t, v }));
+    unstars = unstars.map(({ u, d, t }) => ({ u, d, t }));
   }
 
   const sub = sess.sub;
   let cal = await readCal(env, sub);
-  const now = Date.now();
+  const apply = () => {
+    if (!stars) return;
+    cal.items = mergeCalItems(cal.items, stars, unstars, now);
+    cal.updated = new Date(now).toISOString();
+  };
 
   switch (action) {
     case 'status':
@@ -589,18 +634,17 @@ async function handleCalPost(request, env) {
       return json({ enabled: false }, 200);
     case 'enable':
     case 'rotate': {
-      if (!cal) cal = { events: [] };
+      if (!cal) cal = { items: {} };
       if (!cal.token || action === 'rotate') cal.token = await newCalToken(env, sub, cal);
-      if (pushed) { cal.events = mergeCalEvents(cal.events, pushed, now); cal.updated = new Date(now).toISOString(); }
+      apply();
       await writeCal(env, sub, cal);
       return json(calStatus(cal), 200);
     }
     case 'push':
       // Turned off (here or on another device): tell the app to stop pushing.
       if (!cal || !cal.token) return json({ enabled: false }, 200);
-      if (!pushed) return json({ error: 'bad_events' }, 400);
-      cal.events = mergeCalEvents(cal.events, pushed, now);
-      cal.updated = new Date(now).toISOString();
+      if (!stars) return json({ error: 'bad_stars' }, 400);
+      apply();
       await writeCal(env, sub, cal);
       return json(calStatus(cal), 200);
     default:
@@ -619,7 +663,9 @@ function buildCalendar(cal) {
   ];
   // DTSTAMP goes right after BEGIN:VEVENT (property order is free; the UID
   // line may be folded, BEGIN:VEVENT never is).
-  const events = (cal.events || []).map(e => e.v.replace(/^BEGIN:VEVENT\r\n/, 'BEGIN:VEVENT\r\nDTSTAMP:' + stamp + '\r\n'));
+  const items = cal.items || {};
+  const on = calOn(cal).sort((a, b) => (items[a].d < items[b].d ? -1 : items[a].d > items[b].d ? 1 : 0));
+  const events = on.map(u => items[u].v.replace(/^BEGIN:VEVENT\r\n/, 'BEGIN:VEVENT\r\nDTSTAMP:' + stamp + '\r\n'));
   return head.join('\r\n') + '\r\n' + (events.length ? events.join('\r\n') + '\r\n' : '') + 'END:VCALENDAR\r\n';
 }
 

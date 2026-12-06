@@ -107,14 +107,16 @@ a push older than the stored copy. The Worker never parses the body (the free
 plan's 10 ms CPU limit). KV keys: `feed:v2`, `feed:links`, `feed:built:<part>`.
 
 Starred shows calendar (PWA v19.9): `POST /cal` (session Bearer, app origin)
-takes `{action: enable|push|rotate|disable|status, events}` where each event is
-`{u: UID, d: YYYY-MM-DD, v: folded VEVENT}` built by the app's ICS code; the
-Worker checks every VEVENT against a property allowlist. `GET /cal/<token>.ics`
+takes `{action: enable|push|rotate|disable|status, stars, unstars}`. A star is
+`{u: UID, d: YYYY-MM-DD, t: starred-at ms, v: folded VEVENT}` built by the app's
+ICS code (checked against a property allowlist); an unstar is `{u, d, t}`. Every
+signed-in device pushes, so the Worker merges per show, last writer wins by `t`
+(ties go to the unstar): a device with stale stars can't undo another device's
+unstar, and a device that never saw a star leaves it alone. `GET /cal/<token>.ics`
 serves the calendar with no auth: the 43-char random token is the secret, and
-`rotate` replaces it. Past shows a push leaves out are kept (up to 400 days),
-so the calendar keeps a history. KV keys: `cal:<google sub>` (token, events,
-updated) and `caltok:<sha256(token)>` (sub). Uses the existing `BAY_SHOWS_KV`
-binding; no new secrets.
+`rotate` replaces it. Records older than 400 days are pruned. KV keys:
+`cal:<google sub>` (token, items, updated) and `caltok:<sha256(token)>` (sub).
+Uses the existing `BAY_SHOWS_KV` binding; no new secrets.
 
 ## Working on it
 
