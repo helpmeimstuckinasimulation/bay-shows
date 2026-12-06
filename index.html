@@ -53,7 +53,15 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.7
+// BAY SHOWS PWA  v19.8
+//
+// Changes vs v19.7:
+//   - 📅 now opens the device's default calendar app: a tap serves the show as
+//     an .ics via the Worker's /ics endpoint (iOS Calendar, macOS Calendar,
+//     Android's calendar handler). Long-press or right-click opens a sheet that
+//     also offers Google Calendar. Calendar entries now carry real start/end
+//     times (America/Los_Angeles; end estimated when not listed), the address,
+//     and the ticket link; shows with no listed time are all-day.
 //
 // Changes vs v19.6:
 //   - "New since last visit": shows whose first-seen build time (feed `fs`,
@@ -948,14 +956,124 @@ function nextSeen(cur, builtAt, now) {
 // NEW_SINCE_END
 const NEW_MIN_VIEW_MS    = 10 * 1000;        // on screen this long before the marker may advance
 const NEW_SESSION_GAP_MS = 30 * 60 * 1000;   // hidden this long = the next open is a new visit
-const gcalUrl = event => {
-  const base = 'https://calendar.google.com/calendar/render?action=TEMPLATE';
-  const title = encodeURIComponent(`${fmtA(event.a) || event.v} @ ${event.v}`);
-  const loc = encodeURIComponent(event.v);
-  const dt = event.d ? event.d.replace(/-/g, '') : '';
-  const params = `&text=${title}&location=${loc}&dates=${dt}/${dt}`;
-  return base + params;
-};
+// ICS_BEGIN: add-to-calendar (tested by apps-script/test/ics.test.js)
+// Times are wall-clock America/Los_Angeles. `tm` is eventTimings(event):
+// {startMins, endMins, hasTime, endExplicit, doorsMins, showMins}; minutes past
+// 1440 roll into the next day. No time known -> an all-day event.
+const CAL_TZ = 'America/Los_Angeles';
+const ICS_VTIMEZONE = [
+  'BEGIN:VTIMEZONE', 'TZID:America/Los_Angeles',
+  'BEGIN:DAYLIGHT', 'TZOFFSETFROM:-0800', 'TZOFFSETTO:-0700', 'TZNAME:PDT',
+  'DTSTART:19700308T020000', 'RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU', 'END:DAYLIGHT',
+  'BEGIN:STANDARD', 'TZOFFSETFROM:-0700', 'TZOFFSETTO:-0800', 'TZNAME:PST',
+  'DTSTART:19701101T020000', 'RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU', 'END:STANDARD',
+  'END:VTIMEZONE',
+];
+const calPad = n => String(n).padStart(2, '0');
+// 'YYYY-MM-DD' + whole days -> 'YYYYMMDD' (UTC math, so no DST surprises).
+function calDay(d, addDays) {
+  const [y, m, dd] = String(d).split('-').map(Number);
+  const t = new Date(Date.UTC(y, m - 1, dd + (addDays || 0)));
+  return `${t.getUTCFullYear()}${calPad(t.getUTCMonth() + 1)}${calPad(t.getUTCDate())}`;
+}
+function calStamp(d, mins) {
+  const day = Math.floor(mins / 1440), rem = mins - day * 1440;
+  return `${calDay(d, day)}T${calPad(Math.floor(rem / 60))}${calPad(rem % 60)}00`;
+}
+// {allDay, start, end}: dates for both the .ics and the Google link.
+function calRange(e, tm) {
+  if (!tm || !tm.hasTime) return { allDay: true, start: calDay(e.d), end: calDay(e.d, 1) };
+  const end = tm.endMins > tm.startMins ? tm.endMins : tm.startMins + 180;
+  return { allDay: false, start: calStamp(e.d, tm.startMins), end: calStamp(e.d, end) };
+}
+const calArtists = e => (Array.isArray(e.a) ? e.a.join(' · ') : String(e.a || '')).trim();
+const calTitle = e => { const a = calArtists(e); return a && e.v ? `${a} @ ${e.v}` : (a || e.v || 'Show'); };
+function calLocation(e) {
+  const parts = [e.v, e.addr, e.city, e.state].map(x => String(x || '').trim()).filter(Boolean);
+  return parts.filter((p, i) => parts.indexOf(p) === i).join(', ');
+}
+function calLink(e) {
+  const l = e.links || {};
+  const u = l.ticket || e.lk || l.venue || l.promoter || '';
+  return /^https?:\/\//i.test(u) ? u : '';
+}
+function calHm(mins) {
+  const t = ((mins % 1440) + 1440) % 1440, h = Math.floor(t / 60), m = t % 60;
+  return `${h % 12 || 12}${m ? ':' + calPad(m) : ''}${h < 12 ? 'am' : 'pm'}`;
+}
+function calDescription(e, tm) {
+  const lines = [];
+  const a = calArtists(e);
+  if (a) lines.push(a);
+  if (tm && tm.hasTime) {
+    const t = [];
+    if (tm.doorsMins !== null && tm.doorsMins !== undefined && tm.doorsMins !== tm.showMins) t.push('Doors ' + calHm(tm.doorsMins));
+    if (tm.showMins !== null && tm.showMins !== undefined) t.push('Show ' + calHm(tm.showMins));
+    if (t.length) lines.push(t.join(' · '));
+    if (!tm.endExplicit) lines.push('(End time is an estimate.)');
+  } else {
+    lines.push('(Start time not listed.)');
+  }
+  const price = (e.p === '0' || e.p === 0 || e.pr === 'free') ? 'Free' : (e.p ? '$' + String(e.p).replace(/^\$+/, '') : '');
+  const age = (e.age === 'all' || e.age === 'all-ages') ? 'All ages' : (e.age || '');
+  if (price || age) lines.push([price, age].filter(Boolean).join(' · '));
+  if (e.n) lines.push(String(e.n));
+  const link = calLink(e);
+  if (link) lines.push(link);
+  return lines.join('\n');
+}
+// RFC 5545 text escaping and 75-octet line folding (UTF-8 safe).
+const icsText = s => String(s).replace(/\\/g, '\\\\').replace(/;/g, '\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+function icsFold(line) {
+  const out = [];
+  let cur = '', bytes = 0;
+  for (const ch of line) {
+    const n = ch.codePointAt(0), b = n < 0x80 ? 1 : n < 0x800 ? 2 : n < 0x10000 ? 3 : 4;
+    if (bytes + b > (out.length ? 74 : 75)) { out.push(cur); cur = ''; bytes = 0; }
+    cur += ch; bytes += b;
+  }
+  out.push(cur);
+  return out.join('\r\n ');
+}
+function buildIcs(e, tm, nowMs) {
+  const r = calRange(e, tm);
+  const now = new Date(nowMs);
+  const stamp = `${now.getUTCFullYear()}${calPad(now.getUTCMonth() + 1)}${calPad(now.getUTCDate())}T${calPad(now.getUTCHours())}${calPad(now.getUTCMinutes())}${calPad(now.getUTCSeconds())}Z`;
+  const uid = String(e.id || `${e.d}-${calTitle(e)}`).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120) + '@bay-shows';
+  const link = calLink(e), loc = calLocation(e);
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Bay Shows//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH'];
+  if (!r.allDay) lines.push(...ICS_VTIMEZONE);
+  lines.push('BEGIN:VEVENT', 'UID:' + uid, 'DTSTAMP:' + stamp);
+  if (r.allDay) lines.push('DTSTART;VALUE=DATE:' + r.start, 'DTEND;VALUE=DATE:' + r.end);
+  else lines.push(`DTSTART;TZID=${CAL_TZ}:${r.start}`, `DTEND;TZID=${CAL_TZ}:${r.end}`);
+  lines.push('SUMMARY:' + icsText(calTitle(e)));
+  if (loc) lines.push('LOCATION:' + icsText(loc));
+  lines.push('DESCRIPTION:' + icsText(calDescription(e, tm)));
+  if (link) lines.push('URL:' + link.replace(/[\r\n]/g, ''));
+  lines.push('END:VEVENT', 'END:VCALENDAR');
+  return lines.map(icsFold).join('\r\n') + '\r\n';
+}
+function icsFileName(e) {
+  const base = calTitle(e).replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'show';
+  return `${base}-${String(e.d || '').replace(/-/g, '')}.ics`;
+}
+function gcalUrl(e, tm) {
+  const r = calRange(e, tm);
+  const q = new URLSearchParams({ action: 'TEMPLATE', text: calTitle(e), dates: `${r.start}/${r.end}` });
+  if (!r.allDay) q.set('ctz', CAL_TZ);
+  const loc = calLocation(e);
+  if (loc) q.set('location', loc);
+  q.set('details', calDescription(e, tm));
+  return 'https://calendar.google.com/calendar/render?' + q.toString();
+}
+// UTF-8 -> base64url, for the Worker's /ics echo endpoint.
+function b64url(s) {
+  const bytes = new TextEncoder().encode(s);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+// ICS_END
 
 // ── Week/month navigation helpers ────────────────────────────────
 function nextDayKey(currentDay, dayKeys) {
@@ -1265,6 +1383,70 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onToggleDJ, onClose })
 }
 
 // ── EventLinks ────────────────────────────────────────────────────
+// ── Add to calendar ──────────────────────────────────────────────
+// Tap: the show as an .ics, so the phone/computer opens its default calendar
+// app. The file is served by the Worker (/ics echoes a validated VCALENDAR as
+// text/calendar), because a real https response is what iOS Safari, including
+// home-screen web apps, hands to Calendar; blob:/data: downloads are flaky there.
+// Offline, a local blob download is tried instead.
+// Long-press (or right-click): a sheet that also offers Google Calendar.
+const ICS_URL = WORKER_BASE + '/ics';
+const CAL_HOLD_MS = 500;
+const icsHref = (e, tm) => `${ICS_URL}?f=${encodeURIComponent(icsFileName(e))}&d=${b64url(buildIcs(e, tm, Date.now()))}`;
+function downloadIcsLocally(e, tm) {
+  const blob = new Blob([buildIcs(e, tm, Date.now())], { type: 'text/calendar;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = icsFileName(e);
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60 * 1000);
+}
+function CalButton({ event }) {
+  const [sheet, setSheet] = useState(false);
+  const hold = useRef(null);
+  const held = useRef(false);
+  const tm = eventTimings(event);
+  const cancelHold = () => { if (hold.current) { clearTimeout(hold.current.t); hold.current = null; } };
+  const openSheet = () => { held.current = true; cancelHold(); setSheet(true); try { navigator.vibrate && navigator.vibrate(10); } catch (_) {} };
+  const onIcsClick = ev => {
+    ev.stopPropagation();
+    if (held.current) { ev.preventDefault(); held.current = false; return; }
+    setSheet(false);
+    if (navigator.onLine === false) { ev.preventDefault(); downloadIcsLocally(event, tm); }
+  };
+  const item = { display: 'block', width: '100%', textAlign: 'left', padding: '14px 12px', fontSize: '14px', color: 'var(--text)', borderBottom: '1px solid var(--border2)' };
+  return React.createElement(React.Fragment, null,
+    React.createElement("a", {
+      href: icsHref(event, tm),
+      style: { ...S.actionBtn, WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' },
+      title: 'Add to calendar (hold for Google Calendar)',
+      onPointerDown: ev => {
+        held.current = false;
+        if (ev.button !== undefined && ev.button !== 0) return;
+        hold.current = { x: ev.clientX, y: ev.clientY, t: setTimeout(openSheet, CAL_HOLD_MS) };
+      },
+      onPointerMove: ev => { const h = hold.current; if (h && Math.hypot(ev.clientX - h.x, ev.clientY - h.y) > 10) cancelHold(); },
+      onPointerUp: cancelHold, onPointerCancel: cancelHold, onPointerLeave: cancelHold,
+      onContextMenu: ev => { ev.preventDefault(); ev.stopPropagation(); openSheet(); },
+      onClick: onIcsClick,
+    }, "📅"),
+    sheet && ReactDOM.createPortal(
+      React.createElement("div", {
+        style: { position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.45)' },
+        onClick: ev => { ev.stopPropagation(); held.current = false; setSheet(false); },
+      },
+        React.createElement("div", { style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
+          React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)', padding: '8px 12px', letterSpacing: '0.04em' } }, calTitle(event)),
+          React.createElement("a", { href: icsHref(event, tm), style: item, onClick: ev => { held.current = false; onIcsClick(ev); } }, "📅  Calendar app (.ics)"),
+          React.createElement("a", { href: gcalUrl(event, tm), target: '_blank', rel: 'noopener', style: item, onClick: ev => { ev.stopPropagation(); setSheet(false); } }, "Google Calendar ↗"),
+          React.createElement("button", { style: { ...item, color: 'var(--text3)', borderBottom: 'none' }, onClick: ev => { ev.stopPropagation(); held.current = false; setSheet(false); } }, "Cancel")
+        )
+      ),
+      document.body
+    )
+  );
+}
+
 function EventLinks({ event }) {
   const lks = event.links || {};
   const ticket   = lks.ticket   || null;
@@ -1422,7 +1604,7 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, tagIndex, newSin
       React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '4px', flex: '0 0 auto', flexWrap: 'wrap', justifyContent: 'flex-end' } },
         React.createElement(EventLinks, { event: event }),
         event.maps_url && React.createElement("a", { href: event.maps_url, target: "_blank", rel: "noopener", style: S.actionBtn }, "map ↗"),
-        React.createElement("a", { href: gcalUrl(event), target: "_blank", rel: "noopener", style: S.actionBtn }, "📅"),
+        React.createElement(CalButton, { event: event }),
         React.createElement("button", { style: S.tagBtn(!!tagged), onClick: () => onToggleTag(event.id) }, tagged ? '★' : '☆'),
         React.createElement("button", { style: S.ticketBtn(!!hasTicket), onClick: () => onToggleTicket(event.id) }, hasTicket ? '🎫' : '🎟'),
         React.createElement("button", { style: S.hideBtn, title: "Hide this event", onClick: () => onHide(event.id) }, "✕"),
@@ -1541,7 +1723,7 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex,
               React.createElement("div", { style: { display: 'flex', gap: '4px', alignItems: 'center', flex: '0 0 auto', flexWrap: 'wrap' } },
                 (e.lk || (e.links && Object.keys(e.links).length > 0)) && React.createElement(EventLinks, { event: e }),
                 e.maps_url && React.createElement("a", { href: e.maps_url, target: '_blank', rel: 'noopener', style: S.actionBtn }, "map ↗"),
-                React.createElement("a", { href: gcalUrl(e), target: '_blank', rel: 'noopener', style: S.actionBtn }, "📅"),
+                React.createElement(CalButton, { event: e }),
                 React.createElement("button", { style: S.tagBtn(!!tagged), onClick: () => onToggleTag && onToggleTag(e.id) }, tagged ? '★' : '☆'),
                 React.createElement("button", { style: S.ticketBtn(!!hasTicket), onClick: () => onToggleTicket && onToggleTicket(e.id) }, hasTicket ? '🎫' : '🎟'),
                 React.createElement("button", { style: S.hideBtn, title: "Hide this event", onClick: () => { onHide && onHide(e.id); } }, "✕")
@@ -1634,7 +1816,7 @@ function VenuePanel({ venueName, events, tags, tickets, tagIndex, onToggleTag, o
             React.createElement("div", { style: { display: 'flex', gap: '4px', alignItems: 'center', flex: '0 0 auto', flexWrap: 'wrap' } },
               (e.lk || (e.links && Object.keys(e.links).length > 0)) && React.createElement(EventLinks, { event: e }),
               e.maps_url && React.createElement("a", { href: e.maps_url, target: '_blank', rel: 'noopener', style: S.actionBtn }, "map ↗"),
-              React.createElement("a", { href: gcalUrl(e), target: '_blank', rel: 'noopener', style: S.actionBtn }, "📅"),
+              React.createElement(CalButton, { event: e }),
               React.createElement("button", { style: S.tagBtn(!!tagged), onClick: () => onToggleTag && onToggleTag(e.id) }, tagged ? '★' : '☆'),
               React.createElement("button", { style: S.ticketBtn(!!hasTicket), onClick: () => onToggleTicket && onToggleTicket(e.id) }, hasTicket ? '🎫' : '🎟'),
               React.createElement("button", { style: S.hideBtn, title: "Hide this event", onClick: () => { onHide && onHide(e.id); } }, "✕")
