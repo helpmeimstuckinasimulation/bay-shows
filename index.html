@@ -53,7 +53,16 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.8
+// BAY SHOWS PWA  v19.9
+//
+// Changes vs v19.8:
+//   - Starred shows calendar: in the share sheet (↑), "Subscribe to starred
+//     shows" gets a secret calendar link from the Worker (/cal/<token>.ics)
+//     and offers it as webcal:// (iPhone/Mac Calendar), Google Calendar, or a
+//     copyable link. This device then pushes the starred set to the Worker
+//     whenever it changes (only where Subscribe was turned on). The link can
+//     be reset or turned off from the same place. Cancelled shows stay on it,
+//     marked CANCELLED; past shows are kept.
 //
 // Changes vs v19.7:
 //   - 📅 now opens the device's default calendar app: a tap serves the show as
@@ -124,6 +133,7 @@ const HIDDEN_KEY   = 'bay-hidden-v1';
 const TICKETS_KEY  = 'bay-tickets-v1';
 const DJ_OVERRIDE_KEY = 'bay-dj-override-v1';
 const OVERRIDES_KEY   = 'bay-overrides-v1';
+const CAL_SUB_KEY     = 'bay-cal-sub-v1';   // v19.9: {on, url, sig, count, at} starred-calendar link on this device
 const TTL_MS       = 6 * 60 * 60 * 1000;   // after this the cached feed is refreshed in the background
 const FEED_URL     = WEB_APP_URL + '?v=2';
 const LINKS_URL    = WEB_APP_URL + '?part=links';
@@ -1035,23 +1045,57 @@ function icsFold(line) {
   out.push(cur);
   return out.join('\r\n ');
 }
-function buildIcs(e, tm, nowMs) {
+const calUid = e => String(e.id || `${e.d}-${calTitle(e)}`).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120) + '@bay-shows';
+function calUtcStamp(ms) {
+  const t = new Date(ms);
+  return `${t.getUTCFullYear()}${calPad(t.getUTCMonth() + 1)}${calPad(t.getUTCDate())}T${calPad(t.getUTCHours())}${calPad(t.getUTCMinutes())}${calPad(t.getUTCSeconds())}Z`;
+}
+// One VEVENT as unfolded lines. `stamp` (DTSTAMP) is omitted for the subscribed
+// calendar, where the Worker adds it, so the pushed text only changes when the
+// show does. A cancelled show stays on the calendar, marked as such.
+function veventLines(e, tm, stamp) {
   const r = calRange(e, tm);
-  const now = new Date(nowMs);
-  const stamp = `${now.getUTCFullYear()}${calPad(now.getUTCMonth() + 1)}${calPad(now.getUTCDate())}T${calPad(now.getUTCHours())}${calPad(now.getUTCMinutes())}${calPad(now.getUTCSeconds())}Z`;
-  const uid = String(e.id || `${e.d}-${calTitle(e)}`).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120) + '@bay-shows';
   const link = calLink(e), loc = calLocation(e);
-  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Bay Shows//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH'];
-  if (!r.allDay) lines.push(...ICS_VTIMEZONE);
-  lines.push('BEGIN:VEVENT', 'UID:' + uid, 'DTSTAMP:' + stamp);
+  const lines = ['BEGIN:VEVENT', 'UID:' + calUid(e)];
+  if (stamp) lines.push('DTSTAMP:' + stamp);
   if (r.allDay) lines.push('DTSTART;VALUE=DATE:' + r.start, 'DTEND;VALUE=DATE:' + r.end);
   else lines.push(`DTSTART;TZID=${CAL_TZ}:${r.start}`, `DTEND;TZID=${CAL_TZ}:${r.end}`);
-  lines.push('SUMMARY:' + icsText(calTitle(e)));
+  lines.push('SUMMARY:' + icsText((e._cancelled ? 'CANCELLED: ' : '') + calTitle(e)));
+  if (e._cancelled) lines.push('STATUS:CANCELLED');
   if (loc) lines.push('LOCATION:' + icsText(loc));
   lines.push('DESCRIPTION:' + icsText(calDescription(e, tm)));
   if (link) lines.push('URL:' + link.replace(/[\r\n]/g, ''));
-  lines.push('END:VEVENT', 'END:VCALENDAR');
+  lines.push('END:VEVENT');
+  return lines;
+}
+function buildIcs(e, tm, nowMs) {
+  const r = calRange(e, tm);
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Bay Shows//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH'];
+  if (!r.allDay) lines.push(...ICS_VTIMEZONE);
+  lines.push(...veventLines(e, tm, calUtcStamp(nowMs)), 'END:VCALENDAR');
   return lines.map(icsFold).join('\r\n') + '\r\n';
+}
+// v19.9 subscribed calendar: one starred show as {u, d, v} for the Worker's
+// POST /cal, where v is the folded VEVENT (CRLF, no trailing newline).
+function subEvent(e, tm) {
+  return { u: calUid(e), d: String(e.d || ''), v: veventLines(e, tm, null).map(icsFold).join('\r\n') };
+}
+// Starred shows -> sorted, de-duplicated subEvents. `isStarred` and `timings`
+// are passed in so this block stays free of app state (and testable).
+function starredSubEvents(events, isStarred, timings) {
+  const byUid = new Map();
+  for (const e of events || []) {
+    if (!e || !e.d || !isStarred(e)) continue;
+    const s = subEvent(e, timings(e));
+    if (!byUid.has(s.u)) byUid.set(s.u, s);
+  }
+  return [...byUid.values()].sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : a.u < b.u ? -1 : a.u > b.u ? 1 : 0));
+}
+// FNV-1a over the pushed JSON: "has the starred calendar changed since the last push?"
+function calSig(s) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return (h >>> 0).toString(16) + ':' + s.length;
 }
 function icsFileName(e) {
   const base = calTitle(e).replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'show';
@@ -2569,7 +2613,90 @@ function buildShareText(savedEvents) {
 }
 
 // ── ShareModal ────────────────────────────────────────────────────
-function ShareModal({ events: savedEvents, onClose }) {
+// ── Starred shows calendar (v19.9) ───────────────────────────────
+// The Worker serves the starred shows as a subscribed calendar at a secret
+// link (/cal/<token>.ics). This device pushes the starred set to it whenever
+// it changes, but only once Subscribe was turned on here (CAL_SUB_KEY.on), so
+// two devices with different local stars don't take turns overwriting it.
+const CAL_API = WORKER_BASE + '/cal';
+const calApi = async (action, events) => {
+  const cur = lsGet(GDRIVE_AUTH_KEY, null);
+  const session = cur && cur.session;
+  if (!session) throw new Error('sign_in');
+  const body = { action };
+  if (events) body.events = events;
+  const resp = await fetch(CAL_API, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (resp.status === 401) throw new Error('sign_in');
+  if (!resp.ok) throw new Error('cal_' + resp.status);
+  return resp.json();
+};
+const webcalUrl = url => String(url || '').replace(/^https:\/\//, 'webcal://');
+const gcalSubscribeUrl = url => 'https://calendar.google.com/calendar/r?cid=' + encodeURIComponent(webcalUrl(url));
+
+function CalSubscribe({ driveUser, calSub, calBusy, calError, onEnable, onRotate, onDisable, onSignIn }) {
+  const [confirm, setConfirm] = useState(null);   // 'rotate' | 'disable'
+  const [copied, setCopied] = useState(false);
+  const box = { flexShrink: 0, marginBottom: '12px', padding: '10px 12px', border: '1px solid var(--border)', borderRadius: 'var(--radius)', background: 'var(--bg3)' };
+  const head = { fontSize: '9px', fontWeight: 700, letterSpacing: '0.12em', color: 'var(--text3)', textTransform: 'uppercase', marginBottom: '6px' };
+  const note = { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.5, marginTop: '6px' };
+  const btn = { ...S.actionBtn, fontSize: '11px', padding: '6px 9px', color: 'var(--text2)' };
+  const primary = { ...btn, background: 'var(--accent)', color: 'var(--bg)', borderColor: 'var(--accent)', fontWeight: 700 };
+  const row = { display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' };
+  const err = calError && React.createElement("div", { style: { ...note, color: 'var(--red)' } },
+    calError === 'sign_in' ? 'Sign in with Google again, then retry.' : 'Could not reach the calendar service (' + calError + ').');
+
+  if (!driveUser) {
+    return React.createElement("div", { style: box },
+      React.createElement("div", { style: head }, "Starred shows calendar"),
+      React.createElement("div", { style: row },
+        React.createElement("button", { style: btn, onClick: onSignIn }, "Sign in with Google"),
+        React.createElement("span", { style: { fontSize: '10px', color: 'var(--text3)' } }, "to subscribe to your starred shows")));
+  }
+  if (!calSub || !calSub.on || !calSub.url) {
+    return React.createElement("div", { style: box },
+      React.createElement("div", { style: head }, "Starred shows calendar"),
+      React.createElement("div", { style: row },
+        React.createElement("button", { style: { ...primary, opacity: calBusy ? 0.5 : 1 }, disabled: calBusy, onClick: onEnable },
+          calBusy ? 'Setting up…' : '📅 Subscribe to starred shows')),
+      React.createElement("div", { style: note }, "Your starred shows as a calendar that updates itself. It lives at a private link: anyone with the link can see it, and you can reset the link here."),
+      err);
+  }
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(calSub.url); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch {}
+  };
+  const when = calSub.at ? new Date(calSub.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : null;
+  return React.createElement("div", { style: box },
+    React.createElement("div", { style: head },
+      "Starred shows calendar",
+      React.createElement("span", { style: { fontWeight: 400, letterSpacing: '0.04em', textTransform: 'none', marginLeft: '6px' } },
+        calBusy ? '· syncing…' : `· ${calSub.count || 0} show${calSub.count === 1 ? '' : 's'}${when ? ' · synced ' + when : ''}`)),
+    confirm
+      ? React.createElement("div", null,
+          React.createElement("div", { style: { ...note, marginTop: 0, marginBottom: '6px', color: 'var(--text2)' } },
+            confirm === 'rotate'
+              ? 'Reset the link? The old link stops working at once: delete that subscription in your calendar app, then subscribe again with the new one.'
+              : 'Turn off the calendar? The link stops working and your calendar app will show it as unavailable.'),
+          React.createElement("div", { style: row },
+            React.createElement("button", { style: primary, onClick: () => { const c = confirm; setConfirm(null); (c === 'rotate' ? onRotate : onDisable)(); } },
+              confirm === 'rotate' ? 'Reset link' : 'Turn off'),
+            React.createElement("button", { style: btn, onClick: () => setConfirm(null) }, "Cancel")))
+      : React.createElement("div", null,
+          React.createElement("div", { style: row },
+            React.createElement("a", { href: webcalUrl(calSub.url), style: primary }, "📅 Add to Calendar"),
+            React.createElement("a", { href: gcalSubscribeUrl(calSub.url), target: '_blank', rel: 'noopener', style: btn }, "Google Calendar ↗"),
+            React.createElement("button", { style: btn, onClick: copy }, copied ? '✓ Copied' : 'Copy link')),
+          React.createElement("div", { style: { ...row, marginTop: '6px' } },
+            React.createElement("button", { style: { ...btn, fontSize: '10px', color: 'var(--text3)' }, onClick: () => setConfirm('rotate') }, "Reset link"),
+            React.createElement("button", { style: { ...btn, fontSize: '10px', color: 'var(--text3)' }, onClick: () => setConfirm('disable') }, "Turn off")),
+          React.createElement("div", { style: note }, "Starring or unstarring updates it. iPhone Calendar checks about hourly, Google Calendar can take up to a day. Past shows stay on it.")),
+    err);
+}
+
+function ShareModal({ events: savedEvents, onClose, calProps }) {
   const [copyState, setCopyState] = useState('idle');
 
   useEffect(() => {
@@ -2671,6 +2798,7 @@ function ShareModal({ events: savedEvents, onClose }) {
           disabled: savedEvents.length === 0,
         }, 'Open / Print ↗')
       ),
+      calProps && React.createElement(CalSubscribe, calProps),
       savedEvents.length === 0
         ? React.createElement("div", {
             style: { color: 'var(--text3)', fontSize: '12px', padding: '32px 0 16px', textAlign: 'center', letterSpacing: '0.06em', lineHeight: 2, flex: 1 }
@@ -3278,6 +3406,42 @@ function App() {
   const hideEvent    = id => { const next = { ...hidden, [id]: Date.now() }; setHidden(next); lsSet(HIDDEN_KEY, next); };
   const toggleDJ     = (id, val) => { const next = { ...djOverrides, [id]: val }; setDjOverrides(next); lsSet(DJ_OVERRIDE_KEY, next); };
 
+  // v19.9: starred shows calendar. Pushes when the starred set (or a starred
+  // show's details) changes, only on a device where Subscribe was turned on.
+  const [calSub, setCalSub] = useState(() => lsGet(CAL_SUB_KEY, null));
+  const [calBusy, setCalBusy] = useState(false);
+  const [calError, setCalError] = useState(null);
+  const saveCalSub = v => { setCalSub(v); if (v) lsSet(CAL_SUB_KEY, v); else { try { localStorage.removeItem(CAL_SUB_KEY); } catch {} } };
+  const calEvents = useMemo(
+    () => (allEvents.length ? starredSubEvents(allEvents, e => !!isTagged(e, tags, tagIndex), eventTimings) : null),
+    [allEvents, tags, tagIndex]);
+  const calEventsSig = useMemo(() => (calEvents ? calSig(JSON.stringify(calEvents)) : null), [calEvents]);
+  const calApplied = (res, sig) => {
+    setCalError(null);
+    if (!res || !res.enabled) { saveCalSub(null); return; }
+    saveCalSub({ on: true, url: res.url, sig: sig || null, count: res.count, at: Date.now() });
+  };
+  const calRun = async (action, withEvents) => {
+    setCalBusy(true);
+    try {
+      const sig = withEvents && calEvents ? calEventsSig : null;
+      calApplied(await calApi(action, withEvents && calEvents ? calEvents : undefined), sig);
+    } catch (e) { setCalError(e.message); }
+    finally { setCalBusy(false); }
+  };
+  const calEnable  = () => calRun('enable', true);
+  const calRotate  = () => calRun('rotate', true);
+  const calDisable = () => calRun('disable', false);
+  useEffect(() => {
+    if (!driveUser || !calSub || !calSub.on || !calEvents || calEventsSig === calSub.sig) return;
+    const t = setTimeout(async () => {
+      try {
+        calApplied(await calApi('push', calEvents), calEventsSig);
+      } catch (e) { setCalError(e.message); }
+    }, 2000);
+    return () => clearTimeout(t);
+  }, [driveUser, calSub && calSub.on, calSub && calSub.sig, calEventsSig]);
+
   const submitEdit = useCallback(async (event_id, fields) => {
     const now = Date.now();
     const ov = loadOverrides();
@@ -3616,6 +3780,7 @@ function App() {
     }),
     showShare && React.createElement(ShareModal, {
       events: filtered,
+      calProps: { driveUser, calSub, calBusy, calError, onEnable: calEnable, onRotate: calRotate, onDisable: calDisable, onSignIn: signInWithGoogle },
       onClose: () => setShowShare(false),
     }),
   );

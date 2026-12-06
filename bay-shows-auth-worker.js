@@ -10,6 +10,9 @@
  *   GET  /feed      — edge copy of the Apps Script feed (?part=v2 default, ?part=links)
  *   GET  /ics       — echoes an app-built VCALENDAR as text/calendar (add to calendar)
  *   PUT  /feed      — Apps Script pushes a new copy (Bearer FEED_PUSH_SECRET)
+ *   POST /cal       — the app pushes the caller's starred shows (Bearer session);
+ *                     also enable / rotate / disable / status of the secret link
+ *   GET  /cal/<token>.ics — subscribed calendar of those shows (the token is the auth)
  *
  * Security model:
  *   /callback creates an opaque per-browser session id (32 random bytes) and
@@ -33,7 +36,8 @@
  *
  * KV binding (Cloudflare dashboard → Worker → Settings → Bindings):
  *   BAY_SHOWS_KV          — KV namespace for PKCE state, sessions, refresh tokens,
- *                           and the feed copy (feed:v2, feed:links, feed:built:<part>)
+ *                           the feed copy (feed:v2, feed:links, feed:built:<part>),
+ *                           and starred-show calendars (cal:<sub>, caltok:<sha256(token)>)
  */
 
 const GOOGLE_AUTH_URL  = 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -461,6 +465,185 @@ function handleIcs(request) {
   });
 }
 
+// ── /cal: subscribed calendar of starred shows (PWA v19.9) ───────
+// Calendar apps can't sign in, so the feed is public at an unguessable URL
+// (/cal/<32 random bytes>.ics). Only the signed-in app (Bearer session) can
+// write it or change the link. Per Google account:
+//   cal:<sub>                 {token, events:[{u,d,v}], updated}
+//   caltok:<sha256(token)>    sub
+// The token sits in cal:<sub> in plain text so any of the person's devices can
+// show the link again; KV already holds refresh tokens, so a KV dump was
+// already game over.
+//
+// The app builds each VEVENT (same code as /ics) and pushes the whole starred
+// set whenever it changes. Past shows are kept even when a push leaves them
+// out, because the feed drops them after the date: the calendar keeps a
+// history of shows you starred. Unstarring a show after its date therefore
+// doesn't remove it.
+const CAL_MAX_BODY   = 1024 * 1024;
+const CAL_MAX_EVENTS = 400;
+const CAL_MAX_VEVENT = 8192;
+const CAL_KEEP_PAST_DAYS = 400;
+const CAL_TZ = 'America/Los_Angeles';
+const CAL_VEVENT_ALLOWED = new Set(['UID', 'DTSTART', 'DTEND', 'SUMMARY', 'LOCATION', 'DESCRIPTION', 'URL', 'STATUS']);
+const CAL_VTIMEZONE = [
+  'BEGIN:VTIMEZONE', 'TZID:America/Los_Angeles',
+  'BEGIN:DAYLIGHT', 'TZOFFSETFROM:-0800', 'TZOFFSETTO:-0700', 'TZNAME:PDT',
+  'DTSTART:19700308T020000', 'RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU', 'END:DAYLIGHT',
+  'BEGIN:STANDARD', 'TZOFFSETFROM:-0700', 'TZOFFSETTO:-0800', 'TZNAME:PST',
+  'DTSTART:19701101T020000', 'RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU', 'END:STANDARD',
+  'END:VTIMEZONE',
+];
+const calKey    = sub  => 'cal:' + sub;
+const calTokKey = hash => 'caltok:' + hash;
+const DATE_RE   = /^\d{4}-\d{2}-\d{2}$/;
+
+function laDate(ms, addDays) {
+  const d = new Date(ms + (addDays || 0) * 86400000);
+  return new Intl.DateTimeFormat('en-CA', { timeZone: CAL_TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+}
+
+function calUrl(token) { return WORKER_BASE + '/cal/' + token + '.ics'; }
+
+// One pushed show: a single VEVENT whose UID matches `u`, allowed properties only.
+function validSubEvent(x) {
+  if (!x || typeof x !== 'object') return false;
+  const { u, d, v } = x;
+  if (typeof u !== 'string' || !/^[A-Za-z0-9._@-]{1,160}$/.test(u)) return false;
+  if (typeof d !== 'string' || !DATE_RE.test(d)) return false;
+  if (typeof v !== 'string' || !v || v.length > CAL_MAX_VEVENT) return false;
+  if (/\r(?!\n)|[^\r]\n/.test(v)) return false;                 // CRLF only
+  const lines = v.replace(/\r\n[ \t]/g, '').split('\r\n');
+  if (lines[0] !== 'BEGIN:VEVENT' || lines[lines.length - 1] !== 'END:VEVENT') return false;
+  let uid = 0;
+  for (let i = 1; i < lines.length - 1; i++) {
+    const l = lines[i];
+    const name = l.split(/[;:]/, 1)[0].toUpperCase();
+    if (!CAL_VEVENT_ALLOWED.has(name) || l.indexOf(':') < 0) return false;
+    if (name === 'UID') { if (l !== 'UID:' + u) return false; uid++; }
+  }
+  return uid === 1;
+}
+
+async function readCal(env, sub) {
+  const raw = await env.BAY_SHOWS_KV.get(calKey(sub));
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+async function writeCal(env, sub, cal) {
+  await env.BAY_SHOWS_KV.put(calKey(sub), JSON.stringify(cal));
+}
+
+function calStatus(cal) {
+  if (!cal || !cal.token) return { enabled: false };
+  return { enabled: true, url: calUrl(cal.token), count: (cal.events || []).length, updated: cal.updated || null };
+}
+
+// New push + past shows from the previous copy that the push left out.
+function mergeCalEvents(prev, pushed, nowMs) {
+  const today = laDate(nowMs), oldest = laDate(nowMs, -CAL_KEEP_PAST_DAYS);
+  const seen = new Set(pushed.map(e => e.u));
+  const kept = (prev || []).filter(e => e && e.d < today && e.d >= oldest && !seen.has(e.u));
+  const all = pushed.concat(kept).sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : 0));
+  // Over the cap, drop the oldest first.
+  return all.length > CAL_MAX_EVENTS ? all.slice(all.length - CAL_MAX_EVENTS) : all;
+}
+
+async function newCalToken(env, sub, cal) {
+  if (cal && cal.token) await env.BAY_SHOWS_KV.delete(calTokKey(await sha256hex(cal.token)));
+  const token = newSessionId();
+  await env.BAY_SHOWS_KV.put(calTokKey(await sha256hex(token)), sub);
+  return token;
+}
+
+async function handleCalPost(request, env) {
+  const sess = await lookupSession(request, env);
+  if (!sess || !sess.sub) return json({ error: 'invalid_session' }, 401);
+
+  const declared = Number(request.headers.get('Content-Length') || 0);
+  if (declared > CAL_MAX_BODY) return json({ error: 'too_large' }, 413);
+  const text = await request.text();
+  if (text.length > CAL_MAX_BODY) return json({ error: 'too_large' }, 413);
+  let body;
+  try { body = JSON.parse(text); } catch { return json({ error: 'bad_json' }, 400); }
+  const action = body && body.action;
+
+  let pushed = null;
+  if (body && body.events !== undefined) {
+    if (!Array.isArray(body.events) || body.events.length > CAL_MAX_EVENTS) return json({ error: 'bad_events' }, 400);
+    if (!body.events.every(validSubEvent)) return json({ error: 'bad_events' }, 400);
+    pushed = body.events.map(({ u, d, v }) => ({ u, d, v }));
+  }
+
+  const sub = sess.sub;
+  let cal = await readCal(env, sub);
+  const now = Date.now();
+
+  switch (action) {
+    case 'status':
+      return json(calStatus(cal), 200);
+    case 'disable':
+      if (cal && cal.token) await env.BAY_SHOWS_KV.delete(calTokKey(await sha256hex(cal.token)));
+      await env.BAY_SHOWS_KV.delete(calKey(sub));
+      return json({ enabled: false }, 200);
+    case 'enable':
+    case 'rotate': {
+      if (!cal) cal = { events: [] };
+      if (!cal.token || action === 'rotate') cal.token = await newCalToken(env, sub, cal);
+      if (pushed) { cal.events = mergeCalEvents(cal.events, pushed, now); cal.updated = new Date(now).toISOString(); }
+      await writeCal(env, sub, cal);
+      return json(calStatus(cal), 200);
+    }
+    case 'push':
+      // Turned off (here or on another device): tell the app to stop pushing.
+      if (!cal || !cal.token) return json({ enabled: false }, 200);
+      if (!pushed) return json({ error: 'bad_events' }, 400);
+      cal.events = mergeCalEvents(cal.events, pushed, now);
+      cal.updated = new Date(now).toISOString();
+      await writeCal(env, sub, cal);
+      return json(calStatus(cal), 200);
+    default:
+      return json({ error: 'bad_action' }, 400);
+  }
+}
+
+function buildCalendar(cal) {
+  const stamp = String(cal.updated || new Date(0).toISOString()).replace(/[-:]/g, '').replace(/\.\d+/, '');
+  const head = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Bay Shows//Starred//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
+    'X-WR-CALNAME:Bay Shows ★', 'NAME:Bay Shows ★', 'X-WR-TIMEZONE:' + CAL_TZ,
+    'X-WR-CALDESC:Shows you starred in Bay Shows',
+    'REFRESH-INTERVAL;VALUE=DURATION:PT1H', 'X-PUBLISHED-TTL:PT1H',
+    ...CAL_VTIMEZONE,
+  ];
+  // DTSTAMP goes right after BEGIN:VEVENT (property order is free; the UID
+  // line may be folded, BEGIN:VEVENT never is).
+  const events = (cal.events || []).map(e => e.v.replace(/^BEGIN:VEVENT\r\n/, 'BEGIN:VEVENT\r\nDTSTAMP:' + stamp + '\r\n'));
+  return head.join('\r\n') + '\r\n' + (events.length ? events.join('\r\n') + '\r\n' : '') + 'END:VCALENDAR\r\n';
+}
+
+async function handleCalGet(request, env, token) {
+  const notFound = () => new Response('Calendar not found', { status: 404, headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' } });
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return notFound();
+  const sub = await env.BAY_SHOWS_KV.get(calTokKey(await sha256hex(token)));
+  if (!sub) return notFound();
+  const cal = await readCal(env, sub);
+  if (!cal || cal.token !== token) return notFound();
+  const body = buildCalendar(cal);
+  return new Response(request.method === 'HEAD' ? null : body, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/calendar; charset=utf-8',
+      'Content-Disposition': 'inline; filename="bay-shows-starred.ics"',
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'private, max-age=300',
+      'Referrer-Policy': 'no-referrer',
+      'X-Robots-Tag': 'noindex',
+    },
+  });
+}
+
 // ── Main fetch handler (ES module format) ────────────────────────
 
 export default {
@@ -469,6 +652,12 @@ export default {
     const pathname = url.pathname;
 
     if (pathname === '/ics') return handleIcs(request);
+
+    const calGet = pathname.match(/^\/cal\/([^/]+)\.ics$/);
+    if (calGet) {
+      if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'method_not_allowed' }, 405);
+      return handleCalGet(request, env, calGet[1]);
+    }
 
     if (pathname === '/feed') {
       if (request.method === 'GET' || request.method === 'HEAD') return handleFeedGet(request, env, ctx);
@@ -484,11 +673,12 @@ export default {
     if (pathname === '/auth')     return handleAuth(request, env);
     if (pathname === '/callback') return handleCallback(request, env);
 
-    if (pathname === '/refresh' || pathname === '/logout') {
+    if (pathname === '/refresh' || pathname === '/logout' || pathname === '/cal') {
       if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
       // Not the security boundary (a script can forge Origin). The session is.
       // This just stops other websites from driving these endpoints.
       if (request.headers.get('Origin') !== APP_ORIGIN) return json({ error: 'bad_origin' }, 403);
+      if (pathname === '/cal') return handleCalPost(request, env);
       return pathname === '/refresh' ? handleRefresh(request, env) : handleLogout(request, env);
     }
 

@@ -106,6 +106,16 @@ public data), CORS-limited to the app's origin; `PUT /feed` needs
 a push older than the stored copy. The Worker never parses the body (the free
 plan's 10 ms CPU limit). KV keys: `feed:v2`, `feed:links`, `feed:built:<part>`.
 
+Starred shows calendar (PWA v19.9): `POST /cal` (session Bearer, app origin)
+takes `{action: enable|push|rotate|disable|status, events}` where each event is
+`{u: UID, d: YYYY-MM-DD, v: folded VEVENT}` built by the app's ICS code; the
+Worker checks every VEVENT against a property allowlist. `GET /cal/<token>.ics`
+serves the calendar with no auth: the 43-char random token is the secret, and
+`rotate` replaces it. Past shows a push leaves out are kept (up to 400 days),
+so the calendar keeps a history. KV keys: `cal:<google sub>` (token, events,
+updated) and `caltok:<sha256(token)>` (sub). Uses the existing `BAY_SHOWS_KV`
+binding; no new secrets.
+
 ## Working on it
 
 **Front end:** edit on a branch, open a PR, merge. Pages redeploys `main`.
