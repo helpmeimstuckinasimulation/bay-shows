@@ -118,6 +118,11 @@ serves the calendar with no auth: the 43-char random token is the secret, and
 `cal:<google sub>` (token, items, updated) and `caltok:<sha256(token)>` (sub).
 Uses the existing `BAY_SHOWS_KV` binding; no new secrets.
 
+Star sync (PWA v19.9) uses the same rule in the app: stars (`bay_shows_tags.json`,
+`{id: starred-at ms}`, unchanged so older app versions still read it) and unstars
+(`bay_shows_unstarred.json`, `{id: {t, d}}`) are merged per show with Drive on
+open, on return after a minute away, and shortly after each star or unstar.
+
 ## Working on it
 
 **Front end:** edit on a branch, open a PR, merge. Pages redeploys `main`.
