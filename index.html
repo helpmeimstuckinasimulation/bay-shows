@@ -53,7 +53,14 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.9
+// BAY SHOWS PWA  v19.10
+//
+// Changes vs v19.9:
+//   - Star sync hardening: Drive reads/writes that fail now throw (an error
+//     body was being merged in as stars, and failed writes looked like
+//     success); reads skip the HTTP cache; star state after a sync and on
+//     each tap comes from localStorage, so a sync can't roll back a tap made
+//     while it was running.
 //
 // Changes vs v19.8:
 //   - Starred shows calendar: in the share sheet (↑), "Subscribe to starred
@@ -313,6 +320,7 @@ const openAuthTab = () => new Promise((resolve, reject) => {
   }
 });
 
+// DRIVE_IO_BEGIN (tested by apps-script/test/starsync.test.js)
 async function driveFileId(token, filename) {
   if (_driveFileIds[filename]) return _driveFileIds[filename];
   const q = encodeURIComponent(`name='${filename}' and trashed=false`);
@@ -320,6 +328,7 @@ async function driveFileId(token, filename) {
     `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
+  if (!r.ok) throw new Error(`drive_list_${r.status}`);
   const data = await r.json();
   if (data.files && data.files.length > 0) {
     _driveFileIds[filename] = data.files[0].id;
@@ -331,20 +340,29 @@ async function driveFileId(token, filename) {
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: filename, mimeType: 'application/json' })
   });
+  if (!cr.ok) throw new Error(`drive_create_${cr.status}`);
   const file = await cr.json();
   _driveFileIds[filename] = file.id;
   _saveFileIdCache();
   return file.id;
 }
 
+// v19.9: a failed read throws instead of being taken as file content (an error
+// body like {"error": ...} used to be merged in as data), and never comes from
+// the HTTP cache. Empty file = null.
 async function driveRead(token, filename) {
   const fileId = await driveFileId(token, filename);
   const r = await fetch(
     `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`,
-    { headers: { Authorization: `Bearer ${token}` } }
+    { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }
   );
-  if (r.status === 204 || r.headers.get('content-length') === '0') return null;
-  try { return await r.json(); } catch { return null; }
+  if (r.status === 404) { delete _driveFileIds[filename]; _saveFileIdCache(); }
+  if (!r.ok) throw new Error(`drive_read_${r.status}`);
+  const text = await r.text();
+  if (!text.trim()) return null;
+  let data;
+  try { data = JSON.parse(text); } catch { return null; }
+  return data && typeof data === 'object' && !Array.isArray(data) ? data : null;
 }
 
 async function driveWrite(token, filename, obj, opts = {}) {
@@ -352,10 +370,12 @@ async function driveWrite(token, filename, obj, opts = {}) {
   const form = new FormData();
   form.append('metadata', new Blob([JSON.stringify({ mimeType: 'application/json' })], { type: 'application/json' }));
   form.append('file', new Blob([JSON.stringify(obj)], { type: 'application/json' }));
-  await fetch(
+  const r = await fetch(
     `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=multipart`,
     { method: 'PATCH', headers: { Authorization: `Bearer ${token}` }, body: form, keepalive: !!opts.keepalive }
   );
+  // v19.9: a failed write is an error, not a silent success.
+  if (!r.ok) throw new Error(`drive_write_${r.status}`);
 }
 
 // v19.7: merge the last-visit marker with Drive's copy (newest wins) and write
@@ -405,6 +425,8 @@ function syncStarsWithDrive(token) {
   _starSyncChain = p.catch(() => {});
   return p;
 }
+
+// DRIVE_IO_END
 
 // STARS_BEGIN: star sync between devices (v19.9; tested by apps-script/test/stars.test.js)
 // Stars are {tagId: starred-at ms}; unstars are {tagId: {t: unstarred-at ms, d: show date}}.
@@ -3062,7 +3084,9 @@ function App() {
 
   // v19.9: star sync. Applies a Drive merge to state; then a debounced sync
   // after each star/unstar, plus syncs on open and on return to the app.
-  const applyStarSync = useCallback(r => { setTags(r.stars); setUnstarred(r.unstars); return r; }, []);
+  // State comes from localStorage, not the sync result: a star tapped while the
+  // Drive writes were in flight is already saved there and must not be rolled back.
+  const applyStarSync = useCallback(r => { setTags(lsGet(TAGS_KEY, {})); setUnstarred(lsGet(UNSTARRED_KEY, {})); return r; }, []);
   const syncStars = useCallback(async (tok) => {
     const token = tok || await getOrRefreshToken();
     if (!token) return null;
@@ -3511,9 +3535,11 @@ function App() {
     setTimeout(() => { const el = dayRefs.current[dayKey]; if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 50);
   };
 
+  // Reads the saved stars, not React state, so a sync that landed since the
+  // last render can't be overwritten by a stale copy.
   const toggleTag    = id => {
-    const next = { ...tags };
-    const un = { ...unstarred };
+    const next = { ...lsGet(TAGS_KEY, {}) };
+    const un = { ...lsGet(UNSTARRED_KEY, {}) };
     if (next[id]) {
       delete next[id];
       const ev = allEvents.find(e => e.id === id);
