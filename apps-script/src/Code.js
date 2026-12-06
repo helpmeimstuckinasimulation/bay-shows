@@ -1,5 +1,15 @@
 /**
- * bay_shows_builder.gs  v2.33
+ * bay_shows_builder.gs  v2.34
+ *
+ * CHANGES IN v2.34:
+ *   - Events carry `fs`, the ISO time of the build that first saw them (stored in
+ *     bay_shows_meta), for the PWA's "new since last visit". Entries made before
+ *     v2.34 have no fs and are never shown as new. If the meta doc loads empty
+ *     while the build has events (missing or unparseable doc), new entries get no
+ *     fs, so a lost meta doc can't flag the whole feed as new.
+ *   - Meta entries record `ls` (last build that saw them) and are pruned on it.
+ *     Before, pruning used dm/da, so a show listed unchanged for 60+ days (long
+ *     announcement lead) was pruned and re-added with a fresh da.
  *
  * CHANGES IN v2.33:
  *   - Edge push trims FEED_PUSH_SECRET and logs a hint on 401 (secrets differ)
@@ -124,7 +134,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.33';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.34';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1115,7 +1125,12 @@ function buildBayShows() {
                              .concat(eventimRaw)
                              .concat(diceRaw)
                              .concat(sjzEvents);
-  const merged      = mergeEvents(rlRaw, hzAll, today, meta, allVenueRaw, communityRaw);
+  // v2.34: first-seen stamp for entries this build adds. None when the meta doc
+  // came back empty (missing/corrupt): every event would look brand new.
+  const metaWasEmpty = Object.keys(meta.events).length === 0;
+  const fsStamp      = metaWasEmpty ? null : new Date(buildStartMs).toISOString();
+  if (metaWasEmpty) Logger.log('buildBayShows: meta doc empty; new entries get no first-seen stamp this build');
+  const merged      = mergeEvents(rlRaw, hzAll, today, meta, allVenueRaw, communityRaw, fsStamp);
   Logger.log('Merged: ' + merged.length + ' events');
 
   // 6. Persist metadata + recurring store
@@ -1269,9 +1284,9 @@ function buildVenuesMeta(venueRegistry){var meta={};Object.keys(venueRegistry).f
 // Only change vs v2.24: venue-source events (TM/SG/EB/Eventim/Dice/…) are now also
 // dropped when a 19hz event exists for the same date|venue|first-act. Without this,
 // adding Castro to TM_VENUES duplicates the 19hz-sourced Castro shows (STS9 etc.).
-function mergeEvents(rlRaw,hzRaw,today,meta,allVenueRaw,communityRaw){
+function mergeEvents(rlRaw,hzRaw,today,meta,allVenueRaw,communityRaw,fsStamp){
   const rlIndex={};
-  rlRaw.forEach(function(ev){rlIndex[ev.date+'|'+venueSlug(ev.venue)]=ev;updateMeta(meta,metaKey('rl',ev),ev,today);});
+  rlRaw.forEach(function(ev){rlIndex[ev.date+'|'+venueSlug(ev.venue)]=ev;updateMeta(meta,metaKey('rl',ev),ev,today,fsStamp);});
   const out=rlRaw.slice();
   var hzIndex={};
   hzRaw.forEach(function(ev){
@@ -1286,7 +1301,7 @@ function mergeEvents(rlRaw,hzRaw,today,meta,allVenueRaw,communityRaw){
       if(!rlEv._hzPromoter&&(ev.promoter||ev.area))rlEv._hzPromoter=ev.promoter||ev.area;
       if(!rlEv._hzTags&&parsed.genres&&parsed.genres.length)rlEv._hzTags=parsed.genres;
     }
-    updateMeta(meta,metaKey('hz',ev),ev,today);
+    updateMeta(meta,metaKey('hz',ev),ev,today,fsStamp);
   });
   var venueIndex={},hzDupes=0;
   function addVenueEvent(ev){
@@ -1294,7 +1309,7 @@ function mergeEvents(rlRaw,hzRaw,today,meta,allVenueRaw,communityRaw){
     if(rlIndex[ev.date+'|'+venueSlug(ev.venue)])return;
     if(hzIndex[key]){hzDupes++;return;}
     if(venueIndex[key])return;
-    venueIndex[key]=true;updateMeta(meta,metaKey('rl',ev),ev,today);out.push(ev);
+    venueIndex[key]=true;updateMeta(meta,metaKey('rl',ev),ev,today,fsStamp);out.push(ev);
   }
   (allVenueRaw||[]).forEach(addVenueEvent);
   if(hzDupes)Logger.log('mergeEvents: '+hzDupes+' venue-source events dropped as 19hz duplicates');
@@ -1310,7 +1325,7 @@ function mergeEvents(rlRaw,hzRaw,today,meta,allVenueRaw,communityRaw){
     if(allIndex[ev.date+'|'+vSlug])return;
     var key=ev.date+'|'+vSlug+'|'+bSlug;
     if(allIndex[key])return;
-    allIndex[key]=true;updateMeta(meta,'comm|'+ev.date+'|'+vSlug+'|'+bSlug,ev,today);out.push(ev);
+    allIndex[key]=true;updateMeta(meta,'comm|'+ev.date+'|'+vSlug+'|'+bSlug,ev,today,fsStamp);out.push(ev);
   });
   assignEventIds(out);
   return out;
@@ -1324,7 +1339,9 @@ function eventId(source, date, venue, firstBand, needsTiebreaker) {
 }
 
 function metaKey(source,ev){if(source==='rl'){const fb=(ev.bands&&ev.bands[0])?ev.bands[0]:'';return'rl|'+ev.date+'|'+venueSlug(ev.venue)+'|'+slug(fb).substring(0,20);}return'hz|'+ev.date+'|'+slug(ev.title).substring(0,40);}
-function updateMeta(meta,key,ev,today){const fp=JSON.stringify(ev).substring(0,200);if(!meta.events[key]){meta.events[key]={da:today,dm:today,fp:fp};}else if(meta.events[key].fp!==fp){meta.events[key].dm=today;meta.events[key].fp=fp;}}
+// v2.34: fs = first-seen build time (ISO; absent for pre-v2.34 entries or when
+// fsStamp is null), ls = last build date that saw the entry (pruning key).
+function updateMeta(meta,key,ev,today,fsStamp){const fp=JSON.stringify(ev).substring(0,200);const m=meta.events[key];if(!m){meta.events[key]={da:today,dm:today,fp:fp,ls:today};if(fsStamp)meta.events[key].fs=fsStamp;return;}m.ls=today;if(m.fp!==fp){m.dm=today;m.fp=fp;}}
 
 // ─── buildEventLinks ─────────────────────────────────────────────────────────
 // NEW: Routes a raw URL to the correct structured slot based on source and
@@ -1585,7 +1602,7 @@ var finalPrice = priceRef.value || price;
   var rawTitle = isHz ? (ev.title || '') : artists.join(' · ');
   var et = inferEventType(rawTitle, artists, venue, ev);
 
-  return{id:id,d:date,v:venue,c:city,r: (lookupVenueMeta(venue, venueRegistry).region) || cityToRegion(city),p:finalPrice,t:time,t_show:t_show,te:timeEnd,age:age,et:et,so:false,pit:false,a:artists.length?artists:[''],g:inferGenres(dedupedTags,venue,artists,mbCache||{},venueRegistry||{},overrides||{},taxonomy||SG2G),s:source,sg:finalSg,lk:flatLk,ln:ln,pr:pr,links:Object.keys(links).length?links:undefined,n:[],da:mentry.da||null,dm:mentry.dm||null,rec:!!ev._recurring,dj:!!(ev._ebIsDJ),community:isCommunity||false,submittedBy:isCommunity?(ev._submittedBy||''):undefined,_pending:isCommunity?(ev._pending||false):undefined,maps_url: ev.maps_url || '',...lookupVenueMeta(venue,venueRegistry)};}
+  return{id:id,d:date,v:venue,c:city,r: (lookupVenueMeta(venue, venueRegistry).region) || cityToRegion(city),p:finalPrice,t:time,t_show:t_show,te:timeEnd,age:age,et:et,so:false,pit:false,a:artists.length?artists:[''],g:inferGenres(dedupedTags,venue,artists,mbCache||{},venueRegistry||{},overrides||{},taxonomy||SG2G),s:source,sg:finalSg,lk:flatLk,ln:ln,pr:pr,links:Object.keys(links).length?links:undefined,n:[],da:mentry.da||null,dm:mentry.dm||null,fs:mentry.fs||undefined,rec:!!ev._recurring,dj:!!(ev._ebIsDJ),community:isCommunity||false,submittedBy:isCommunity?(ev._submittedBy||''):undefined,_pending:isCommunity?(ev._pending||false):undefined,maps_url: ev.maps_url || '',...lookupVenueMeta(venue,venueRegistry)};}
 
 // ─── MB-derived subgenre ──────────────────────────────────────────────────────
 var TAG_TO_SUBGENRE={'soul':'R&B/Soul','r&b':'R&B/Soul','rnb':'R&B/Soul','neo soul':'R&B/Soul','neo-soul':'R&B/Soul','contemporary r&b':'R&B/Soul','alternative r&b':'R&B/Soul','motown':'R&B/Soul','quiet storm':'R&B/Soul','smooth soul':'R&B/Soul','blue-eyed soul':'R&B/Soul','pop soul':'R&B/Soul','psychedelic soul':'R&B/Soul','northern soul':'R&B/Soul','southern soul':'R&B/Soul','deep soul':'R&B/Soul','memphis soul':'R&B/Soul','chicago soul':'R&B/Soul','new jack swing':'R&B/Soul','funk soul':'R&B/Soul','hip hop soul':'R&B/Soul','trap soul':'R&B/Soul','doo-wop':'R&B/Soul','r&b/soul':'R&B/Soul','soul music':'R&B/Soul','retro-soul':'R&B/Soul','electro-soul':'R&B/Soul','british soul':'R&B/Soul','jazz':'Jazz','bebop':'Jazz','fusion':'Jazz','smooth jazz':'Jazz','free jazz':'Jazz','latin jazz':'Jazz','acid jazz':'Jazz','hard bop':'Jazz','contemporary jazz':'Jazz','modal jazz':'Jazz','cool jazz':'Jazz','swing':'Jazz','big band':'Jazz','jazz fusion':'Jazz','gospel':'Gospel','blues':'Blues','electric blues':'Blues','chicago blues':'Blues','delta blues':'Blues','hip hop':'Hip-Hop','hip-hop':'Hip-Hop','rap':'Hip-Hop','boom bap':'Hip-Hop','alternative hip hop':'Hip-Hop','conscious hip hop':'Hip-Hop','east coast hip hop':'Hip-Hop','west coast hip hop':'Hip-Hop','southern hip hop':'Hip-Hop','underground hip hop':'Hip-Hop','reggae':'Reggae/Dancehall','dancehall':'Reggae/Dancehall','roots reggae':'Reggae/Dancehall','lovers rock':'Reggae/Dancehall','conscious reggae':'Reggae/Dancehall','dub':'Dub','ska':'Ska','punk':'Punk','hardcore':'Hardcore','post-punk':'Post-punk/Goth Rock','emo':'Post-Hardcore/Emo','post-hardcore':'Post-Hardcore/Emo','metal':'Prog/Power Metal','black metal':'Black/Death Metal','death metal':'Black/Death Metal','doom':'Doom/Sludge/Stoner','thrash':'Thrash','metalcore':'Metalcore/Deathcore','folk':'Folk','country':'Americana/Country','americana':'Americana/Country','bluegrass':'Bluegrass/Roots','singer-songwriter':'Singer-Songwriter','house':'House','techno':'Techno','trance':'Trance/Hard Dance','dubstep':'Bass','drum and bass':'Bass','disco':'Disco/Funk','funk':'Disco/Funk','synthpop':'Synthwave/EBM','new wave':'Synthwave/EBM','cumbia':'Cumbia','salsa':'Cumbia','reggaeton':'Reggaeton/Perreo'};
@@ -3162,7 +3179,7 @@ function pruneAndSaveMeta(meta) {
   var before = Object.keys(meta.events).length, pruned = 0;
   Object.keys(meta.events).forEach(function(k) {
     var entry = meta.events[k];
-    var lastSeen = entry.dm || entry.da || '2000-01-01';
+    var lastSeen = entry.ls || entry.dm || entry.da || '2000-01-01';
     if (lastSeen < cutoff) { delete meta.events[k]; pruned++; }
   });
   Logger.log('pruneAndSaveMeta: ' + before + ' → ' + Object.keys(meta.events).length +
