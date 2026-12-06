@@ -8,6 +8,7 @@
  *   POST /refresh   — mints a new access token for the caller's session
  *   POST /logout    — revokes the caller's session
  *   GET  /feed      — edge copy of the Apps Script feed (?part=v2 default, ?part=links)
+ *   GET  /ics       — echoes an app-built VCALENDAR as text/calendar (add to calendar)
  *   PUT  /feed      — Apps Script pushes a new copy (Bearer FEED_PUSH_SECRET)
  *
  * Security model:
@@ -403,12 +404,71 @@ async function handleFeedPut(request, env) {
   return json({ ok: true, part, built_at: builtAt, chars: body.length }, 200);
 }
 
+// ── /ics: add-to-calendar file (PWA v19.8) ───────────────────────
+// The app builds the VCALENDAR itself and sends it here base64url-encoded; this
+// just returns it as text/calendar. iOS Safari (including home-screen web apps)
+// only offers "Add to Calendar" for a real https text/calendar response, not for
+// blob:/data: URLs. Stateless; the content is checked to be a single small
+// VEVENT calendar so this can't serve arbitrary files.
+const ICS_MAX_BYTES = 8192;
+const ICS_ALLOWED = new Set([
+  'BEGIN', 'END', 'VERSION', 'PRODID', 'CALSCALE', 'METHOD', 'UID', 'DTSTAMP', 'DTSTART', 'DTEND',
+  'SUMMARY', 'LOCATION', 'DESCRIPTION', 'URL', 'TZID', 'TZOFFSETFROM', 'TZOFFSETTO', 'TZNAME', 'RRULE',
+]);
+
+function decodeB64url(s) {
+  if (!/^[A-Za-z0-9_-]+$/.test(s)) return null;
+  try {
+    const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
+    const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch (_) {
+    return null;
+  }
+}
+
+function validIcs(text) {
+  if (!text || text.length > ICS_MAX_BYTES) return false;
+  const lines = text.replace(/\r\n[ \t]/g, '').split(/\r?\n/).filter(l => l !== '');
+  if (lines[0] !== 'BEGIN:VCALENDAR' || lines[lines.length - 1] !== 'END:VCALENDAR') return false;
+  let events = 0;
+  for (const l of lines) {
+    const name = l.split(/[;:]/, 1)[0].toUpperCase();
+    if (!ICS_ALLOWED.has(name) || l.indexOf(':') < 0) return false;
+    if (l === 'BEGIN:VEVENT') events++;
+    if (name === 'BEGIN' || name === 'END') {
+      if (!/^(BEGIN|END):(VCALENDAR|VEVENT|VTIMEZONE|DAYLIGHT|STANDARD)$/.test(l)) return false;
+    }
+  }
+  return events === 1;
+}
+
+function handleIcs(request) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'method_not_allowed' }, 405);
+  const url = new URL(request.url);
+  const text = decodeB64url(url.searchParams.get('d') || '');
+  if (!validIcs(text)) return new Response('Bad calendar data', { status: 400, headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' } });
+  const name = (url.searchParams.get('f') || 'show.ics').replace(/[^A-Za-z0-9._-]/g, '').slice(0, 80);
+  const file = /\.ics$/i.test(name) ? name : 'show.ics';
+  return new Response(request.method === 'HEAD' ? null : text, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/calendar; charset=utf-8',
+      'Content-Disposition': `attachment; filename="${file}"`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'public, max-age=86400',
+    },
+  });
+}
+
 // ── Main fetch handler (ES module format) ────────────────────────
 
 export default {
   async fetch(request, env, ctx) {
     const url      = new URL(request.url);
     const pathname = url.pathname;
+
+    if (pathname === '/ics') return handleIcs(request);
 
     if (pathname === '/feed') {
       if (request.method === 'GET' || request.method === 'HEAD') return handleFeedGet(request, env, ctx);
