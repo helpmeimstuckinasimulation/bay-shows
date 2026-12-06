@@ -3,8 +3,8 @@
 // Bump on every app release (index.html "BAY SHOWS PWA vX"): the app shell is
 // served cache-first, so an unchanged sw.js leaves installed apps on the old
 // index.html. apps-script/test/sw-version.test.js checks the two match.
-const APP_VERSION   = '19.9';
-const CACHE_VERSION = 'bay-shows-v15';
+const APP_VERSION   = '19.10';
+const CACHE_VERSION = 'bay-shows-v16';
 const DATA_CACHE = 'bay-shows-data-v1';
 
 // Base path matches GitHub Pages deployment at /bay-shows/
