@@ -139,7 +139,7 @@ function dedupeShadowSheet_() {
 // Called by buildBayShows after the feed is written.
 function logDedupeShadowAfterBuild_(raws, outs, today, buildStartMs) {
   try {
-    if (PropertiesService.getScriptProperties().getProperty('DEDUPE_SHADOW_OFF')) return;
+    if (PropertiesService.getScriptProperties().getProperty('DEDUPE_SHADOW_OFF')) return null;
     var pairs = dedupeShadowPairs_(raws, outs, today);
     var sheet = dedupeShadowSheet_();
     var last = sheet.getLastRow();
@@ -153,7 +153,9 @@ function logDedupeShadowAfterBuild_(raws, outs, today, buildStartMs) {
     if (f.appends.length) sheet.getRange(last + 1, 1, f.appends.length, DEDUPE_SHADOW_AUTO_COLS).setValues(f.appends);
     Logger.log('dedupeShadow: ' + pairs.length + ' same-venue/same-time pairs with no shared names (' +
                f.appends.length + ' new, ' + f.changed.length + ' seen before); nothing merged');
+    return pairs.length;   // v2.43: trended in the weekly source health email
   } catch (e) {
     Logger.log('dedupeShadow failed (build unaffected): ' + e);
+    return null;
   }
 }
