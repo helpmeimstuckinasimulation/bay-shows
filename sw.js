@@ -3,9 +3,14 @@
 // Bump on every app release (index.html "BAY SHOWS PWA vX"): the app shell is
 // served cache-first, so an unchanged sw.js leaves installed apps on the old
 // index.html. apps-script/test/sw-version.test.js checks the two match.
-const APP_VERSION   = '19.12';
-const CACHE_VERSION = 'bay-shows-v19';
+const APP_VERSION   = '19.13';
+const CACHE_VERSION = 'bay-shows-v20';
 const DATA_CACHE = 'bay-shows-data-v1';
+// Map library + OpenFreeMap tiles/fonts/sprites (v19.13). Kept across app
+// releases so a new CACHE_VERSION doesn't re-download ~1 MB of MapLibre, and
+// trimmed to MAP_CACHE_MAX entries (oldest first).
+const MAP_CACHE = 'bay-shows-map-v1';
+const MAP_CACHE_MAX = 3000;
 
 // Base path matches GitHub Pages deployment at /bay-shows/
 const BASE = '/bay-shows';
@@ -43,7 +48,7 @@ event.waitUntil(
 caches.keys().then((keys) =>
 Promise.all(
 keys
-.filter((k) => k !== CACHE_VERSION && k !== DATA_CACHE)
+.filter((k) => k !== CACHE_VERSION && k !== DATA_CACHE && k !== MAP_CACHE)
 .map((k) => caches.delete(k))
 )
 ).then(() => self.clients.claim())
@@ -83,6 +88,16 @@ return response;
 })
 .catch(() => caches.match(event.request))
 );
+return;
+}
+
+// Map (v19.13). Style JSON and the TileJSON (/planet) point at the current
+// dated tile set, so they go network-first; tiles, fonts, sprites and the
+// versioned MapLibre build are immutable, so cache-first. Only what the user
+// has looked at gets cached (no prefetching).
+if (url.hostname === 'tiles.openfreemap.org' || (url.hostname === 'unpkg.com' && url.pathname.startsWith('/maplibre-gl@'))) {
+const live = url.hostname === 'tiles.openfreemap.org' && (url.pathname.startsWith('/styles/') || url.pathname === '/planet' || url.pathname === '/planet/');
+event.respondWith(live ? mapNetworkFirst(event.request) : mapCacheFirst(event.request));
 return;
 }
 
@@ -143,3 +158,30 @@ event.ports[0] && event.ports[0].postMessage({ cleared: true });
 });
 }
 });
+
+// ── Map cache helpers (v19.13) ──
+let mapPuts = 0;
+function mapStore(request, response) {
+if (!response || !response.ok || request.method !== 'GET') return;
+const clone = response.clone();
+caches.open(MAP_CACHE).then((cache) => cache.put(request, clone)).then(() => {
+if (++mapPuts % 100 === 0) trimMapCache();
+});
+}
+function trimMapCache() {
+return caches.open(MAP_CACHE).then((cache) => cache.keys().then((keys) => {
+const extra = keys.length - MAP_CACHE_MAX;
+if (extra <= 0) return;
+return Promise.all(keys.slice(0, extra).filter((k) => !k.url.includes('maplibre-gl@')).map((k) => cache.delete(k)));
+}));
+}
+function mapCacheFirst(request) {
+return caches.open(MAP_CACHE).then((cache) => cache.match(request)).then((cached) => {
+if (cached) return cached;
+return fetch(request).then((response) => { mapStore(request, response); return response; });
+});
+}
+function mapNetworkFirst(request) {
+return fetch(request).then((response) => { mapStore(request, response); return response; })
+.catch(() => caches.open(MAP_CACHE).then((cache) => cache.match(request)).then((cached) => cached || Response.error()));
+}
