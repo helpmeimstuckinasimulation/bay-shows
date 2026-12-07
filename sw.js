@@ -3,8 +3,8 @@
 // Bump on every app release (index.html "BAY SHOWS PWA vX"): the app shell is
 // served cache-first, so an unchanged sw.js leaves installed apps on the old
 // index.html. apps-script/test/sw-version.test.js checks the two match.
-const APP_VERSION   = '19.19';
-const CACHE_VERSION = 'bay-shows-v26';
+const APP_VERSION   = '19.20';
+const CACHE_VERSION = 'bay-shows-v27';
 const DATA_CACHE = 'bay-shows-data-v1';
 // Map library + OpenFreeMap tiles/fonts/sprites (v19.13). Kept across app
 // releases so a new CACHE_VERSION doesn't re-download ~1 MB of MapLibre, and
@@ -125,12 +125,15 @@ fetch(event.request).catch(() => caches.match(event.request))
 return;
 }
 
-// App shell and CDN scripts -- cache first with network fallback
+// App shell and CDN scripts -- cache first with network fallback.
+// A navigation with a query string (a shared show's ?show=<id>, v19.20) is the
+// same app shell: match it ignoring the query, and don't cache one copy per link.
+const shellNav = event.request.mode === 'navigate' && url.search !== '';
 event.respondWith(
-caches.match(event.request).then((cached) => {
+caches.match(event.request, shellNav ? { ignoreSearch: true } : undefined).then((cached) => {
 if (cached) return cached;
 return fetch(event.request).then((response) => {
-if (response.ok && event.request.method === 'GET') {
+if (response.ok && event.request.method === 'GET' && !shellNav) {
 const clone = response.clone();
 caches.open(CACHE_VERSION).then((cache) => cache.put(event.request, clone));
 }
