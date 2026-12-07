@@ -9,6 +9,7 @@
  *   POST /logout    — revokes the caller's session
  *   GET  /feed      — edge copy of the Apps Script feed (?part=v2 default, ?part=links)
  *   GET  /ics       — echoes an app-built VCALENDAR as text/calendar (add to calendar)
+ *   GET  /s/<id>    — shared-show link preview (Open Graph), forwards to the app
  *   PUT  /feed      — Apps Script pushes a new copy (Bearer FEED_PUSH_SECRET)
  *   POST /cal       — the app pushes the caller's starred shows (Bearer session);
  *                     (merged per show by timestamp across devices);
@@ -690,6 +691,125 @@ async function handleCalGet(request, env, token) {
   });
 }
 
+// ── /s/<id>: shared-show preview page (PWA v19.20) ───────────────
+// The app's share button links here, not straight to GitHub Pages, because
+// Pages is static and can't give each show its own link preview. The page's
+// Open Graph tags (read by iMessage, WhatsApp, Slack, ...; they don't run
+// scripts) carry the show's name, date and venue; a person's browser is sent
+// straight on to the app at ?show=<id>. The text comes from the link itself
+// (?d=, base64url JSON {t, v, d, w, c, k}) rather than the feed copy in KV,
+// since parsing the 0.8 MB feed per request can exceed the free plan's 10 ms
+// CPU limit.
+//
+// Anyone can hand-make such a link, so: every field is length-capped and
+// HTML-escaped, the only automatic destination is the app, and the ticket
+// link (k) is shown only for https links on known ticket sites.
+// Past shows (before yesterday, LA time) don't redirect: the page shows what
+// it was, with the ticket link if any, and a link to browse the app.
+const SHARE_APP_URL  = 'https://helpmeimstuckinasimulation.github.io/bay-shows/';
+const SHARE_ID_RE    = /^[A-Za-z0-9._:@-]{1,200}$/;
+const SHARE_MAX_D    = 4096;
+const SHARE_TICKET_HOSTS = [
+  'ticketmaster.com', 'livenation.com', 'axs.com', 'eventbrite.com', 'seatgeek.com',
+  'dice.fm', 'tixr.com', 'eventim.us', 'ticketweb.com', 'showclix.com', 'holdmyticket.com',
+  'universe.com', 'etix.com', 'seetickets.us', 'prekindle.com', 'tickettailor.com',
+  'ticketsauce.com', 'venuepilot.co', 'ra.co', 'shotgun.live', 'posh.vip', 'fever.us',
+];
+const SHARE_FIELDS = { t: 200, v: 100, w: 80, c: 80 };
+
+function escHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function shareTicketUrl(k) {
+  if (typeof k !== 'string' || k.length > 500) return '';
+  let u;
+  try { u = new URL(k); } catch (_) { return ''; }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port) return '';
+  const host = u.hostname.toLowerCase();
+  return SHARE_TICKET_HOSTS.some(h => host === h || host.endsWith('.' + h)) ? u.href : '';
+}
+
+// The link's payload, cleaned; {} when missing or malformed.
+function sharePayload(d) {
+  if (!d || d.length > SHARE_MAX_D) return {};
+  const text = decodeB64url(d);
+  if (!text) return {};
+  let p;
+  try { p = JSON.parse(text); } catch (_) { return {}; }
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return {};
+  const out = {};
+  for (const [f, max] of Object.entries(SHARE_FIELDS)) {
+    if (typeof p[f] === 'string') {
+      const s = p[f].replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+      if (s) out[f] = s.length > max ? s.slice(0, max - 1) + '…' : s;
+    }
+  }
+  if (typeof p.d === 'string' && DATE_RE.test(p.d)) out.d = p.d;
+  const k = shareTicketUrl(p.k);
+  if (k) out.k = k;
+  return out;
+}
+
+function handleShare(request, rawId, nowMs) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'method_not_allowed' }, 405);
+  let id;
+  try { id = decodeURIComponent(rawId); } catch (_) { id = ''; }
+  if (!SHARE_ID_RE.test(id)) {
+    return new Response('Not a show link', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } });
+  }
+  const url = new URL(request.url);
+  const p = sharePayload(url.searchParams.get('d') || '');
+  const appUrl = SHARE_APP_URL + '?show=' + encodeURIComponent(id);
+  const past = !!(p.d && p.d < laDate(nowMs, -1));
+
+  const title = p.t ? (p.v && p.t !== p.v ? `${p.t} @ ${p.v}` : p.t) : 'A show on Bay Shows';
+  const desc = [p.w, p.v, p.c].filter(Boolean).join(' · ') || 'Bay Area live shows';
+  const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+  const btn = 'display:inline-block;margin:6px 8px 0 0;padding:10px 14px;border:1px solid #333;border-radius:6px;color:#e8e8f0;text-decoration:none';
+  const html = `<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>${escHtml(title)}</title>
+<meta name="description" content="${escHtml(desc)}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Bay Shows">
+<meta property="og:title" content="${escHtml(title)}">
+<meta property="og:description" content="${escHtml(desc)}">
+<meta property="og:url" content="${escHtml(url.href)}">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="${escHtml(title)}">
+<meta name="twitter:description" content="${escHtml(desc)}">
+<meta name="theme-color" content="#0a0a0f">
+</head>
+<body style="margin:0;padding:24px 18px;background:#0a0a0f;color:#e8e8f0;font:15px/1.5 ui-monospace,Menlo,Consolas,monospace">
+<div style="font-size:11px;letter-spacing:.12em;color:#e8ff47">BAY SHOWS</div>
+<h1 style="font-size:20px;margin:10px 0 6px">${escHtml(p.t || 'A shared show')}</h1>
+${p.w ? `<div>${escHtml(p.w)}</div>` : ''}
+${p.v ? `<div style="color:#a0a0b0">${escHtml(p.v)}</div>` : ''}
+${p.c ? `<div style="color:#a0a0b0;font-size:13px">${escHtml(p.c)}</div>` : ''}
+${past ? '<p style="color:#a0a0b0;font-size:13px">This show has already happened.</p>' : ''}
+<div style="margin-top:14px">
+<a style="${btn};background:#e8ff47;color:#0a0a0f;border-color:#e8ff47;font-weight:700" href="${escHtml(past ? SHARE_APP_URL : appUrl)}">${past ? 'Browse Bay Shows' : 'Open in Bay Shows'}</a>
+${p.k ? `<a style="${btn}" href="${escHtml(p.k)}" rel="noopener noreferrer">Tickets / info ↗</a>` : ''}
+</div>
+${past ? '' : `<script nonce="${nonce}">location.replace(${JSON.stringify(appUrl).replace(/</g, '\\u003c')});</script>`}
+</body></html>`;
+  return new Response(request.method === 'HEAD' ? null : html, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'X-Robots-Tag': 'noindex',
+      'Cache-Control': 'public, max-age=3600',
+    },
+  });
+}
+
 // ── Main fetch handler (ES module format) ────────────────────────
 
 export default {
@@ -698,6 +818,9 @@ export default {
     const pathname = url.pathname;
 
     if (pathname === '/ics') return handleIcs(request);
+
+    const share = pathname.match(/^\/s\/([^/]+)$/);
+    if (share) return handleShare(request, share[1], Date.now());
 
     const calGet = pathname.match(/^\/cal\/([^/]+)\.ics$/);
     if (calGet) {

@@ -53,7 +53,18 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.19
+// BAY SHOWS PWA  v19.20
+//
+// Changes vs v19.19:
+//   - "share" on every show card. Phones: the system share sheet; mouse: copies
+//     the link. The link is the Worker's /s/<id> preview page (show name, date,
+//     venue as Open Graph tags for iMessage/WhatsApp/Slack), which forwards to
+//     the app at ?show=<id>; the app opens that show in a sheet, whatever the
+//     tab, filters or hidden state. Merged duplicates resolve through `aka`;
+//     a show that's gone says so, and the preview page keeps the ticket link
+//     for past shows (SHARE block; tests share.test.js).
+//   - Service worker: navigations with a query string (?show=) get the cached
+//     app shell instead of a network-only page.
 //
 // Changes vs v19.18:
 //   - Map: "◎ Tonight near me" chip. One tap narrows the map to tonight's shows
@@ -1618,6 +1629,74 @@ function b64url(s) {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 // ICS_END
+// SHARE_BEGIN: share a show (v19.20; tested by apps-script/test/share.test.js)
+// The link goes to the Worker's /s/<id>?d=<payload>: a tiny page whose Open
+// Graph tags make iMessage / WhatsApp / Slack show the show's name, date and
+// venue, and which then sends the browser on to the app at ?show=<id>. GitHub
+// Pages can't do per-show previews (static), and the Worker can't look the
+// show up in its feed copy (a 0.8 MB JSON.parse can blow the free plan's
+// 10 ms CPU limit), so the preview text travels in the link, like /ics.
+const SHARE_APP_URL = 'https://helpmeimstuckinasimulation.github.io/bay-shows/';
+const SHARE_ID_RE = /^[A-Za-z0-9._:@-]{1,200}$/;
+const SHARE_DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const SHARE_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// 'YYYY-MM-DD' -> 'Sat, Dec 12' (UTC math: the date is already LA-local).
+function shareDay(d) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(d || ''));
+  if (!m) return '';
+  const t = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  return `${SHARE_DOW[t.getUTCDay()]}, ${SHARE_MON[t.getUTCMonth()]} ${t.getUTCDate()}`;
+}
+function shareWhen(e, tm) {
+  const parts = [shareDay(e.d)];
+  if (tm && tm.hasTime) {
+    const doors = tm.doorsMins !== null && tm.doorsMins !== undefined && tm.showMins !== null && tm.showMins !== undefined && tm.doorsMins !== tm.showMins;
+    if (doors) parts.push('doors ' + calHm(tm.doorsMins), 'show ' + calHm(tm.showMins));
+    else parts.push(calHm(tm.startMins));
+  }
+  return parts.filter(Boolean).join(' · ');
+}
+function sharePrice(e) {
+  if (e.p === '0' || e.p === 0 || e.pr === 'free') return 'Free';
+  return e.p ? '$' + String(e.p).replace(/^\$+/, '') : '';
+}
+const shareClip = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+// What the preview page shows. k (ticket link) is only kept by the Worker for
+// known ticket sites, so a hand-made link can't point people anywhere else.
+function sharePayload(e, tm) {
+  const p = { t: shareClip(calArtists(e) || e.v || 'Show', 200), v: shareClip(e.v, 100), d: String(e.d || ''), w: shareClip(shareWhen(e, tm), 80) };
+  const c = shareClip([e.city, sharePrice(e), e.so === true ? 'SOLD OUT' : ''].filter(Boolean).join(' · '), 80);
+  if (c) p.c = c;
+  const k = calLink(e);
+  if (k && k.length <= 500) p.k = k;
+  return p;
+}
+const canShareEvent = e => !!(e && e.id && SHARE_ID_RE.test(String(e.id)) && !e._localAdd);
+function shareUrl(e, tm, workerBase) {
+  return `${workerBase}/s/${encodeURIComponent(e.id)}?d=${b64url(JSON.stringify(sharePayload(e, tm)))}`;
+}
+// The line that goes with the link in a text message.
+function shareText(e, tm) { return `${calTitle(e)}, ${shareWhen(e, tm)}`; }
+// ?show=<id> on the app's own URL (the Worker page redirects there).
+function readSharedId(search) {
+  try {
+    const id = new URLSearchParams(search || '').get('show');
+    return id && SHARE_ID_RE.test(id) ? id : null;
+  } catch (_) { return null; }
+}
+// The show a shared id points at: the id itself, or the show it was merged
+// into (the build lists retired duplicate ids as `aka`).
+function findSharedEvent(events, id) {
+  if (!id || !Array.isArray(events)) return null;
+  let viaAka = null;
+  for (const e of events) {
+    if (!e) continue;
+    if (e.id === id) return e;
+    if (!viaAka && Array.isArray(e.aka) && e.aka.indexOf(id) >= 0) viaAka = e;
+  }
+  return viaAka;
+}
+// SHARE_END
 
 // ── Week/month navigation helpers ────────────────────────────────
 function nextDayKey(currentDay, dayKeys) {
@@ -1994,6 +2073,69 @@ function CalButton({ event }) {
   );
 }
 
+// ── Share a show (v19.20) ────────────────────────────────────────
+// Phones/tablets: the system share sheet (Messages, WhatsApp, Copy, ...).
+// Mouse/trackpad: copies the link, since Windows' and macOS' share dialogs
+// are clumsier than a paste.
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch (_) {}
+  const ta = document.createElement('textarea');
+  ta.value = text; ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0;';
+  document.body.appendChild(ta); ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (_) {}
+  ta.remove();
+  return ok;
+}
+function ShareButton({ event }) {
+  const [note, setNote] = useState('');
+  const timer = useRef(null);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  if (!canShareEvent(event)) return null;
+  const flash = msg => { setNote(msg); clearTimeout(timer.current); timer.current = setTimeout(() => setNote(''), 2000); };
+  const onClick = async ev => {
+    ev.stopPropagation();
+    const tm = eventTimings(event);
+    const url = shareUrl(event, tm, WORKER_BASE);
+    const touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    if (touch && navigator.share) {
+      try { await navigator.share({ title: calTitle(event), text: shareText(event, tm), url }); return; }
+      catch (err) { if (err && err.name === 'AbortError') return; }
+    }
+    flash((await copyText(url)) ? 'copied ✓' : 'copy failed');
+  };
+  return React.createElement("button", {
+    style: { ...S.actionBtn, ...(note ? { color: 'var(--accent)' } : null) },
+    title: 'Share this show', 'aria-label': 'Share this show', onClick,
+  }, note || 'share');
+}
+
+// A show opened from a shared link (?show=<id>), on top of whatever tab and
+// filters are active, so a hidden, muted or filtered-out show still appears.
+function SharedShowModal({ id, event, loading, cardProps, onClose }) {
+  useEffect(() => {
+    const h = e => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', h);
+    return () => document.removeEventListener('keydown', h);
+  }, []);
+  return React.createElement("div", { style: S.modal, onClick: onClose },
+    React.createElement("div", { style: S.modalInner, onClick: e => e.stopPropagation() },
+      React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' } },
+        React.createElement("div", { style: S.modalTitle }, "SHARED SHOW"),
+        React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose, 'aria-label': 'Close' }, "×")
+      ),
+      event
+        ? React.createElement(EventCard, { ...cardProps, event, showHidden: true })
+        : React.createElement("div", { style: { fontSize: '12px', color: 'var(--text2)', lineHeight: 1.6 } },
+            loading ? "Loading shows…"
+              : "That show isn't in the listings anymore. It may have already happened, or the venue may have taken it down."),
+      React.createElement("button", { style: { ...S.actionBtn, marginTop: '12px', color: 'var(--accent)' }, onClick: onClose },
+        event ? "See all shows" : "Browse shows")
+    )
+  );
+}
+
 function EventLinks({ event }) {
   const lks = event.links || {};
   const ticket   = lks.ticket   || null;
@@ -2176,6 +2318,7 @@ function EventCard({ event, fm, showHidden, onUnhide, onUnmute, tags, tickets, h
         React.createElement(EventLinks, { event: event }),
         event.maps_url && React.createElement("a", { href: event.maps_url, target: "_blank", rel: "noopener", style: S.actionBtn }, "map ↗"),
         React.createElement(CalButton, { event: event }),
+        React.createElement(ShareButton, { event: event }),
         React.createElement("button", { style: S.tagBtn(!!tagged), onClick: () => onToggleTag(event.id) }, tagged ? '★' : '☆'),
         React.createElement("button", { style: S.ticketBtn(!!hasTicket), onClick: () => onToggleTicket(event.id) }, hasTicket ? '🎫' : '🎟'),
         React.createElement("button", { style: S.hideBtn, title: "Hide this event", onClick: () => onHide(event.id) }, "✕"),
@@ -3986,6 +4129,17 @@ function App() {
   const [showInstall, setShowInstall] = useState(true);
   const [showMoreFilters, setShowMoreFilters] = useState(false);
   const [showShare, setShowShare] = useState(false);
+  // v19.20: ?show=<id> from a shared link. Read once, then dropped from the
+  // address bar so a reload or a home-screen bookmark doesn't reopen it.
+  const [sharedId, setSharedId] = useState(() => readSharedId(window.location.search));
+  useEffect(() => {
+    if (!/[?&]show=/.test(window.location.search)) return;
+    try {
+      const q = new URLSearchParams(window.location.search); q.delete('show');
+      const rest = q.toString();
+      window.history.replaceState(null, '', window.location.pathname + (rest ? '?' + rest : '') + window.location.hash);
+    } catch (_) {}
+  }, []);
   const [refreshing, setRefreshing] = useState(false);
   const [swUpdate, setSwUpdate] = useState(false);
   const [driveUser, setDriveUser] = useState(null);
@@ -5073,6 +5227,20 @@ function App() {
       onArtistClick: name => { setShowFollows(false); setArtistPanel({ name }); },
       onVenueClick: name => { setShowFollows(false); setVenuePanel(name); },
       onClose: () => setShowFollows(false),
+    }),
+    sharedId && React.createElement(SharedShowModal, {
+      id: sharedId, loading, event: findSharedEvent(allEvents, sharedId),
+      cardProps: {
+        fm: followMatches.get(findSharedEvent(allEvents, sharedId)), onUnhide: unhideEvent, onUnmute: clearFollows,
+        tags, tickets, hidden, djOverrides, tagIndex, newSince,
+        onToggleTag: toggleTag, onToggleTicket: toggleTicket,
+        onHide: hideEvent, onToggleDJ: toggleDJ,
+        onArtistClick: (name) => { setSharedId(null); setArtistPanel({ name }); },
+        onVenueClick: (name) => { setSharedId(null); setVenuePanel(name); },
+        onEdit: (ev) => { setSharedId(null); setEditingEvent(ev); },
+        driveUser, showEtBadge: true,
+      },
+      onClose: () => setSharedId(null),
     }),
     showShare && React.createElement(ShareModal, {
       events: filtered,
