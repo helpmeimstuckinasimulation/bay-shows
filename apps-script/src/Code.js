@@ -1,5 +1,13 @@
 /**
- * bay_shows_builder.gs  v2.41
+ * bay_shows_builder.gs  v2.42
+ *
+ * CHANGES IN v2.42:
+ *   - Time zone audit (after the v2.41 Yoshi's bug). Ticketmaster, Eventbrite and
+ *     SeatGeek queries now start at Pacific midnight: TM started at "now" (a show
+ *     already under way fell out of the next build) and EB/SG at UTC midnight
+ *     (after 4-5pm Pacific, that skipped the rest of today). Community-add
+ *     date/time cells are read in the sheet's own time zone. Tests run in both
+ *     UTC and Pacific time.
  *
  * CHANGES IN v2.41:
  *   - Yoshi's (moved to Yoshis.js): multi-night runs were listed one day early
@@ -190,7 +198,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.41';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.42';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -991,19 +999,24 @@ function isEmailAllowed(email){var folder=DriveApp.getFolderById(FOLDER_ID);var 
 
 function appendUserChange(ev){var folder=DriveApp.getFolderById(FOLDER_ID);var iter=folder.getFilesByName(USER_CHANGES_SHEET_NAME);var ss;if(iter.hasNext()){ss=SpreadsheetApp.openById(iter.next().getId());}else{Logger.log('appendUserChange: sheet not found — auto-creating.');ss=SpreadsheetApp.create(USER_CHANGES_SHEET_NAME);var file=DriveApp.getFileById(ss.getId());folder.addFile(file);try{DriveApp.getRootFolder().removeFile(file);}catch(e){}ss.getSheets()[0].appendRow(USER_CHANGES_COLS);ss.getSheets()[0].setFrozenRows(1);}var sheet=ss.getSheets()[0];sheet.appendRow(USER_CHANGES_COLS.map(function(col){return ev[col]!==undefined?ev[col]:'';}));}
 
+// v2.42: date/time cells are read in the SHEET's time zone, not the script's.
+// Local getters (getDate/getHours) are only right while both zones match
+// (today both are America/Los_Angeles), and time-only cells sit on 1899-12-30,
+// before standard time zones, where local-getter results depend on the runtime.
+// Utilities.formatDate with the sheet's zone is Google's documented way.
+function sheetCellDate_(val,tz){if(!(val instanceof Date))return String(val||'').trim();return Utilities.formatDate(val,tz,'yyyy-MM-dd');}
+function sheetCellTime_(val,tz){if(!(val instanceof Date))return String(val||'').trim();
+  var hm=Utilities.formatDate(val,tz,'HH:mm').split(':'),h=+hm[0],m=+hm[1],ampm=h>=12?'pm':'am',h12=h%12||12;return h12+(m?':'+pad2(m):'')+ampm;}
 function loadUserChanges(today){var folder=DriveApp.getFolderById(FOLDER_ID);var iter=folder.getFilesByName(USER_CHANGES_SHEET_NAME);if(!iter.hasNext()){Logger.log('loadUserChanges: '+USER_CHANGES_SHEET_NAME+' not found');
 return{adds:[],edits:{},cancels:{},sheet:null,rowMap:{}};}
 var sheet=SpreadsheetApp.openById(iter.next().getId()).getSheets()[0];
 var data=sheet.getDataRange().getValues();if(data.length<2)
 return{adds:[],edits:{},cancels:{},sheet:sheet,rowMap:{}};
+var ssTz=sheet.getParent().getSpreadsheetTimeZone()||Session.getScriptTimeZone();
 var header=data[0].map(function(h){return String(h).trim();});
 var idxOf=function(col){return header.indexOf(col);};
-function sheetDate(val){if(!(val instanceof Date))return String(val||'').trim();
-var mm=String(val.getMonth()+1).padStart(2,'0'),dd=String(val.getDate()).padStart(2,'0');
-return val.getFullYear()+'-'+mm+'-'+dd;}
-function sheetTime(val){
-  if(!(val instanceof Date))return String(val||'').trim();
-  var h=val.getHours(),m=val.getMinutes(),ampm=h>=12?'pm':'am',h12=h%12||12;return h12+(m?':'+String(m).padStart(2,'0'):'')+ampm;}
+function sheetDate(val){return sheetCellDate_(val,ssTz);}
+function sheetTime(val){return sheetCellTime_(val,ssTz);}
   var adds=[],edits={},cancels={},rowMap={}, skippedPast=0;
   for(var i=1;i<data.length;i++){var row=data[i];var approvedRaw=row[idxOf('approved')];var approved=(approvedRaw===true||String(approvedRaw||'').trim().toUpperCase()==='TRUE');if(!approved)continue;var type=String(row[idxOf('type')]||'add').trim().toLowerCase();var rebuiltRaw=row[idxOf('rebuilt')];var rebuilt=sheetDate(rebuiltRaw);var pending=!rebuilt;var submittedBy=String(row[idxOf('submittedBy')]||'').trim();var submittedAt=String(row[idxOf('submittedAt')]||'').trim();rowMap[i+1]=true;if(type==='add'){var date=sheetDate(row[idxOf('d')]);if(!date||date<today)continue;var artistRaw=String(row[idxOf('a')]||'').trim();var bands=artistRaw?artistRaw.split(/\s*[,\/+]\s*/).map(function(s){return s.trim();}).filter(Boolean):[];var stableId=String(row[idxOf('event_id')]||'').trim()||('uc-add-'+i);adds.push({date:date,venue:String(row[idxOf('v')]||'').trim(),bands:bands,t:sheetTime(row[idxOf('t')]),tStart:sheetTime(row[idxOf('tStart')]),tEnd:sheetTime(row[idxOf('tEnd')]),meta:(row[idxOf('p')]?'Price: '+row[idxOf('p')]+'. ':'')+(row[idxOf('age')]?row[idxOf('age')]+'. ':'')+(row[idxOf('n')]?row[idxOf('n')]:''),lk:String(row[idxOf('lk')]||'').trim(),lk_label:'',_source:'community',_submittedBy:submittedBy,_communityId:stableId,_communityGenre:String(row[idxOf('g')]||'').trim(),_pending:pending});
 } else if (type === 'edit') {
@@ -2527,7 +2540,7 @@ function testDiceFetch() {
 }
 
 // ─── Eventbrite API ───────────────────────────────────────────────────────────
-function fetchEventbrite(){if(!EB_API_KEY)return[];var allEvents=[],today=new Date(),startIso=today.toISOString().substring(0,10)+'T00:00:00Z',future=new Date(today.getTime()+EB_DAYS_AHEAD*86400000),endIso=future.toISOString().substring(0,10)+'T23:59:59Z',headers={'Authorization':'Bearer '+EB_API_KEY},opts={muteHttpExceptions:true,headers:headers};EB_ORGANIZERS.forEach(function(org){if(!org.id)org.id=ebResolveOrganizerId(org.keyword)||'';});var todayLocal=formatLocalDate(today),offSeason=[],zeroOrgs=[];EB_ORGANIZERS.forEach(function(org){if(!org.id){Logger.log('fetchEventbrite: no organizer ID for "'+org.keyword+'" — skipping');return;}if(!ebInSeason_(org,todayLocal)){offSeason.push(org.name_hint);return;}var before=allEvents.length,page=1,hasMore=true;while(hasMore&&page<=10){Utilities.sleep(300);var url=EB_API_BASE+'/organizers/'+org.id+'/events/?status=live&start_date.range_start='+startIso+'&start_date.range_end='+endIso+'&expand=ticket_classes,venue&page='+page;try{var resp=UrlFetchApp.fetch(url,opts);var code=resp.getResponseCode();if(code===401){Logger.log('fetchEventbrite: 401 — check EB_API_KEY');return;}if(code===404){Logger.log('fetchEventbrite org 404: "'+org.keyword+'" id='+org.id);org.id='';return;}if(code!==200){Logger.log('fetchEventbrite org HTTP '+code+': "'+org.keyword+'"');break;}var data=JSON.parse(resp.getContentText());(data.events||[]).forEach(function(ev){var parsed=ebParseEvent(ev,org,'organizer');if(parsed)allEvents.push(parsed);});var pg=data.pagination||{};hasMore=!!(pg.has_more_items);Logger.log('fetchEventbrite org: '+org.name_hint+' p'+page+' — '+(data.events||[]).length+' events'+(hasMore?' (more)':''));page++;}catch(e){Logger.log('fetchEventbrite org error "'+org.keyword+'": '+e);break;}}if(allEvents.length===before)zeroOrgs.push(org.name_hint);});if(offSeason.length)Logger.log('fetchEventbrite: off-season, skipped: '+offSeason.join(', '));if(zeroOrgs.length)Logger.log('fetchEventbrite: in season but 0 events: '+zeroOrgs.join(', '));Logger.log('fetchEventbrite: '+allEvents.length+' total events');return allEvents;}
+function fetchEventbrite(){if(!EB_API_KEY)return[];var allEvents=[],today=new Date(),startIso=apiWindowStartUtc_(today),future=new Date(today.getTime()+EB_DAYS_AHEAD*86400000),endIso=future.toISOString().substring(0,10)+'T23:59:59Z',headers={'Authorization':'Bearer '+EB_API_KEY},opts={muteHttpExceptions:true,headers:headers};EB_ORGANIZERS.forEach(function(org){if(!org.id)org.id=ebResolveOrganizerId(org.keyword)||'';});var todayLocal=formatLocalDate(today),offSeason=[],zeroOrgs=[];EB_ORGANIZERS.forEach(function(org){if(!org.id){Logger.log('fetchEventbrite: no organizer ID for "'+org.keyword+'" — skipping');return;}if(!ebInSeason_(org,todayLocal)){offSeason.push(org.name_hint);return;}var before=allEvents.length,page=1,hasMore=true;while(hasMore&&page<=10){Utilities.sleep(300);var url=EB_API_BASE+'/organizers/'+org.id+'/events/?status=live&start_date.range_start='+startIso+'&start_date.range_end='+endIso+'&expand=ticket_classes,venue&page='+page;try{var resp=UrlFetchApp.fetch(url,opts);var code=resp.getResponseCode();if(code===401){Logger.log('fetchEventbrite: 401 — check EB_API_KEY');return;}if(code===404){Logger.log('fetchEventbrite org 404: "'+org.keyword+'" id='+org.id);org.id='';return;}if(code!==200){Logger.log('fetchEventbrite org HTTP '+code+': "'+org.keyword+'"');break;}var data=JSON.parse(resp.getContentText());(data.events||[]).forEach(function(ev){var parsed=ebParseEvent(ev,org,'organizer');if(parsed)allEvents.push(parsed);});var pg=data.pagination||{};hasMore=!!(pg.has_more_items);Logger.log('fetchEventbrite org: '+org.name_hint+' p'+page+' — '+(data.events||[]).length+' events'+(hasMore?' (more)':''));page++;}catch(e){Logger.log('fetchEventbrite org error "'+org.keyword+'": '+e);break;}}if(allEvents.length===before)zeroOrgs.push(org.name_hint);});if(offSeason.length)Logger.log('fetchEventbrite: off-season, skipped: '+offSeason.join(', '));if(zeroOrgs.length)Logger.log('fetchEventbrite: in season but 0 events: '+zeroOrgs.join(', '));Logger.log('fetchEventbrite: '+allEvents.length+' total events');return allEvents;}
 
 // True when org has no season, or todayIso (YYYY-MM-DD, local) falls inside it.
 function ebInSeason_(org,todayIso){if(!org||!org.season)return true;var md=todayIso.substring(5,10),a=org.season.start,b=org.season.end;return a<=b?(md>=a&&md<=b):(md>=a||md<=b);}
@@ -2568,7 +2581,7 @@ function testEbFetch(){var allEvents=fetchEventbrite();Logger.log('Total EB even
 function testEventimFetch(){var events=fetchEventim();Logger.log('Total Eventim events fetched: '+events.length);events.slice(0,15).forEach(function(ev){Logger.log(ev.date+' | '+ev.venue+' | '+(ev.bands||[]).join(', ')+' | sg='+(ev._tmSg||'-')+' | lk='+(ev.lk||'').substring(0,70));});var venueCounts={};events.forEach(function(ev){venueCounts[ev.venue]=(venueCounts[ev.venue]||0)+1;});Logger.log('--- Venue distribution ---');Object.keys(venueCounts).sort(function(a,b){return venueCounts[b]-venueCounts[a];}).forEach(function(v){Logger.log('  '+venueCounts[v]+'  '+v);});}
 
 // ─── SeatGeek API ─────────────────────────────────────────────────────────────
-function fetchSeatgeek(){if(!SG_API_KEY)return[];var allEvents=[],today=new Date(),startIso=today.toISOString().substring(0,10),future=new Date(today.getTime()+180*86400000),endIso=future.toISOString().substring(0,10);SG_VENUES.forEach(function(v){if(!v.id){var id=sgResolveVenueId(v.keyword);if(!id){Logger.log('fetchSeatgeek: no venue ID for "'+v.keyword+'" — skipping');return;}v.id=id;}var page=1,hasMore=true;while(hasMore&&page<=5){Utilities.sleep(300);var url=SG_API_BASE+'/events?client_id='+SG_API_KEY+'&venue.id='+v.id+'&datetime_utc.gte='+startIso+'&datetime_utc.lte='+endIso+'&per_page=50&page='+page;try{var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200){Logger.log('fetchSeatgeek HTTP '+resp.getResponseCode()+' for venue '+v.keyword);break;}var data=JSON.parse(resp.getContentText());(data.events||[]).forEach(function(ev){var parsed=sgParseEvent(ev,v);if(parsed)allEvents.push(parsed);});var meta=data.meta||{};hasMore=(meta.page||1)*(meta.per_page||50)<(meta.total||0);page++;}catch(e){Logger.log('fetchSeatgeek error venue "'+v.keyword+'": '+e);break;}}});Logger.log('fetchSeatgeek: '+allEvents.length+' total events');return allEvents;}
+function fetchSeatgeek(){if(!SG_API_KEY)return[];var allEvents=[],today=new Date(),startIso=apiWindowStartUtc_(today).substring(0,19),future=new Date(today.getTime()+180*86400000),endIso=future.toISOString().substring(0,10);SG_VENUES.forEach(function(v){if(!v.id){var id=sgResolveVenueId(v.keyword);if(!id){Logger.log('fetchSeatgeek: no venue ID for "'+v.keyword+'" — skipping');return;}v.id=id;}var page=1,hasMore=true;while(hasMore&&page<=5){Utilities.sleep(300);var url=SG_API_BASE+'/events?client_id='+SG_API_KEY+'&venue.id='+v.id+'&datetime_utc.gte='+startIso+'&datetime_utc.lte='+endIso+'&per_page=50&page='+page;try{var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200){Logger.log('fetchSeatgeek HTTP '+resp.getResponseCode()+' for venue '+v.keyword);break;}var data=JSON.parse(resp.getContentText());(data.events||[]).forEach(function(ev){var parsed=sgParseEvent(ev,v);if(parsed)allEvents.push(parsed);});var meta=data.meta||{};hasMore=(meta.page||1)*(meta.per_page||50)<(meta.total||0);page++;}catch(e){Logger.log('fetchSeatgeek error venue "'+v.keyword+'": '+e);break;}}});Logger.log('fetchSeatgeek: '+allEvents.length+' total events');return allEvents;}
 
 function sgResolveVenueId(keyword){if(!keyword)return null;try{Utilities.sleep(300);var url=SG_API_BASE+'/venues?client_id='+SG_API_KEY+'&q='+encodeURIComponent(keyword)+'&per_page=5';var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200)return null;var data=JSON.parse(resp.getContentText()),venues=data.venues||[];if(!venues.length)return null;var kwWords=keyword.toLowerCase().split(/\s+/).filter(function(w){return w.length>2;});for(var i=0;i<venues.length;i++){var name=(venues[i].name||'').toLowerCase();var matched=kwWords.filter(function(w){return name.indexOf(w)!==-1;}).length;if(matched>=Math.min(2,kwWords.length)){Logger.log('sgResolveVenueId: "'+keyword+'" → '+venues[i].id+' ('+venues[i].name+')');return venues[i].id;}}return null;}catch(e){Logger.log('sgResolveVenueId error "'+keyword+'": '+e);return null;}}
 
@@ -2579,7 +2592,7 @@ var isSports = (eventObj.taxonomies && eventObj.taxonomies.length &&
   return{date:iso,venue:venueConfig.name,maps_url:venueConfig.maps||'',_city: venueConfig.city,meta:timeStr+(price?' · '+price:''),bands:bands,lk:ticketUrl,so:false,_source:venueConfig.source||'seatgeek',_tmSg:sgTag, _isSports: isSports};}
 
 // ─── Ticketmaster API ─────────────────────────────────────────────────────────
-function fetchTicketmaster(){if(!TM_API_KEY)return[];var allEvents=[],today=new Date(),startIso=today.toISOString().substring(0,19)+'Z',future=new Date(today.getTime()+180*86400000),endIso=future.toISOString().substring(0,19)+'Z';TM_VENUES.forEach(function(v){if(!v.id){var id=tmResolveVenueId(v.keyword);if(!id){Logger.log('fetchTicketmaster: no venue ID for "'+v.keyword+'" — skipping');return;}v.id=id;}var page=0,totalPages=1;while(page<totalPages&&page<5){Utilities.sleep(300);var url=TM_API_BASE+'/events.json?apikey='+TM_API_KEY+'&venueId='+v.id+'&startDateTime='+startIso+'&endDateTime='+endIso+'&size=50&page='+page;try{var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200){Logger.log('fetchTicketmaster HTTP '+resp.getResponseCode()+' for venue '+v.keyword);break;}var data=JSON.parse(resp.getContentText());var events=data._embedded&&data._embedded.events||[];events.forEach(function(ev){var parsed=tmParseEvent(ev,v);if(parsed)allEvents.push(parsed);});var pg=data.page||{};totalPages=pg.totalPages||1;page++;}catch(e){Logger.log('fetchTicketmaster error venue "'+v.keyword+'": '+e);break;}}});Logger.log('fetchTicketmaster: '+allEvents.length+' total events');return allEvents;}
+function fetchTicketmaster(){if(!TM_API_KEY)return[];var allEvents=[],today=new Date(),startIso=apiWindowStartUtc_(today),future=new Date(today.getTime()+180*86400000),endIso=future.toISOString().substring(0,19)+'Z';TM_VENUES.forEach(function(v){if(!v.id){var id=tmResolveVenueId(v.keyword);if(!id){Logger.log('fetchTicketmaster: no venue ID for "'+v.keyword+'" — skipping');return;}v.id=id;}var page=0,totalPages=1;while(page<totalPages&&page<5){Utilities.sleep(300);var url=TM_API_BASE+'/events.json?apikey='+TM_API_KEY+'&venueId='+v.id+'&startDateTime='+startIso+'&endDateTime='+endIso+'&size=50&page='+page;try{var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200){Logger.log('fetchTicketmaster HTTP '+resp.getResponseCode()+' for venue '+v.keyword);break;}var data=JSON.parse(resp.getContentText());var events=data._embedded&&data._embedded.events||[];events.forEach(function(ev){var parsed=tmParseEvent(ev,v);if(parsed)allEvents.push(parsed);});var pg=data.page||{};totalPages=pg.totalPages||1;page++;}catch(e){Logger.log('fetchTicketmaster error venue "'+v.keyword+'": '+e);break;}}});Logger.log('fetchTicketmaster: '+allEvents.length+' total events');return allEvents;}
 
 function tmResolveVenueId(keyword){if(!keyword)return null;try{Utilities.sleep(300);var url=TM_API_BASE+'/venues.json?apikey='+TM_API_KEY+'&keyword='+encodeURIComponent(keyword)+'&size=5';var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200)return null;var data=JSON.parse(resp.getContentText());var venues=data._embedded&&data._embedded.venues||[];if(!venues.length)return null;var kwWords=keyword.toLowerCase().split(/\s+/).filter(function(w){return w.length>2;});for(var i=0;i<venues.length;i++){var name=(venues[i].name||'').toLowerCase();var matched=kwWords.filter(function(w){return name.indexOf(w)!==-1;}).length;if(matched>=Math.min(2,kwWords.length)){Logger.log('tmResolveVenueId: "'+keyword+'" → '+venues[i].id+' ('+venues[i].name+')');return venues[i].id;}}return null;}catch(e){Logger.log('tmResolveVenueId error "'+keyword+'": '+e);return null;}}
 
@@ -3497,6 +3510,15 @@ function pad2(n){return n<10?'0'+n:''+n;}
 function formatLocalDate(d){
   var year=d.getFullYear(),month=pad2(d.getMonth()+1),day=pad2(d.getDate());
   return year+'-'+month+'-'+day;
+}
+
+// v2.42: start of today in the script's zone (Pacific), as UTC ISO without ms,
+// for the ticketing APIs' UTC range filters. They used to start at "now" (TM:
+// a 7pm show dropped out of an 8pm build) or at UTC midnight (EB/SG: after
+// 4-5pm Pacific that is already tomorrow, so today's afternoon shows dropped).
+function apiWindowStartUtc_(now){
+  var n=now||new Date();
+  return new Date(n.getFullYear(),n.getMonth(),n.getDate()).toISOString().substring(0,19)+'Z';
 }
 
 // ─── Test helpers ─────────────────────────────────────────────────────────────

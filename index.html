@@ -53,7 +53,7 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.16
+// BAY SHOWS PWA  v19.17
 //
 // Changes vs v19.14:
 //   - SOLD OUT badge on show cards (feed so, now real: Apps Script v2.39 reads
@@ -1278,6 +1278,18 @@ const dateLabel = dateStr => {
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   return `${days[dt.getDay()]} ${months[m - 1]} ${d}`;
 };
+// WEEKEND_BEGIN (tested by apps-script/test/weekend.test.js)
+// v19.17: "This weekend" = the Fri-Sun that contains today, or the next one.
+// It used to jump to NEXT weekend on Saturday and Sunday, hiding tonight.
+function weekendRange(now) {
+  const dow = now.getDay();                        // 0 Sun .. 6 Sat
+  const back = dow === 6 ? 1 : dow === 0 ? 2 : -((5 - dow + 7) % 7);
+  const fri = new Date(now.getFullYear(), now.getMonth(), now.getDate() - back);
+  const sun = new Date(fri.getFullYear(), fri.getMonth(), fri.getDate() + 2);
+  const p2 = n => String(n).padStart(2, '0'), ymd = d => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+  return [ymd(fri), ymd(sun)];
+}
+// WEEKEND_END
 // MINE_BEGIN: the "Mine" tab (tested by apps-script/test/mine.test.js)
 // v19.16: the count and the view share one predicate, so the badge can't count
 // shows the view won't list (past dates, ids that left the feed). Before this the
@@ -4304,14 +4316,7 @@ function App() {
         const today = todayStr();
         if (effectivePrefs.dateRange === 'today') { if (e.d !== today) return false; }
         else if (effectivePrefs.dateRange === 'thisWeekend') {
-          const [ey, em, ed] = e.d.split('-').map(Number);
-          const now = new Date();
-          const todayDow = now.getDay();
-          const daysToFri = (5 - todayDow + 7) % 7 || 7;
-          const fri = new Date(now); fri.setDate(now.getDate() + (todayDow === 5 ? 0 : todayDow === 6 ? 6 : daysToFri));
-          const sun = new Date(fri); sun.setDate(fri.getDate() + 2);
-          const friStr = `${fri.getFullYear()}-${pad(fri.getMonth()+1)}-${pad(fri.getDate())}`;
-          const sunStr = `${sun.getFullYear()}-${pad(sun.getMonth()+1)}-${pad(sun.getDate())}`;
+          const [friStr, sunStr] = weekendRange(new Date());
           if (e.d < friStr || e.d > sunStr) return false;
         } else if (effectivePrefs.dateRange && typeof effectivePrefs.dateRange === 'object') {
           if (effectivePrefs.dateRange.from && e.d < effectivePrefs.dateRange.from) return false;

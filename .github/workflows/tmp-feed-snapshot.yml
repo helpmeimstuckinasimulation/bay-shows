@@ -1,7 +1,6 @@
 name: tmp feed snapshot
 on:
-  push:
-    branches: [claude/project-thread-vczu8o]
+  pull_request:
 permissions: { contents: read }
 jobs:
   snap:
