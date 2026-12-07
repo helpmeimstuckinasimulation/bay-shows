@@ -53,7 +53,24 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.10
+// BAY SHOWS PWA  v19.11
+//
+// Changes vs v19.10:
+//   - Follow / Not following for artists and venues: buttons on the artist and
+//     venue pages; "♥ Following" (filters row) lists both with undo, a box to
+//     follow a name that isn't listed yet, and whether not-followed shows are
+//     greyed out or hidden (prefs.mutedMode). Followed artists and venues get
+//     a ♥ on cards, count under NEW ♥ in the NEW button, and have a "Following
+//     only" filter. Shows by followed artists also go into the starred-shows
+//     calendar (venues don't, or a followed venue would fill it). A show is
+//     muted when its venue is or every artist on it is; any follow on the
+//     show wins. Synced through Drive (bay_shows_follows.json), per name,
+//     newest action wins, same triggers as star sync.
+//   - "Show hidden & muted" (Filters; was "Show hidden events", which showed
+//     nothing because the card refused to draw a hidden show): brings back
+//     ✕-hidden and muted shows, greyed and labeled why, with "unhide" and
+//     "follow again". ✕-hidden shows now sync through Drive
+//     (bay_shows_hidden.json {h, u}; un-hides kept like unstars).
 //
 // Changes vs v19.9:
 //   - Star sync hardening: Drive reads/writes that fail now throw (an error
@@ -150,6 +167,9 @@ const OVERRIDES_KEY   = 'bay-overrides-v1';
 const CAL_SUB_KEY     = 'bay-cal-sub-v1';   // v19.9: {on, url, sig, count, at} starred-calendar link, as last seen here
 const UNSTARRED_KEY   = 'bay-unstarred-v1'; // v19.9: {tagId: {t, d}} unstars, for the calendar's per-show merge
 const CAL_UNSTAR_KEEP_DAYS = 400;
+const UNHIDDEN_KEY = 'bay-unhidden-v1';    // v19.11: {id: {t, d}} un-hides, so a stale device can't re-hide  gitleaks:allow (storage key name, not a secret)
+const FOLLOWS_KEY = 'bay-follows-v1';      // v19.11: {'a:<name>'|'v:<name>': {s, t, n}} follow / not following
+const FOLLOW_KEEP_DAYS = 400;              // cleared follow records older than this are dropped
 const STAR_UNSTAR_KEEP_DAYS = 400;
 const STAR_SYNC_ON_RETURN_MS = 60 * 1000;   // hidden at least this long -> star sync on return  // unstar records for shows older than this are dropped
 const TTL_MS       = 6 * 60 * 60 * 1000;   // after this the cached feed is refreshed in the background
@@ -169,6 +189,8 @@ const GOOG_PREFS_FILE = 'bay_shows_prefs.json';
 const GOOG_TAGS_FILE  = 'bay_shows_tags.json';
 const GOOG_UNSTARRED_FILE = 'bay_shows_unstarred.json';   // v19.9: {tagId: {t, d}}, merged with stars per show
 const GOOG_SEEN_FILE  = 'bay_shows_seen.json';   // v19.7: last-visit marker, max-merged
+const GOOG_HIDDEN_FILE = 'bay_shows_hidden.json';   // v19.11: {h: {id: ts}, u: {id: {t, d}}} ✕-hidden shows
+const GOOG_FOLLOWS_FILE = 'bay_shows_follows.json'; // v19.11: follows + not following, merged per name
 const GDRIVE_FILEID_KEY = 'bay-gdrive-fileid-v1';
 
 const EB_DJ_SOURCES = new Set([
@@ -426,6 +448,46 @@ function syncStarsWithDrive(token) {
   return p;
 }
 
+// v19.11: ✕-hidden shows sync like stars: hides {id: ts} and un-hides
+// {id: {t, d}} merged per show by mergeStarState (newest wins, tie = un-hide),
+// both in one Drive file {h, u}.
+let _hiddenSyncChain = Promise.resolve();
+function syncHiddenWithDrive(token) {
+  const run = async () => {
+    const remote = await driveRead(token, GOOG_HIDDEN_FILE);
+    const rh = remote && remote.h && typeof remote.h === 'object' ? remote.h : {};
+    const ru = remote && remote.u && typeof remote.u === 'object' ? remote.u : {};
+    const m = mergeStarState(lsGet(HIDDEN_KEY, {}), lsGet(UNHIDDEN_KEY, {}), rh, ru, todayStr(), STAR_UNSTAR_KEEP_DAYS);
+    const m2 = mergeStarState(lsGet(HIDDEN_KEY, {}), lsGet(UNHIDDEN_KEY, {}), m.stars, m.unstars, todayStr(), STAR_UNSTAR_KEEP_DAYS);
+    lsSet(HIDDEN_KEY, m2.stars); lsSet(UNHIDDEN_KEY, m2.unstars);
+    if (!remote || !sameStarState(m2.stars, rh) || !sameStarState(m2.unstars, ru)) await driveWrite(token, GOOG_HIDDEN_FILE, { h: m2.stars, u: m2.unstars });
+    return m2;
+  };
+  const p = _hiddenSyncChain.then(run, run);
+  _hiddenSyncChain = p.catch(() => {});
+  return p;
+}
+
+// v19.11: follows / not following, same pattern as stars: merge per name with
+// Drive's bay_shows_follows.json (newest wins), write back whichever side
+// changed, one sync at a time, and re-read local before saving so a tap made
+// during the round trip isn't rolled back.
+let _followSyncChain = Promise.resolve();
+function syncFollowsWithDrive(token) {
+  const run = async () => {
+    const remote = await driveRead(token, GOOG_FOLLOWS_FILE);
+    const now = Date.now();
+    const m = mergeFollowState(lsGet(FOLLOWS_KEY, {}), remote, now, FOLLOW_KEEP_DAYS);
+    const m2 = mergeFollowState(lsGet(FOLLOWS_KEY, {}), m, now, FOLLOW_KEEP_DAYS);
+    lsSet(FOLLOWS_KEY, m2);
+    if (!remote || !sameFollowState(m2, remote)) await driveWrite(token, GOOG_FOLLOWS_FILE, m2);
+    return m2;
+  };
+  const p = _followSyncChain.then(run, run);
+  _followSyncChain = p.catch(() => {});
+  return p;
+}
+
 // DRIVE_IO_END
 
 // STARS_BEGIN: star sync between devices (v19.9; tested by apps-script/test/stars.test.js)
@@ -460,6 +522,138 @@ const sameStarState = (a, b) => {
   return norm(a) === norm(b);
 };
 // STARS_END
+
+// FOLLOW_BEGIN: follow / not following artists and venues (v19.11; tested by apps-script/test/follows.test.js)
+// State is {key: {s, t, n}}: key 'a:<name key>' (artist) or 'v:<name key>'
+// (venue); s 'f' follow, 'm' not following (muted), '' cleared; t when it was
+// set (ms); n the name as shown. Cleared records stay (as tombstones) so a
+// device with an old copy can't bring a follow back; per key the newest wins.
+const FOLLOW_STATES = { f: 1, m: 1, '': 1 };
+// Name -> lowercase ASCII tokens: accents folded, '&' read as 'and', everything
+// else that isn't a letter or digit is a separator.
+function followTokens(s) {
+  const t = String(s || '').toLowerCase()
+    .replace(/[øØ]/g, 'o').replace(/[æÆ]/g, 'ae').replace(/[åÅ]/g, 'a')
+    .replace(/[ðÐ]/g, 'd').replace(/[þÞ]/g, 'th').replace(/ß/g, 'ss')
+    .replace(/[łŁ]/g, 'l').replace(/[œŒ]/g, 'oe')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+  return t ? t.split(' ') : [];
+}
+// The key part of a name: tokens without a leading "the". A name with no
+// letters or digits at all ("!!!") keys on its lowercased text.
+function followNameKey(name) {
+  const tk = followTokens(name);
+  if (tk.length > 1 && tk[0] === 'the') tk.shift();
+  return tk.length ? tk.join(' ') : String(name || '').trim().toLowerCase();
+}
+const followKey = (kind, name) => (kind === 'v' ? 'v:' : 'a:') + followNameKey(name);
+const validFollowRec = r => !!(r && typeof r === 'object' && FOLLOW_STATES[r.s] && typeof r.t === 'number' && isFinite(r.t) && r.t > 0);
+const FOLLOW_RANK = { '': 0, m: 1, f: 2 };
+// Per key the newer record wins; a tie goes to '' then 'm' (the safer side),
+// so both devices pick the same one. Cleared records older than keepDays go.
+function mergeFollowState(local, remote, nowMs, keepDays) {
+  const a = local || {}, b = remote || {}, out = {};
+  const oldest = nowMs - keepDays * 86400000;
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (!/^[av]:./.test(k)) continue;
+    const x = validFollowRec(a[k]) ? a[k] : null, y = validFollowRec(b[k]) ? b[k] : null;
+    const w = x && y ? (y.t > x.t || (y.t === x.t && FOLLOW_RANK[y.s] < FOLLOW_RANK[x.s]) ? y : x) : (x || y);
+    if (!w || (w.s === '' && w.t < oldest)) continue;
+    out[k] = { s: w.s, t: w.t, n: typeof w.n === 'string' ? w.n.slice(0, 200) : '' };
+  }
+  return out;
+}
+const sameFollowState = (a, b) => {
+  const norm = o => JSON.stringify(Object.keys(o || {}).sort().map(k => [k, o[k].s, o[k].t, o[k].n]));
+  return norm(a) === norm(b);
+};
+// Set one key; returns the new state (input unchanged).
+function setFollow(state, kind, name, s, nowMs) {
+  const k = followKey(kind, name);
+  const cur = (state || {})[k];
+  return { ...(state || {}), [k]: { s, t: Math.max(nowMs, cur && validFollowRec(cur) ? cur.t + 1 : 0), n: String(name || '').slice(0, 200) } };
+}
+// Matching. Artist: the listed artist's key equals the followed key, or the
+// followed name appears as whole words inside it ("Get Busy w/ DJ Baysik +
+// Zmo" matches DJ Baysik) when the followed name is 2+ words or 6+ letters, so
+// short one-word names (Low, Air, Yes) don't match every title containing the
+// word. Venue: same key, or the listed venue starts with the followed one
+// ("Monarch - Upstairs Lounge" matches Monarch).
+function buildFollowIndex(state) {
+  const artists = [], venues = [];
+  for (const k of Object.keys(state || {})) {
+    const r = state[k];
+    if (!validFollowRec(r)) continue;
+    const key = k.slice(2), e = { key, s: r.s, t: r.t, contain: key.indexOf(' ') > 0 || key.length >= 6 };
+    (k[0] === 'a' ? artists : venues).push(e);
+  }
+  return { artists, venues, any: artists.length + venues.length > 0 };
+}
+// Best record per name (follow over not following over cleared; among those,
+// the newest), or null. `cache` maps name -> padded key and may be shared.
+function followRecFor(name, list, cache, venue) {
+  if (!list.length || !name) return null;
+  let pk = cache && cache.get(name);
+  if (pk === undefined) { pk = ' ' + followNameKey(name) + ' '; if (cache) cache.set(name, pk); }
+  let best = null;
+  for (const f of list) {
+    const hit = pk === ' ' + f.key + ' '
+      || (venue ? pk.startsWith(' ' + f.key + ' ') : f.contain && pk.indexOf(' ' + f.key + ' ') >= 0);
+    if (hit && (!best || FOLLOW_RANK[f.s] > FOLLOW_RANK[best.s] || (f.s === best.s && f.t > best.t))) best = f;
+  }
+  return best;
+}
+// What following says about one show:
+//   fa / ma   per listed artist: followed / not followed (arrays of booleans)
+//   fv / mv   the venue is followed / not followed
+//   followed  any artist or the venue is followed
+//   muted     not followed at all, and the venue is muted or every artist is
+//   calT      newest follow time among its followed artists (calendar), or 0
+//   unT       newest unfollow/mute time among its other matched artists, or 0
+function followMatch(e, idx, cache) {
+  const artists = Array.isArray(e.a) ? e.a : e.a ? [String(e.a)] : [];
+  const out = { fa: [], ma: [], fv: false, mv: false, followed: false, muted: false, calT: 0, unT: 0, mk: [] };
+  if (!idx || !idx.any) return out;
+  for (const a of artists) {
+    const r = followRecFor(a, idx.artists, cache, false);
+    out.fa.push(!!r && r.s === 'f'); out.ma.push(!!r && r.s === 'm');
+    if (r && r.s === 'm' && out.mk.indexOf('a:' + r.key) < 0) out.mk.push('a:' + r.key);
+    if (r && r.s === 'f') out.calT = Math.max(out.calT, r.t);
+    else if (r) out.unT = Math.max(out.unT, r.t);
+  }
+  const v = followRecFor(e.v, idx.venues, cache, true);
+  out.fv = !!v && v.s === 'f'; out.mv = !!v && v.s === 'm';
+  if (out.mv) out.mk.push('v:' + v.key);
+  out.followed = out.fv || out.fa.some(Boolean);
+  out.muted = !out.followed && (out.mv || (out.ma.length > 0 && out.ma.every(Boolean)));
+  return out;
+}
+// Clear these keys (undo Not following from a show); names are kept.
+function clearFollowKeys(state, keys, nowMs) {
+  const out = { ...(state || {}) };
+  for (const k of keys || []) {
+    const cur = out[k];
+    if (!cur || !validFollowRec(cur)) continue;
+    out[k] = { s: '', t: Math.max(nowMs, cur.t + 1), n: cur.n || '' };
+  }
+  return out;
+}
+// Calendar: unstar records for shows whose artists were unfollowed (or set to
+// not following), so they leave the subscribed calendar. Skips shows still on
+// it (starred, or another followed artist) and past shows.
+function followCalUnstars(events, matchOf, onCal, uid, todayStr) {
+  const byU = new Map();
+  for (const e of events || []) {
+    if (!e || !e.d || e.d < todayStr) continue;
+    const m = matchOf(e);
+    if (!m || !m.unT || onCal(e)) continue;
+    const u = uid(e), cur = byU.get(u);
+    if (!cur || m.unT > cur.t) byU.set(u, { u, d: e.d, t: Math.floor(m.unT) });
+  }
+  return [...byU.values()].sort((a, b) => (a.u < b.u ? -1 : 1));
+}
+// FOLLOW_END
 
 function debounce(fn, ms) {
   let timer;
@@ -1308,6 +1502,7 @@ const ANIM_STYLE = `
   @keyframes spin   { from{transform:rotate(0deg)} to{transform:rotate(360deg)} }
   @keyframes slideDown { from{opacity:0;transform:translateY(-6px)} to{opacity:1;transform:translateY(0)} }
   .card-hover:hover { background: var(--bg2) !important; }
+  .card-dim > :not(.dim-keep) { opacity: 0.4; }
   .filter-scroll::-webkit-scrollbar { display: none; }
   ::placeholder { color: var(--text3); }
   .more-panel { animation: slideDown 0.15s ease; }
@@ -1652,15 +1847,20 @@ function EtBadge({ et }) {
 }
 
 // ── EventCard ─────────────────────────────────────────────────────
-function EventCard({ event, tags, tickets, hidden, djOverrides, tagIndex, newSince, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit, driveUser, showEtBadge }) {
+function EventCard({ event, fm, showHidden, onUnhide, onUnmute, tags, tickets, hidden, djOverrides, tagIndex, newSince, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit, driveUser, showEtBadge }) {
   const tagged = isTagged(event, tags, tagIndex);
   const hasTicket = tickets && tickets[event.id];
   const isHidden = hidden && hidden[event.id];
   const genre = GENRES[resolveGenre(event.g)] || GENRES.other;
   const newEvent = isNewSince(event, newSince);
   const isDJ = event._isDJ;
+  const muted = !!(fm && fm.muted);
 
-  if (isHidden) return null;
+  if (isHidden && !showHidden) return null;
+  const dimmed = muted || !!isHidden;
+  // Undo for a muted show: the venue's Not following if that's what mutes it,
+  // and the artists' if every act is muted (a partial bill's mutes stay).
+  const unmuteKeys = muted ? fm.mk.filter(k => (k[0] === 'v' ? fm.mv : fm.ma.length > 0 && fm.ma.every(Boolean))) : [];
   if (event._cancelled) return React.createElement(CancelledCard, { event });
 
   const artists = artistArray(event.a);
@@ -1696,10 +1896,16 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, tagIndex, newSin
   });
 
   return React.createElement("div", {
-    className: 'card-hover',
+    className: dimmed ? 'card-hover card-dim' : 'card-hover',
     style: { ...S.card, position: 'relative',
-             ...(newEvent ? { boxShadow: 'inset 3px 0 0 var(--accent)', background: 'linear-gradient(90deg, #e8ff4714, transparent 45%)' } : null) }
+             ...(newEvent && !dimmed ? { boxShadow: 'inset 3px 0 0 var(--accent)', background: 'linear-gradient(90deg, #e8ff4714, transparent 45%)' } : null) },
   },
+    dimmed && React.createElement("div", { className: 'dim-keep', style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', fontSize: '9px', color: 'var(--text2)', letterSpacing: '0.05em' }, onClick: e => e.stopPropagation() },
+      isHidden && React.createElement("span", null, "✕ HIDDEN"),
+      isHidden && onUnhide && React.createElement("button", { style: { ...S.actionBtn, fontSize: '9px', padding: '1px 6px' }, onClick: () => onUnhide(event.id) }, "unhide"),
+      muted && React.createElement("span", null, fm.mv ? 'NOT FOLLOWING VENUE' : fm.ma.length > 1 ? 'NOT FOLLOWING ARTISTS' : 'NOT FOLLOWING ARTIST'),
+      muted && onUnmute && React.createElement("button", { style: { ...S.actionBtn, fontSize: '9px', padding: '1px 6px' }, title: 'Clear Not following for ' + unmuteKeys.map(k => k.slice(2)).join(', '), onClick: () => onUnmute(unmuteKeys) }, "follow again")
+    ),
     React.createElement("div", { style: { display: 'flex', alignItems: 'flex-start', gap: '8px' } },
       React.createElement("div", { style: { ...S.artistName, flex: 1, display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px', rowGap: '3px' } },
         artists.length === 0
@@ -1707,8 +1913,10 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, tagIndex, newSin
           : artists.map((artist, ai) =>
               React.createElement(React.Fragment, { key: ai },
                 ai > 0 && React.createElement("span", { style: { color: 'var(--text3)' } }, '·'),
+                fm && fm.fa[ai] && React.createElement("span", { style: { color: 'var(--accent)', fontSize: '10px' }, title: 'Following' }, '♥'),
                 React.createElement("span", {
-                  style: S.artistLink,
+                  style: fm && fm.ma[ai] && !muted ? { ...S.artistLink, color: 'var(--text3)', textDecoration: 'line-through' } : S.artistLink,
+                  title: fm && fm.ma[ai] ? 'Not following' : undefined,
                   onClick: (e) => { e.stopPropagation(); onArtistClick && onArtistClick(artist, event); }
                 }, artist)
               )
@@ -1747,7 +1955,7 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, tagIndex, newSin
         event.v && React.createElement("span", {
           style: S.venueLink,
           onClick: (e) => { e.stopPropagation(); onVenueClick && onVenueClick(event.v, event); }
-        }, event.v),
+        }, fm && fm.fv ? '♥ ' : '', event.v),
         venueTimeParts.length > 0 && React.createElement("span", { style: { color: 'var(--text3)', whiteSpace: 'nowrap' } },
           '· ', venueTimeParts.join(' · ')
         )
@@ -1780,8 +1988,105 @@ function EventCard({ event, tags, tickets, hidden, djOverrides, tagIndex, newSin
   );
 }
 
+// ── Follow / not following (v19.11) ──────────────────────────────
+function FollowButtons({ kind, name, follows, onSetFollow }) {
+  if (!name || !onSetFollow) return null;
+  const r = (follows || {})[followKey(kind, name)];
+  const s = r && validFollowRec(r) ? r.s : '';
+  const btn = (on, color) => ({ fontSize: '10px', padding: '3px 9px', borderRadius: '3px', cursor: 'pointer',
+    border: `1px solid ${on ? color : 'var(--border)'}`, color: on ? 'var(--bg)' : 'var(--text2)', background: on ? color : 'transparent' });
+  return React.createElement("div", { style: { display: 'flex', gap: '6px', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap' } },
+    React.createElement("button", {
+      style: btn(s === 'f', 'var(--accent)'),
+      title: kind === 'a' ? 'Highlight their shows, count them under NEW ♥, and add them to your starred calendar' : 'Highlight shows here and count them under NEW ♥',
+      onClick: () => onSetFollow(kind, name, s === 'f' ? '' : 'f')
+    }, s === 'f' ? '♥ Following' : '♡ Follow'),
+    React.createElement("button", {
+      style: btn(s === 'm', 'var(--text3)'),
+      title: 'Grey out or hide their shows (choose under ♥ Following)',
+      onClick: () => onSetFollow(kind, name, s === 'm' ? '' : 'm')
+    }, s === 'm' ? '⊘ Not following' : 'Not following')
+  );
+}
+
+function FollowsModal({ follows, prefs, savePrefs, events, fmOf, onSetFollow, onArtistClick, onVenueClick, onClose }) {
+  const [adding, setAdding] = useState('');
+  const [addKind, setAddKind] = useState('a');
+  useEffect(() => {
+    const h = e => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', h);
+    return () => document.removeEventListener('keydown', h);
+  }, []);
+  // Upcoming show counts per follow key, so a follow that matches nothing stands out.
+  const counts = useMemo(() => {
+    const out = {}, today = todayStr();
+    const idx = buildFollowIndex(follows), cache = new Map();
+    for (const e of events || []) {
+      if (!e.d || e.d < today) continue;
+      for (const a of artistArray(e.a)) { const r = followRecFor(a, idx.artists, cache, false); if (r) out['a:' + r.key] = (out['a:' + r.key] || 0) + 1; }
+      const v = followRecFor(e.v, idx.venues, cache, true);
+      if (v) out['v:' + v.key] = (out['v:' + v.key] || 0) + 1;
+    }
+    return out;
+  }, [follows, events]);
+  const rows = s => Object.keys(follows || {}).filter(k => follows[k] && follows[k].s === s)
+    .sort((a, b) => (a[0] !== b[0] ? (a[0] === 'a' ? -1 : 1) : (follows[a].n || a).localeCompare(follows[b].n || b)));
+  const following = rows('f'), muted = rows('m');
+  const mode = prefs.mutedMode === 'hide' ? 'hide' : 'grey';
+  const head = t => React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', letterSpacing: '0.1em', margin: '14px 0 6px' } }, t);
+  const row = k => {
+    const r = follows[k], kind = k[0], name = r.n || k.slice(2), n = counts[k] || 0;
+    return React.createElement("div", { key: k, style: { display: 'flex', alignItems: 'center', gap: '8px', borderTop: '1px solid var(--border2)', padding: '6px 0', fontSize: '12px' } },
+      React.createElement("span", { style: { color: 'var(--text3)', fontSize: '9px', width: '38px', flexShrink: 0 } }, kind === 'a' ? 'ARTIST' : 'VENUE'),
+      React.createElement("span", {
+        style: { flex: 1, minWidth: 0, cursor: 'pointer', color: 'var(--text)', borderBottom: '1px dotted var(--border)' },
+        onClick: () => (kind === 'a' ? onArtistClick(name) : onVenueClick(name))
+      }, name),
+      React.createElement("span", { style: { color: 'var(--text3)', fontSize: '10px', whiteSpace: 'nowrap' } }, n ? `${n} upcoming` : 'none listed'),
+      React.createElement("button", { style: { ...S.actionBtn, padding: '2px 6px' }, title: 'Undo', onClick: () => onSetFollow(kind, name, '') }, "✕")
+    );
+  };
+  const add = () => { const n = adding.trim(); if (!n) return; onSetFollow(addKind, n, 'f'); setAdding(''); };
+  return React.createElement("div", { style: S.modal, onClick: onClose },
+    React.createElement("div", { style: S.modalInner, onClick: e => e.stopPropagation() },
+      React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
+        React.createElement("div", { style: S.modalTitle }, "♥ FOLLOWING"),
+        React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose }, "×")
+      ),
+      React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.5, marginTop: '6px' } },
+        "Follow or set Not following from an artist or venue page (tap its name on a show). Followed shows get a ♥ and count under NEW ♥; followed artists' shows also go into your starred-shows calendar. Syncs across devices when signed in."),
+      head(`FOLLOWING (${following.length})`),
+      following.length ? following.map(row) : React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)' } }, "Nothing yet."),
+      React.createElement("div", { style: { display: 'flex', gap: '6px', marginTop: '8px' } },
+        React.createElement("select", {
+          value: addKind, onChange: e => setAddKind(e.target.value),
+          style: { ...S.input, width: 'auto', fontSize: '12px', padding: '4px 6px' }
+        }, React.createElement("option", { value: 'a' }, "Artist"), React.createElement("option", { value: 'v' }, "Venue")),
+        React.createElement("input", {
+          style: { ...S.input, fontSize: '14px', padding: '4px 8px' }, value: adding, placeholder: 'Follow a name not listed yet…',
+          onChange: e => setAdding(e.target.value), onKeyDown: e => { if (e.key === 'Enter') add(); }
+        }),
+        React.createElement("button", { style: { ...S.actionBtn, color: 'var(--accent)', borderColor: 'var(--accent)', whiteSpace: 'nowrap' }, onClick: add }, "♡ Follow")
+      ),
+      head(`NOT FOLLOWING (${muted.length})`),
+      React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px', fontSize: '11px', color: 'var(--text2)' } },
+        "Their shows are",
+        React.createElement("div", { style: S.sectionToggle },
+          ['grey', 'hide'].map(m => React.createElement("button", {
+            key: m, style: { ...S.sectionBtn(mode === m), ...(m === 'hide' ? { borderRight: 'none' } : null) },
+            onClick: () => savePrefs({ ...prefs, mutedMode: m })
+          }, m === 'grey' ? 'greyed out' : 'hidden'))
+        )
+      ),
+      React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', marginBottom: '4px', lineHeight: 1.5 } },
+        "A show is muted when its venue is, or every artist on the bill is. A followed artist or venue on the same show wins."),
+      muted.length ? muted.map(row) : React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)' } }, "Nothing muted.")
+    )
+  );
+}
+
 // ── Artist Panel ─────────────────────────────────────────────────
-function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex, onToggleTag, onToggleTicket, onHide, onVenueClick, onBack, onClose }) {
+function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onVenueClick, onBack, onClose }) {
   const artistEvents = events.filter(e =>
     artistArray(e.a).some(a => a.toLowerCase() === artistName.toLowerCase())
   ).sort((a, b) => a.d < b.d ? -1 : 1);
@@ -1811,6 +2116,7 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex,
         ),
         React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose }, "×")
       ),
+      React.createElement(FollowButtons, { kind: 'a', name: artistName, follows, onSetFollow }),
       (() => {
         const src = artistEvents[0] || {};
         const genreBadges = (Array.isArray(src.g) ? src.g : [src.g])
@@ -1896,7 +2202,7 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex,
 }
 
 // ── Venue Panel ───────────────────────────────────────────────────
-function VenuePanel({ venueName, events, tags, tickets, tagIndex, onToggleTag, onToggleTicket, onHide, onArtistClick, onBack, onClose }) {
+function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onArtistClick, onBack, onClose }) {
   const venueEvents = events.filter(e => e.v === venueName).sort((a, b) => a.d < b.d ? -1 : 1);
   const sample = venueEvents[0] || {};
 
@@ -1946,6 +2252,8 @@ function VenuePanel({ venueName, events, tags, tickets, tagIndex, onToggleTag, o
         ),
         React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose }, "×")
       ),
+      React.createElement("div", { style: { marginTop: '8px' } },
+        React.createElement(FollowButtons, { kind: 'v', name: venueName, follows, onSetFollow })),
       React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', letterSpacing: '0.1em', marginBottom: '8px' } },
         `UPCOMING SHOWS (${venueEvents.length})`),
       venueEvents.map(e => {
@@ -2323,9 +2631,10 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
     React.createElement(Row, { label: "Free only", field: "freeOnly" }),
     React.createElement(Row, { label: "All ages only", field: "allAgesOnly" }),
     React.createElement(Row, { label: "Saved shows only", field: "showSaved", desc: "Shows you've starred" }),
+    React.createElement(Row, { label: "Following only", field: "followingOnly", desc: "Artists and venues you follow ♥" }),
     React.createElement(Row, { label: "Has tickets", field: "showTickets", desc: "Events you've marked as purchased" }),
     React.createElement(Row, { label: "Starred (no ticket)", field: "showStarredNoTicket", desc: "Liked but not yet ticketed" }),
-    React.createElement(Row, { label: "Show hidden events", field: "showHidden", desc: "Events you've dismissed with ✕" }),
+    React.createElement(Row, { label: "Show hidden & muted", field: "showHidden", desc: "Shows you hid with ✕ or set to Not following, greyed, with undo" }),
     React.createElement(Row, { label: "Show DJ / club events", field: "showDJ", desc: "Shows from 19hz, Crybaby, Monarch, etc." }),
     React.createElement(Row, { label: "Hide recurring events", field: "hideRecurring", desc: "Filters out weekly/monthly club nights" }),
     React.createElement(Row, { label: "Recurring events only", field: "recurringOnly", desc: "Show only regular series" }),
@@ -2975,6 +3284,9 @@ function App() {
   // v19.9: unstars are remembered (with the show's date) so star sync and the
   // starred calendar can tell "unstarred here" from "never starred on this device".
   const [unstarred, setUnstarred] = useState(() => lsGet(UNSTARRED_KEY, {}));
+  // v19.11: follows / not following ({key: {s, t, n}}), synced through Drive.
+  const [follows, setFollows] = useState(() => lsGet(FOLLOWS_KEY, {}));
+  const [showFollows, setShowFollows] = useState(false);
   // v19.7: newSince is this visit's baseline (fixed for the visit so highlights
   // don't vanish as you look); the stored marker advances when the app is hidden.
   const [newSince, setNewSince] = useState(() => seenAt(lsGet(SEEN_KEY, null)));
@@ -2992,6 +3304,7 @@ function App() {
     showStarredNoTicket: false, hideRecurring: false, recurringOnly: false,
     timeBuckets: [], timeRange: [0, 1439], recencyMode: 'da',
     recencyWindow: null, dateRange: null,
+    followingOnly: false, mutedMode: 'grey',
   };
 
   const tagIndex = useMemo(() => buildTagIndex(tags), [tags]);
@@ -3096,6 +3409,40 @@ function App() {
   if (!_debouncedStarSync.current) {
     _debouncedStarSync.current = debounce(() => { syncStars().catch(() => {}); }, 600);
   }
+  // v19.11: follow sync, same triggers as stars. State comes from localStorage.
+  const syncFollows = useCallback(async (tok) => {
+    const token = tok || await getOrRefreshToken();
+    if (!token) return null;
+    const r = await syncFollowsWithDrive(token);
+    setFollows(lsGet(FOLLOWS_KEY, {}));
+    return r;
+  }, []);
+  const _debouncedFollowSync = useRef(null);
+  if (!_debouncedFollowSync.current) {
+    _debouncedFollowSync.current = debounce(() => { syncFollows().catch(() => {}); }, 600);
+  }
+  const syncHidden = useCallback(async (tok) => {
+    const token = tok || await getOrRefreshToken();
+    if (!token) return null;
+    const r = await syncHiddenWithDrive(token);
+    setHidden(lsGet(HIDDEN_KEY, {}));
+    return r;
+  }, []);
+  const _debouncedHiddenSync = useRef(null);
+  if (!_debouncedHiddenSync.current) {
+    _debouncedHiddenSync.current = debounce(() => { syncHidden().catch(() => {}); }, 600);
+  }
+  const clearFollows = useCallback(keys => {
+    const next = clearFollowKeys(lsGet(FOLLOWS_KEY, {}), keys, Date.now());
+    lsSet(FOLLOWS_KEY, next); setFollows(next);
+    _debouncedFollowSync.current();
+  }, []);
+  const changeFollow = useCallback((kind, name, s) => {
+    if (!name) return;
+    const next = setFollow(lsGet(FOLLOWS_KEY, {}), kind, name, s, Date.now());
+    lsSet(FOLLOWS_KEY, next); setFollows(next);
+    _debouncedFollowSync.current();
+  }, []);
 
   const runDriveSync = useCallback(async (token) => {
     setDriveSyncing(true); setDriveSyncMsg('');
@@ -3111,13 +3458,15 @@ function App() {
       if (drivePrefs) { savePrefs({ ...PREFS_DEFAULTS, ...prefs, ...drivePrefs }); }
       else { await driveWrite(token, GOOG_PREFS_FILE, prefs); }
       const r = await syncStars(token);
+      try { await syncFollows(token); } catch {}
+      try { await syncHidden(token); } catch {}
       const n = Object.keys(r.stars).length;
       setDriveSyncMsg(r.firstBackup ? `Signed in · ${n} shows backed up`
         : r.restored > 0 ? `Synced — ${r.restored} saved show${r.restored > 1 ? 's' : ''} restored`
         : 'Synced with Drive');
     } catch (e) { setDriveSyncMsg('Sync error: ' + e.message); }
     finally { setDriveSyncing(false); setTimeout(() => setDriveSyncMsg(''), 6000); }
-  }, [prefs, syncStars]);
+  }, [prefs, syncStars, syncFollows, syncHidden]);
 
   useEffect(() => {
     const savedUser = lsGet(GDRIVE_USER_KEY, null);
@@ -3127,6 +3476,8 @@ function App() {
       scheduleTokenRefresh();
       syncSeenWithDrive(tok).then(mergeDriveSeen).catch(() => {});
       syncStars(tok).catch(() => {});
+      syncFollows(tok).catch(() => {});
+      syncHidden(tok).catch(() => {});
       fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: `Bearer ${tok}` } })
         .then(r => r.json())
         .then(u => { if (u.email) { setDriveUser({ email: u.email }); lsSet(GDRIVE_USER_KEY, { email: u.email }); } })
@@ -3224,12 +3575,16 @@ function App() {
     let hiddenAt = null;
     const onVis = () => {
       if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
-      if (hiddenAt !== null && Date.now() - hiddenAt >= STAR_SYNC_ON_RETURN_MS) syncStars().catch(() => {});
+      if (hiddenAt !== null && Date.now() - hiddenAt >= STAR_SYNC_ON_RETURN_MS) {
+        syncStars().catch(() => {});
+        syncFollows().catch(() => {});
+        syncHidden().catch(() => {});
+      }
       hiddenAt = null;
     };
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
-  }, [syncStars]);
+  }, [syncStars, syncFollows, syncHidden]);
   const savePrefs = p => {
     setPrefs(p); lsSet(PREFS_KEY, p); syncPrefsToDrive(p);
     if (p.regions && p.regions.length > 0) setHeaderRegion('all');
@@ -3349,6 +3704,16 @@ function App() {
     return [...localAdds, ...serverMerged].map(e => ({ ...e, _isDJ: classifyDJ(e, djOverrides) }));
   }, [events, overridesTick, djOverrides, cacheInfo]);
 
+  // v19.11: what follows / not following say about each show (keyed by the
+  // event object, so panels that get allEvents share it).
+  const followIdx = useMemo(() => buildFollowIndex(follows), [follows]);
+  const followMatches = useMemo(() => {
+    const cache = new Map(), out = new Map();
+    if (followIdx.any) allEvents.forEach(e => out.set(e, followMatch(e, followIdx, cache)));
+    return out;
+  }, [allEvents, followIdx]);
+  const fmOf = useCallback(e => followMatches.get(e) || null, [followMatches]);
+
   const _migratedRef = useRef(false);
   useEffect(() => {
     if (_migratedRef.current) return;
@@ -3407,6 +3772,9 @@ function App() {
       if (!e.d || e.d < today) return false;
       if (hasEnded(e)) return false;
       if (!effectivePrefs.showHidden && hidden[e.id]) return false;
+      const fm = followMatches.get(e);
+      if (effectivePrefs.mutedMode === 'hide' && !effectivePrefs.showHidden && fm && fm.muted) return false;
+      if (effectivePrefs.followingOnly && !(fm && fm.followed)) return false;
       if (activePage === 'shows') {
         if (e._isDJ && effectivePrefs.showDJ !== true) return false;
         if (OTHER_ET_TYPES.has(e.et)) return false;
@@ -3481,12 +3849,15 @@ function App() {
       if (a.d !== b.d) return a.d < b.d ? -1 : 1;
       return midpointMins(a) - midpointMins(b);
     });
-  }, [allEvents, effectivePrefs, tags, tickets, hidden, searchQuery, myChangesView, myChangedIds, activePage, driveUser]);
+  }, [allEvents, effectivePrefs, tags, tickets, hidden, searchQuery, myChangesView, myChangedIds, activePage, driveUser, followMatches]);
 
   // v19.7: NEW count follows the other filters; the NEW toggle narrows to it.
   const newCount = useMemo(
     () => baseFiltered.reduce((n, e) => n + (isNewSince(e, newSince) ? 1 : 0), 0),
     [baseFiltered, newSince]);
+  const newFollowCount = useMemo(
+    () => baseFiltered.reduce((n, e) => { const m = followMatches.get(e); return n + (m && m.followed && isNewSince(e, newSince) ? 1 : 0); }, 0),
+    [baseFiltered, newSince, followMatches]);
   const filtered = useMemo(
     () => newOnly ? baseFiltered.filter(e => isNewSince(e, newSince)) : baseFiltered,
     [baseFiltered, newOnly, newSince]);
@@ -3497,6 +3868,7 @@ function App() {
       if (!e.d || e.d < today) return false;
       if (hasEnded(e)) return false;
       if (!effectivePrefs.showHidden && hidden[e.id]) return false;
+      if (effectivePrefs.mutedMode === 'hide' && !effectivePrefs.showHidden) { const fm = followMatches.get(e); if (fm && fm.muted) return false; }
       if (activePage === 'shows') {
         if (e._isDJ && effectivePrefs.showDJ !== true) return false;
         if (OTHER_ET_TYPES.has(e.et)) return false;
@@ -3508,7 +3880,7 @@ function App() {
       if (effectivePrefs.regions && effectivePrefs.regions.length > 0 && !effectivePrefs.regions.includes(e.r)) return false;
       return true;
     }).length;
-  }, [allEvents, effectivePrefs, hidden, activePage]);
+  }, [allEvents, effectivePrefs, hidden, activePage, followMatches]);
 
   const savedCount = useMemo(() => {
     const today = todayStr();
@@ -3551,7 +3923,20 @@ function App() {
     saveTags(next, un);
   };
   const toggleTicket = id => { const next = { ...tickets }; if (next[id]) delete next[id]; else next[id] = Date.now(); setTickets(next); lsSet(TICKETS_KEY, next); };
-  const hideEvent    = id => { const next = { ...hidden, [id]: Date.now() }; setHidden(next); lsSet(HIDDEN_KEY, next); };
+  // v19.11: hide / un-hide read the saved lists (a sync may have landed) and sync to Drive.
+  const hideEvent    = id => {
+    const next = { ...lsGet(HIDDEN_KEY, {}), [id]: Date.now() };
+    const un = { ...lsGet(UNHIDDEN_KEY, {}) }; delete un[id];
+    lsSet(HIDDEN_KEY, next); lsSet(UNHIDDEN_KEY, un); setHidden(next);
+    _debouncedHiddenSync.current();
+  };
+  const unhideEvent  = id => {
+    const next = { ...lsGet(HIDDEN_KEY, {}) }; delete next[id];
+    const ev = allEvents.find(e => e.id === id);
+    const un = { ...lsGet(UNHIDDEN_KEY, {}), [id]: { t: Date.now(), d: (ev && ev.d) || todayStr() } };
+    lsSet(HIDDEN_KEY, next); lsSet(UNHIDDEN_KEY, un); setHidden(next);
+    _debouncedHiddenSync.current();
+  };
   const toggleDJ     = (id, val) => { const next = { ...djOverrides, [id]: val }; setDjOverrides(next); lsSet(DJ_OVERRIDE_KEY, next); };
 
   // v19.9: starred shows calendar. Every signed-in device pushes its stars
@@ -3564,9 +3949,25 @@ function App() {
   const saveCalSub = v => { setCalSub(v); if (v) lsSet(CAL_SUB_KEY, v); else { try { localStorage.removeItem(CAL_SUB_KEY); } catch {} } };
   const calPayload = useMemo(() => {
     if (!allEvents.length) return null;
-    const stars = starredSubEvents(allEvents, e => isTagged(e, tags, tagIndex), eventTimings);
-    return { stars, unstars: calUnstars(unstarred, stars, todayStr(), CAL_UNSTAR_KEEP_DAYS) };
-  }, [allEvents, tags, tagIndex, unstarred]);
+    // v19.11: shows by followed artists go on the calendar too (as of the
+    // follow time; an unstar after that takes one off). Unfollowing an artist
+    // sends unstar records for its shows that nothing else keeps on.
+    const followCalT = e => {
+      const m = followMatches.get(e);
+      if (!m || !m.calT) return 0;
+      const u = unstarred[e.id];
+      return u && starTs(u.t) >= m.calT ? 0 : m.calT;
+    };
+    const onCal = e => isTagged(e, tags, tagIndex) || followCalT(e);
+    const stars = starredSubEvents(allEvents, onCal, eventTimings);
+    const byU = new Map(calUnstars(unstarred, stars, todayStr(), CAL_UNSTAR_KEEP_DAYS).map(x => [x.u, x]));
+    for (const x of followCalUnstars(allEvents, fmOf, e => !!onCal(e), calUid, todayStr())) {
+      const cur = byU.get(x.u);
+      if (!cur || x.t > cur.t) byU.set(x.u, x);
+    }
+    const unstars = [...byU.values()].sort((a, b) => (a.u < b.u ? -1 : 1)).slice(0, 2000);
+    return { stars, unstars };
+  }, [allEvents, tags, tagIndex, unstarred, followMatches, fmOf]);
   const calPayloadSig = useMemo(() => (calPayload ? calSig(JSON.stringify(calPayload)) : null), [calPayload]);
   const calApplied = (res, sig) => {
     setCalError(null);
@@ -3647,6 +4048,7 @@ function App() {
     prefs.genres && prefs.genres.length > 0,
     prefs.subgenres && prefs.subgenres.length > 0,
     prefs.regions && prefs.regions.length > 0,
+    prefs.followingOnly,
   ].filter(Boolean).length;
 
   const subtitleText = useMemo(() => {
@@ -3710,7 +4112,7 @@ function App() {
             style: { ...S.actionBtn, fontSize: '10px', fontWeight: 700, letterSpacing: '0.05em', whiteSpace: 'nowrap',
                      color: newOnly ? 'var(--bg)' : 'var(--accent)', background: newOnly ? 'var(--accent)' : 'transparent', borderColor: 'var(--accent)' },
             onClick: () => setNewOnly(v => !v)
-          }, `NEW ${newCount}`),
+          }, `NEW ${newCount}${newFollowCount > 0 ? ` ♥${newFollowCount}` : ''}`),
           React.createElement("button", {
             style: { ...S.actionBtn, color: prefs.showSaved ? 'var(--accent)' : 'var(--text3)' },
             onClick: () => savePrefs({ ...prefs, showSaved: !prefs.showSaved })
@@ -3751,8 +4153,14 @@ function App() {
           }, myChangedIds.size > 0 ? `Mine (${myChangedIds.size})` : 'Mine')
         ),
         React.createElement("button", {
+          style: { ...S.actionBtn, fontSize: '10px', whiteSpace: 'nowrap',
+                   color: followIdx.artists.some(f => f.s === 'f') || followIdx.venues.some(f => f.s === 'f') ? 'var(--accent)' : 'var(--text3)' },
+          title: 'Artists and venues you follow or have set to Not following',
+          onClick: () => setShowFollows(true)
+        }, `♥ Following${(() => { const n = Object.values(follows).filter(r => r && r.s === 'f').length; return n ? ` (${n})` : ''; })()}`),
+        React.createElement("button", {
           style: { ...S.actionBtn, fontSize: '9px', color: activeSecondaryCount > 0 || searchQuery || headerRegion !== 'all' ? 'var(--accent)' : 'var(--text3)' },
-          onClick: () => { savePrefs({ ...PREFS_DEFAULTS }); setSearchQuery(''); setMyChangesView(false); setHeaderRegion('all'); }
+          onClick: () => { savePrefs({ ...PREFS_DEFAULTS, mutedMode: prefs.mutedMode }); setSearchQuery(''); setMyChangesView(false); setHeaderRegion('all'); }
         }, "clear filters"),
         React.createElement("button", {
           style: {
@@ -3823,7 +4231,7 @@ function App() {
         ),
         React.createElement("button", {
           style: { ...S.actionBtn, marginTop: '12px', color: 'var(--accent)' },
-          onClick: () => { savePrefs({ ...PREFS_DEFAULTS }); setSearchQuery(''); }
+          onClick: () => { savePrefs({ ...PREFS_DEFAULTS, mutedMode: prefs.mutedMode }); setSearchQuery(''); }
         }, "Clear filters")
       ),
 
@@ -3855,7 +4263,8 @@ function App() {
               React.createElement("div", { style: S.timeDivider }, timeBucketLabel[tb]),
               timeBuckets[tb].map((event, i) =>
                 React.createElement(EventCard, {
-                  key: event.id, event,
+                  key: event.id, event, fm: followMatches.get(event),
+                  showHidden: !!effectivePrefs.showHidden, onUnhide: unhideEvent, onUnmute: clearFollows,
                   tags, tickets, hidden, djOverrides, tagIndex, newSince,
                   onToggleTag: toggleTag, onToggleTicket: toggleTicket,
                   onHide: hideEvent, onToggleDJ: toggleDJ,
@@ -3895,7 +4304,7 @@ function App() {
     // ── Modals ──
     artistPanel && React.createElement(ArtistPanel, {
       artistName: artistPanel.name, events: allEvents, artistLinks,
-      tags, tickets, tagIndex,
+      tags, tickets, tagIndex, follows, onSetFollow: changeFollow,
       onToggleTag: toggleTag, onToggleTicket: toggleTicket, onHide: hideEvent,
       onVenueClick: (vname) => {
         setPanelHistory(h => [...h, { type: 'artist', value: artistPanel }]);
@@ -3912,7 +4321,7 @@ function App() {
     }),
     venuePanel && React.createElement(VenuePanel, {
       venueName: venuePanel, events: allEvents,
-      tags, tagIndex, tickets,
+      tags, tagIndex, tickets, follows, onSetFollow: changeFollow,
       onToggleTag: toggleTag, onToggleTicket: toggleTicket, onHide: hideEvent,
       onArtistClick: (name) => {
         setPanelHistory(h => [...h, { type: 'venue', value: venuePanel }]);
@@ -3938,6 +4347,12 @@ function App() {
       onSubmitCancel: submitCancel,
       onToggleDJ: toggleDJ,
       onClose: () => setEditingEvent(null),
+    }),
+    showFollows && React.createElement(FollowsModal, {
+      follows, prefs, savePrefs, events: allEvents, fmOf, onSetFollow: changeFollow,
+      onArtistClick: name => { setShowFollows(false); setArtistPanel({ name }); },
+      onVenueClick: name => { setShowFollows(false); setVenuePanel(name); },
+      onClose: () => setShowFollows(false),
     }),
     showShare && React.createElement(ShareModal, {
       events: filtered,

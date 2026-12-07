@@ -3,3 +3,5 @@
 # generate them at runtime.
 715223ca7340d6fe44e8119e153766608c814eec:apps-script/test/worker.test.js:generic-api-key:11
 715223ca7340d6fe44e8119e153766608c814eec:apps-script/test/worker.test.js:generic-api-key:62
+# PR 23: localStorage key name UNHIDDEN_KEY = 'bay-unhidden-v1' (not a secret); line now carries gitleaks:allow.
+3e811c4900beaf3636eeac55e2418a1d19bc8e62:index.html:generic-api-key:170
