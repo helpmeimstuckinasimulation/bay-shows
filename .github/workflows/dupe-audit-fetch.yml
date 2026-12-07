@@ -1,4 +1,4 @@
-# TEMPORARY (audit only, never merged): snapshot the live feeds for the duplicate audit.
+# TEMPORARY (run 2) (audit only, never merged): snapshot the live feeds for the duplicate audit.
 name: Dupe audit fetch
 on:
   push:
@@ -14,5 +14,5 @@ jobs:
           curl -sSL --retry 3 -m 120 -o out/legacy.json "https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec"
           curl -sSL --retry 3 -m 60 -o out/edge.json "https://bay-shows-auth.dranahan.workers.dev/feed"
           ls -la out; head -c 300 out/legacy.json; echo; head -c 300 out/edge.json
-      - uses: actions/upload-artifact@v4
-        with: { name: feeds, path: out, retention-days: 3 }
+      - run: |
+          tar czf - -C out . | base64 -w 120 | sed 's/^/B64:/'
