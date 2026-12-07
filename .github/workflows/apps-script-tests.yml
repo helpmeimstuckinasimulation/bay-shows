@@ -36,5 +36,15 @@ jobs:
           node-version: 22
       - name: Syntax check
         run: for f in apps-script/src/*.js bay-shows-auth-worker.js; do node --check "$f"; done
-      - name: Parser fixtures + unit tests
+      # Twice: Apps Script runs in America/Los_Angeles (appsscript.json), runners
+      # in UTC. Date math that only works in one of them (PR 32: Yoshi's runs
+      # a day early) fails one of the two runs.
+      - name: Parser fixtures + unit tests (UTC)
         run: node --test apps-script/test/*.test.js
+        env:
+          TZ: UTC
+      - name: Parser fixtures + unit tests (Pacific, as deployed)
+        if: success() || failure()
+        run: node --test apps-script/test/*.test.js
+        env:
+          TZ: America/Los_Angeles

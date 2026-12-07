@@ -159,7 +159,11 @@ script time zone (`test/yoshis.test.js` runs in Pacific time). No new scopes.
 
 `node --test apps-script/test/*.test.js` (Node 20+, no install; Cloud Shell has it).
 The GitHub Action **Apps Script tests** runs the same thing on every push/PR that
-touches `apps-script/`.
+touches `apps-script/`, twice: `TZ=UTC` and `TZ=America/Los_Angeles` (the zone
+Apps Script runs in). Date math that only works in one zone fails one pass; run
+`TZ=America/Los_Angeles node --test ...` locally to match production.
+`test/timezones.test.js` covers the zone/DST cases from the v2.42 audit, and the
+harness's `Utilities.formatDate` honors the zone it's given.
 
 - `harness.js` loads `src/*.js` into a Node `vm` with stubbed Apps Script services
   and the clock frozen at the fixture capture time, so tests run the deployed code

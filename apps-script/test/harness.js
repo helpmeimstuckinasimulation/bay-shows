@@ -18,6 +18,19 @@ function frozenDate(nowIso) {
   return FrozenDate;
 }
 
+// Utilities.formatDate(date, timeZone, pattern) for the SimpleDateFormat letters
+// the sources use. It honors timeZone like the real one (the old stub returned
+// UTC ISO whatever zone was asked for, which hid zone bugs).
+function formatDate(d, tz, pattern) {
+  const parts = {};
+  new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', weekday: 'short',
+  }).formatToParts(new Date(+d)).forEach((p) => { parts[p.type] = p.value; });
+  const map = { yyyy: parts.year, MM: parts.month, dd: parts.day, HH: parts.hour, mm: parts.minute, ss: parts.second, EEE: parts.weekday };
+  return String(pattern).replace(/yyyy|MM|dd|HH|mm|ss|EEE/g, (k) => map[k]);
+}
+
 function noIo(name) {
   return new Proxy({}, { get(_, prop) { throw new Error(name + '.' + String(prop) + ' is not available in tests'); } });
 }
@@ -35,7 +48,7 @@ function loadScript(opts = {}) {
       setProperty: (k, v) => { props[k] = String(v); },
       deleteProperty: (k) => { delete props[k]; },
     }) },
-    Utilities: { formatDate: (d) => d.toISOString(), getUuid: () => '00000000-0000-0000-0000-000000000000' },
+    Utilities: { formatDate, getUuid: () => '00000000-0000-0000-0000-000000000000' },
     UrlFetchApp: noIo('UrlFetchApp'), DriveApp: noIo('DriveApp'), SpreadsheetApp: noIo('SpreadsheetApp'),
     DocumentApp: noIo('DocumentApp'), MailApp: noIo('MailApp'), ScriptApp: noIo('ScriptApp'),
     Session: noIo('Session'), ContentService: noIo('ContentService'), CacheService: noIo('CacheService'),
@@ -56,4 +69,4 @@ function loadScript(opts = {}) {
 // deepStrictEqual treats as different. Compare plain() copies instead.
 function plain(x) { return JSON.parse(JSON.stringify(x)); }
 
-module.exports = { loadScript, plain };
+module.exports = { loadScript, plain, formatDate };

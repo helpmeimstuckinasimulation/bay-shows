@@ -48,8 +48,14 @@ jobs:
           node-version: 22
       - name: Syntax check
         run: for f in apps-script/src/*.js; do node --check "$f"; done
-      - name: Parser fixtures + unit tests
+      - name: Parser fixtures + unit tests (UTC)
         run: node --test apps-script/test/*.test.js
+        env:
+          TZ: UTC
+      - name: Parser fixtures + unit tests (Pacific, as deployed)
+        run: node --test apps-script/test/*.test.js
+        env:
+          TZ: America/Los_Angeles
 
   deploy:
     needs: test
