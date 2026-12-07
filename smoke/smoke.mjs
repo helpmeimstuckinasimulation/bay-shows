@@ -129,23 +129,37 @@ async function checkApp() {
     }
   };
   const countCards = () => settled(() => page.locator('.card-hover').count());
+  // Polls rather than waiting once: cards can render, then vanish while the
+  // controllerchange reload rebuilds the page.
   const waitForCards = async () => {
-    await settled(() => page.waitForFunction(() => document.querySelectorAll('.card-hover').length > 0, null, { timeout: RENDER_TIMEOUT_MS }));
-    return countCards();
+    const deadline = Date.now() + RENDER_TIMEOUT_MS;
+    for (;;) {
+      const n = await countCards().catch(() => 0);
+      if (n > 0) return n;
+      if (Date.now() > deadline) return 0;
+      await sleep(500);
+    }
   };
+  // First visit: wait (briefly) for the new service worker to claim the page,
+  // which triggers the app's own reload, so later checks see the settled page.
+  const waitForClaim = () => settled(() => page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 20_000 })).catch(() => {});
   const pageVersion = () => settled(() => page.evaluate(() => (document.documentElement.innerHTML.match(/BAY SHOWS PWA\s+v([\d.]+)/) || [])[1] || null));
 
   try {
     await check('app', 'shows render on first load', async () => {
       const t0 = Date.now();
       await page.goto(APP_URL, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+      const first = await waitForCards();
+      must(first > 0, 'no show cards before the service worker took over');
+      await waitForClaim();
+      await sleep(1500);
       const n = await waitForCards();
       const subtitle = await settled(() => page.evaluate(() => {
         const re = /^\d+(\/\d+)? (shows|club nights|events|other events)\b/;
         const el = [...document.querySelectorAll('div')].find((d) => re.test(d.textContent || '') && d.children.length <= 3);
         return el ? el.textContent.trim().slice(0, 80) : '';
       }));
-      must(n > 0, 'no show cards');
+      must(n > 0, 'shows rendered, then disappeared after the service worker reload');
       return `${n} cards in ${((Date.now() - t0) / 1000).toFixed(1)} s; header "${subtitle}"`;
     });
 
