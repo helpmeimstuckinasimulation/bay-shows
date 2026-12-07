@@ -1,0 +1,116 @@
+# Post-deploy smoke test: loads the LIVE app in a phone-sized headless browser
+# and probes the Worker (smoke/smoke.mjs). Runs
+#   - after every GitHub Pages deploy of main (expects the deployed commit's
+#     versions, waiting up to 10 min for the Pages CDN),
+#   - daily at ~7:20 AM PT (catches Worker, feed or CDN breakage between deploys),
+#   - on demand (Actions > App smoke test > Run workflow).
+# No secrets. On failure GitHub emails whoever triggered the run, and the alert
+# job opens (or comments on) one "App smoke test failing" issue; the next
+# passing run closes it.
+name: App smoke test
+
+on:
+  workflow_run:
+    workflows: ["pages build and deployment"]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "20 15 * * *"   # 15:20 UTC = 7:20 AM PST / 8:20 AM PDT
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-smoke
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Pages deploy succeeded
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'success'
+        run: |
+          echo "::error::GitHub Pages deploy of ${{ github.event.workflow_run.head_sha }} ended '${{ github.event.workflow_run.conclusion }}': ${{ github.event.workflow_run.html_url }}"
+          exit 1
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # After a deploy, check against exactly the commit Pages built.
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Release bump (index.html changed => sw.js changed)
+        # The service worker serves index.html cache-first: an app change
+        # without a sw.js change never reaches installed phones (PR 16).
+        run: |
+          changed="$(git diff --name-only HEAD^ HEAD 2>/dev/null || true)"
+          if grep -qx index.html <<<"$changed" && ! grep -qx sw.js <<<"$changed"; then
+            echo "::error::index.html changed in $(git rev-parse --short HEAD) but sw.js did not: installed apps stay on the old version. Bump APP_VERSION and CACHE_VERSION in sw.js."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Install Playwright + Chromium
+        working-directory: smoke
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Smoke test
+        working-directory: smoke
+        env:
+          WAIT_FOR_DEPLOY_SEC: ${{ github.event_name == 'workflow_run' && '600' || '120' }}
+          OUT_DIR: ${{ runner.temp }}/smoke-out
+        run: node smoke.mjs
+
+      - name: Upload screenshot + console log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: smoke-${{ github.run_id }}
+          path: ${{ runner.temp }}/smoke-out
+          retention-days: 14
+          if-no-files-found: ignore
+
+  alert:
+    # One open issue at a time: new failures comment on it, a pass closes it.
+    needs: smoke
+    if: always() && needs.smoke.result != 'cancelled'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: App smoke test failing
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      TRIGGER: ${{ github.event_name }}
+      RESULT: ${{ needs.smoke.result }}
+    steps:
+      - name: Open, update or close the alert issue
+        run: |
+          open="$(gh issue list --state open --search "in:title \"$TITLE\"" --json number,title \
+            --jq "map(select(.title == env.TITLE)) | .[0].number // empty")"
+          if [ "$RESULT" = "success" ]; then
+            if [ -n "$open" ]; then
+              gh issue close "$open" --comment "Passing again: $RUN_URL (\`${SHA::7}\`, $TRIGGER)."
+            fi
+            exit 0
+          fi
+          body="Smoke test **$RESULT** on \`${SHA::7}\` ($TRIGGER): $RUN_URL
+
+          The run summary lists each check; the screenshot and console log are in the run's artifacts."
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --title "$TITLE" --assignee "${{ github.repository_owner }}" --body "$body" \
+              || gh issue create --title "$TITLE" --body "$body"
+          fi

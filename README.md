@@ -146,6 +146,17 @@ URL, which would orphan the one hardcoded in `index.html`.
 **Worker:** merge to `main`; Cloudflare Workers Builds deploys it. Secrets via
 `npx wrangler secret put NAME` or the dashboard, never in `wrangler.toml`.
 
+**Smoke test** ([`smoke/smoke.mjs`](smoke/smoke.mjs), workflow *App smoke
+test*): after every Pages deploy, daily at ~7:20 AM PT, and on demand, it loads
+the live app in a phone-sized headless Chromium and checks that shows render,
+the feed came from the Worker's edge copy, the live `index.html`/`sw.js` carry
+the deployed commit's versions, the service worker's cache holds that release,
+and the Worker's `/feed`, `/ics` and `/cal` routes answer as expected. A failure
+opens one *App smoke test failing* issue (a pass closes it); the screenshot and
+console log are in the run's artifacts. PRs that change `index.html` without
+`sw.js` now fail the *Apps Script tests* check. Local run against other hosts:
+`cd smoke && npm ci && APP_URL=… WORKER_URL=… node smoke.mjs`.
+
 ## localStorage keys
 
 | Key | Contents |
