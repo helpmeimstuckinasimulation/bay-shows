@@ -53,7 +53,17 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.18
+// BAY SHOWS PWA  v19.19
+//
+// Changes vs v19.18:
+//   - Map: "◎ Tonight near me" chip. One tap narrows the map to tonight's shows
+//     that haven't ended (the night runs until 5 AM, so a 1 AM show listed on
+//     tomorrow's date counts, and at 1 AM last night's club nights still do),
+//     asks for your location once, and frames you plus the nearest few venues.
+//     Location off or outside the area: tonight's shows, map left where it was,
+//     with a one-line note. Venue sheets show the distance (MAP block; map.test.js).
+//   - List: a show from last night that's still running after midnight (inferred
+//     or listed end past 12 AM) stays listed until it ends, under "STILL ON".
 //
 // Changes vs v19.17:
 //   - Search box: every word typed matches anywhere in the show, in any order;
@@ -1180,8 +1190,13 @@ function hasEnded(event) {
   const nowMins = now.getHours() * 60 + now.getMinutes();
   const tStr = `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}`;
   if (event.d > tStr) return false;
-  if (event.d < tStr) return true;
   const { endMins } = eventTimings(event);
+  // v19.19: last night's show that runs past midnight hasn't ended until it ends.
+  if (event.d < tStr) {
+    const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    const yStr = `${y.getFullYear()}-${pad(y.getMonth()+1)}-${pad(y.getDate())}`;
+    return !(event.d === yStr && endMins > 1440 && nowMins < endMins - 1440);
+  }
   if (endMins >= 1440) return false;
   return nowMins > endMins;
 }
@@ -3053,6 +3068,7 @@ const MAP_HOME = { center: [-122.33, 37.79], zoom: 9.4 };
 const MAP_PREFS_KEY = 'bay-map-v1';        // {on, win}
 const MAP_VIEW_KEY  = 'bay-map-view-v1';   // {c: [lng, lat], z}
 const MAP_WINDOWS = [
+  { id: 'tonight', label: '◎ Tonight near me' },
   { id: 'today', label: 'Today' },
   { id: 'week',  label: '7 days' },
   { id: 'all',   label: 'All' },
@@ -3066,11 +3082,58 @@ function mapAddDays(day, n) {
 
 // The map shows the list's shows (every filter already applied), narrowed to a
 // date window. 'all' keeps whatever date range the filters chose.
-function mapWindowEvents(events, win, today) {
+function mapWindowEvents(events, win, today, nowMins, timings) {
+  if (win === 'tonight') return mapTonightEvents(events, today, nowMins, timings);
   if (win === 'today') return events.filter(e => e.d === today);
   if (win === 'week') { const end = mapAddDays(today, 6); return events.filter(e => e.d >= today && e.d <= end); }
   return events;
 }
+
+// v19.19: "Tonight" is one night out, not a calendar day. The night belongs to
+// the date it started on and runs until MAP_NIGHT_END (5 AM): at 1 AM Saturday
+// it's still Friday night. Tonight = the night's shows that haven't ended, plus
+// shows listed on the next date that start before 5 AM (a "1am" afterparty
+// filed under Saturday). `timings(e)` is eventTimings: {startMins, endMins,
+// hasTime}, minutes from the show's own date (end may pass 1440).
+const MAP_NIGHT_END = 5 * 60;
+function mapNightOf(today, nowMins) { return nowMins < MAP_NIGHT_END ? mapAddDays(today, -1) : today; }
+function mapTonightEvents(events, today, nowMins, timings) {
+  const night = mapNightOf(today, nowMins), next = mapAddDays(night, 1);
+  const now = night === today ? nowMins : nowMins + 1440;   // minutes since the night's midnight
+  return events.filter(e => {
+    if (e.d !== night && e.d !== next) return false;
+    const t = timings(e);
+    if (e.d === next) {
+      if (!t.hasTime || t.startMins >= MAP_NIGHT_END) return false;
+      return t.endMins + 1440 > now;
+    }
+    return t.endMins > now;
+  });
+}
+
+// Straight-line miles: fine for "which venue is closest" across a metro area.
+function mapMiles(lat1, lng1, lat2, lng2) {
+  const r = Math.PI / 180, a = Math.sin((lat2 - lat1) * r / 2), b = Math.sin((lng2 - lng1) * r / 2);
+  return 7917.5 * Math.asin(Math.sqrt(a * a + Math.cos(lat1 * r) * Math.cos(lat2 * r) * b * b));
+}
+
+// Where "near me" should look: you plus the `n` closest pins, as
+// [[west, south], [east, north]]. null when you're outside the area the map
+// covers (mapCoord's box), so the map stays put rather than flying to Ohio.
+// With nothing on tonight, just you. `nearest` = those pins, closest first.
+const MAP_NEAR_COUNT = 4;
+function mapNearFrame(points, lat, lng, n = MAP_NEAR_COUNT) {
+  if (!mapCoord({ lat, lng })) return null;
+  const nearest = points.map(p => ({ p, mi: mapMiles(lat, lng, p.lat, p.lng) }))
+    .sort((a, b) => a.mi - b.mi || (a.p.key < b.p.key ? -1 : 1)).slice(0, n);
+  const lats = [lat, ...nearest.map(x => x.p.lat)], lngs = [lng, ...nearest.map(x => x.p.lng)];
+  return {
+    bounds: [[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]],
+    nearest: nearest.map(x => ({ key: x.p.key, mi: x.mi })),
+  };
+}
+
+function mapMilesLabel(mi) { return mi < 0.1 ? 'here' : (mi < 10 ? mi.toFixed(1) : String(Math.round(mi))) + ' mi away'; }
 
 // Bay Area plus Sacramento, Tahoe, Monterey, Fresno: anything outside is a bad geocode.
 function mapCoord(e) {
@@ -3210,6 +3273,8 @@ const MAP_CSS = `
 .map-pin .b.new { top: -3px; right: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); border: 1.5px solid var(--bg); }
 .map-pin .b.heart { bottom: -6px; right: -5px; color: var(--accent); text-shadow: 0 0 2px #000, 0 0 2px #000; }
 .map-pin.starred .b.new { background: #fff; }
+.map-me { width: 16px; height: 16px; border-radius: 50%; background: #3b8cff; border: 2.5px solid #fff;
+  box-shadow: 0 0 0 6px #3b8cff40, 0 1px 4px #000a; pointer-events: none; }
 .maplibregl-ctrl-attrib { font-size: 9px; }
 .maplibregl-ctrl-group { background: var(--bg2) !important; }
 .maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
@@ -3224,13 +3289,26 @@ function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueC
   const [sel, setSel] = useState(null);
   const [attempt, setAttempt] = useState(0);
   const [zoomQ, setZoomQ] = useState(null);   // settled zoom, quarter steps: re-cluster only when it changes
+  // v19.19: Tonight near me. The clock ticks each minute so shows drop off as
+  // they end; `me` is the last location fix, `note` a one-line status.
+  const [clock, setClock] = useState(() => Date.now());
+  const [me, setMe] = useState(null);
+  const [locating, setLocating] = useState(false);
+  const [note, setNote] = useState(null);
+  const meMarkerRef = useRef(null);
+  const eventsRef = useRef(events); eventsRef.current = events;
+  useEffect(() => { const id = setInterval(() => setClock(Date.now()), 60000); return () => clearInterval(id); }, []);
+  useEffect(() => { if (!note) return; const id = setTimeout(() => setNote(null), 9000); return () => clearTimeout(id); }, [note]);
+  const nowD = new Date(clock);
+  const nowMins = nowD.getHours() * 60 + nowD.getMinutes();
+  const nowDay = `${nowD.getFullYear()}-${pad(nowD.getMonth() + 1)}-${pad(nowD.getDate())}`;
 
   const counts = useMemo(() => {
     const o = {};
-    MAP_WINDOWS.forEach(w => { o[w.id] = mapWindowEvents(events, w.id, today).length; });
+    MAP_WINDOWS.forEach(w => { o[w.id] = mapWindowEvents(events, w.id, nowDay, nowMins, eventTimings).length; });
     return o;
-  }, [events, today]);
-  const winEvents = useMemo(() => mapWindowEvents(events, win, today), [events, win, today]);
+  }, [events, nowDay, nowMins]);
+  const winEvents = useMemo(() => mapWindowEvents(events, win, nowDay, nowMins, eventTimings), [events, win, nowDay, nowMins]);
   const { points, unplaced } = useMemo(() => groupMapPoints(winEvents, infoOf), [winEvents, infoOf]);
   const pins = useMemo(() => zoomQ == null ? [] : clusterMapPoints(points, zoomQ), [points, zoomQ]);
 
@@ -3311,6 +3389,53 @@ function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueC
     });
   }, [ready, pins, sel]);
 
+  // One tap: tonight's shows, then frame you plus the nearest few venues. The
+  // browser remembers the permission; maximumAge reuses a fix from the last
+  // 10 minutes so a second tap doesn't wait on GPS. iOS home-screen apps use
+  // the Safari Websites location setting.
+  const goTonightNearMe = () => {
+    setSel(null);
+    if (win !== 'tonight') onWinChange('tonight');
+    if (!navigator.geolocation) { setNote('This browser can’t share your location. Showing all of tonight.'); return; }
+    setLocating(true); setNote(null);
+    navigator.geolocation.getCurrentPosition(pos => {
+      setLocating(false);
+      const lat = pos.coords.latitude, lng = pos.coords.longitude;
+      const t = new Date(), tm = t.getHours() * 60 + t.getMinutes();
+      const day = `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
+      const { points: tonightPts } = groupMapPoints(mapTonightEvents(eventsRef.current, day, tm, eventTimings), null);
+      const frame = mapNearFrame(tonightPts, lat, lng);
+      if (!frame) { setMe(null); setNote('You’re outside the area this map covers, so it stayed put.'); return; }
+      setMe({ lat, lng });
+      const map = mapRef.current;
+      if (!map) return;
+      if (!frame.nearest.length) {
+        map.easeTo({ center: [lng, lat], zoom: Math.max(map.getZoom(), 12.5), duration: 600 });
+        setNote('Nothing left tonight with these filters.');
+        return;
+      }
+      try {
+        map.fitBounds(frame.bounds, { padding: { top: 96, bottom: 48, left: 48, right: 56 }, maxZoom: 15, duration: 700 });
+      } catch (e) { map.easeTo({ center: [lng, lat], zoom: 13, duration: 600 }); }
+      const near = tonightPts.find(p => p.key === frame.nearest[0].key);
+      setNote(`Closest tonight: ${near ? near.name + ', ' : ''}${mapMilesLabel(frame.nearest[0].mi)}`);
+    }, err => {
+      setLocating(false);
+      setNote(err && err.code === 1
+        ? 'Location is off for Bay Shows (iPhone: Settings › Privacy & Security › Location Services › Safari Websites). Showing all of tonight.'
+        : 'Couldn’t get your location. Showing all of tonight.');
+    }, { enableHighAccuracy: false, timeout: 12000, maximumAge: 600000 });
+  };
+
+  useEffect(() => {
+    const map = mapRef.current, ml = window.maplibregl;
+    if (meMarkerRef.current) { meMarkerRef.current.remove(); meMarkerRef.current = null; }
+    if (!ready || !map || !ml || !me) return;
+    const el = document.createElement('div');
+    el.className = 'map-me'; el.setAttribute('aria-label', 'You are here');
+    meMarkerRef.current = new ml.Marker({ element: el, anchor: 'center' }).setLngLat([me.lng, me.lat]).addTo(map);
+  }, [ready, me]);
+
   const selPoint = sel && sel !== '__unplaced' ? (pins.find(p => p.key === sel) || points.find(p => p.key === sel)) : null;
   // A cluster lists its venues' shows in the list's order (date, then time).
   const sheetEvents = useMemo(() => {
@@ -3331,21 +3456,29 @@ function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueC
   return React.createElement("div", { style: { flex: 1, position: 'relative', minHeight: 0, overflow: 'hidden' } },
     React.createElement("style", null, MAP_CSS),
     React.createElement("div", { ref: boxRef, className: 'bay-map', style: { position: 'absolute', inset: 0, background: '#0e0e13' } }),
-    React.createElement("div", { style: { position: 'absolute', top: '8px', left: '8px', display: 'flex', gap: '6px', zIndex: 3, flexWrap: 'wrap', maxWidth: 'calc(100% - 60px)' } },
-      MAP_WINDOWS.map(w => React.createElement("button", { key: w.id, style: chip(win === w.id), onClick: () => { setSel(null); onWinChange(w.id); } }, `${w.label} ${counts[w.id]}`))
+    React.createElement("div", { style: { position: 'absolute', top: '8px', left: '8px', zIndex: 3, maxWidth: 'calc(100% - 60px)', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '6px' } },
+      React.createElement("div", { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+        MAP_WINDOWS.map(w => React.createElement("button", {
+          key: w.id, style: chip(win === w.id), 'aria-pressed': win === w.id,
+          title: w.id === 'tonight' ? 'Tonight’s shows that haven’t ended (until 5 AM), around where you are' : undefined,
+          onClick: () => { if (w.id === 'tonight') { goTonightNearMe(); return; } setSel(null); onWinChange(w.id); },
+        }, w.id === 'tonight' && locating ? `${w.label} …` : `${w.label} ${counts[w.id]}`))
+      ),
+      note && !sheetEvents && React.createElement("div", { role: 'status', onClick: () => setNote(null), style: { fontSize: '10px', color: 'var(--text2)', background: 'rgba(10,10,15,0.9)', padding: '4px 8px', borderRadius: 'var(--radius)', border: '1px solid var(--border)', maxWidth: '300px', lineHeight: 1.4 } }, note),
+      unplaced.length > 0 && !sheetEvents && React.createElement("button", {
+        style: { ...chip(false), fontSize: '9px' },
+        onClick: () => setSel('__unplaced'),
+        title: 'Venues with no coordinates in the venue registry'
+      }, `${unplaced.length} not on map ▸`),
+      ready && points.length === 0 && !sheetEvents && React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', background: 'rgba(10,10,15,0.85)', padding: '4px 8px', borderRadius: 'var(--radius)' } },
+        win === 'tonight' ? 'Nothing left on the map tonight with these filters. Try 7 days.'
+          : win === 'today' ? 'No shows on the map today with these filters. Try 7 days.' : 'No shows on the map with these filters.')
     ),
-    unplaced.length > 0 && !sheetEvents && React.createElement("button", {
-      style: { position: 'absolute', left: '8px', top: '42px', zIndex: 3, ...chip(false), fontSize: '9px' },
-      onClick: () => setSel('__unplaced'),
-      title: 'Venues with no coordinates in the venue registry'
-    }, `${unplaced.length} not on map ▸`),
     err && React.createElement("div", { style: { position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '10px', color: 'var(--text3)', fontSize: '12px', zIndex: 4, background: 'var(--bg)', padding: '24px', textAlign: 'center' } },
       React.createElement("div", { style: { color: 'var(--red)' } }, '⚠ ', err),
       React.createElement("button", { style: S.actionBtn, onClick: () => { if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; } setAttempt(a => a + 1); } }, 'Retry')
     ),
     !err && !ready && React.createElement("div", { style: { position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text3)', fontSize: '12px', letterSpacing: '0.08em', zIndex: 2, pointerEvents: 'none' } }, 'loading map…'),
-    ready && points.length === 0 && !sheetEvents && React.createElement("div", { style: { position: 'absolute', top: '76px', left: '8px', zIndex: 3, fontSize: '10px', color: 'var(--text3)', background: 'rgba(10,10,15,0.85)', padding: '4px 8px', borderRadius: 'var(--radius)' } },
-      win === 'today' ? 'No shows on the map today with these filters. Try 7 days.' : 'No shows on the map with these filters.'),
     sheetEvents && React.createElement("div", {
       className: 'map-sheet',
       style: { position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '58%', overflowY: 'auto', zIndex: 5, background: 'var(--bg)', borderTop: '1px solid var(--border)', borderRadius: '12px 12px 0 0', boxShadow: '0 -4px 24px rgba(0,0,0,0.6)' }
@@ -3361,6 +3494,7 @@ function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueC
             selPoint && selPoint.cluster ? ` · ${selPoint.names.join(', ')}` : '',
             selPoint && !selPoint.cluster && selPoint.names.length > 1 ? ` · also listed as ${selPoint.names.slice(1).join(', ')}` : '',
             selPoint && !selPoint.cluster && selPoint.approx ? ' · approximate location, looked up automatically' : '',
+            selPoint && !selPoint.cluster && me ? ' · ' + mapMilesLabel(mapMiles(me.lat, me.lng, selPoint.lat, selPoint.lng)) : '',
             !selPoint ? ' · venue has no coordinates yet' : '')
         ),
         React.createElement("button", { style: { fontSize: '18px', color: 'var(--text3)', padding: '0 4px', lineHeight: 1 }, onClick: () => setSel(null), 'aria-label': 'Close' }, '×')
@@ -4332,7 +4466,7 @@ function App() {
     }
 
     const passes = e => {
-      if (!e.d || e.d < today) return false;
+      if (!e.d) return false;
       if (hasEnded(e)) return false;
       if (!effectivePrefs.showHidden && hidden[e.id]) return false;
       const fm = followMatches.get(e);
@@ -4427,7 +4561,7 @@ function App() {
   const pageRegionTotal = useMemo(() => {
     const today = todayStr();
     return allEvents.filter(e => {
-      if (!e.d || e.d < today) return false;
+      if (!e.d) return false;
       if (hasEnded(e)) return false;
       if (!effectivePrefs.showHidden && hidden[e.id]) return false;
       if (effectivePrefs.mutedMode === 'hide' && !effectivePrefs.showHidden) { const fm = followMatches.get(e); if (fm && fm.muted) return false; }
@@ -4834,7 +4968,7 @@ function App() {
             style: { ...S.dayHeader, color: isToday ? 'var(--accent)' : 'var(--text3)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', userSelect: 'none' },
           },
             React.createElement("span", null,
-              isToday ? '▶ TODAY — ' : '', dateLabel(day),
+              isToday ? '▶ TODAY — ' : day < today ? 'STILL ON — ' : '', dateLabel(day),
               React.createElement("span", { style: { fontWeight: 300, marginLeft: '6px', color: 'var(--text3)' } }, count, " shows")
             ),
             React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '10px' }, onClick: e => e.stopPropagation() },
