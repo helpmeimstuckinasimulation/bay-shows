@@ -14,7 +14,7 @@ const block = name => {
   assert.ok(m, `index.html is missing the ${name}_BEGIN/END block`);
   return m[0];
 };
-const EXPORTS = 'clearFollowKeys, followTokens, followNameKey, followKey, mergeFollowState, sameFollowState, setFollow, buildFollowIndex, followMatch, followCalUnstars';
+const EXPORTS = 'migrateVenueFollows, clearFollowKeys, followTokens, followNameKey, followKey, mergeFollowState, sameFollowState, setFollow, buildFollowIndex, followMatch, followCalUnstars';
 function load() {
   const ctx = {};
   vm.createContext(ctx);
@@ -236,4 +236,23 @@ test('✕-hidden shows sync both ways, and an un-hide beats a stale hide', async
   await laptop.sync(); await phone.sync();
   assert.deepEqual(Object.keys(phone.hidden()), ['e2']);
   assert.deepEqual(Object.keys(drive.json('bay_shows_hidden.json').h), ['e2']);
+});
+
+test('v19.22: venue follows move to the name the build now uses', () => {
+  const st = state([['v', 'Castro', 'f', 100], ['v', 'Warriors Stadium', 'm', 200], ['a', 'Castro', 'f', 50], ['v', 'Chase Center', 'f', 500]]);
+  const out = plain(F.migrateVenueFollows(st, { Castro: 'Castro Theatre', 'Warriors Stadium': 'Chase Center', Ritz: 'The Ritz' }));
+  assert.deepEqual(out[F.followKey('v', 'Castro Theatre')], { s: 'f', t: 101, n: 'Castro Theatre' });
+  assert.deepEqual(out[F.followKey('v', 'Castro')], { s: '', t: 101, n: 'Castro' });
+  assert.equal(out[F.followKey('v', 'Chase Center')].s, 'f', 'a newer record on the new name wins');
+  assert.equal(out[F.followKey('v', 'Warriors Stadium')].s, '');
+  assert.equal(out[F.followKey('a', 'Castro')].s, 'f', 'artists untouched');
+  assert.ok(!(F.followKey('v', 'The Ritz') in out), 'nothing to move');
+  assert.equal(match({ a: ['X'], v: 'Castro Theatre' }, out).fv, true);
+  // Two devices make the same change, so the Drive merge agrees and a rerun is a no-op.
+  assert.deepEqual(plain(F.mergeFollowState(out, plain(F.migrateVenueFollows(st, { Castro: 'Castro Theatre', 'Warriors Stadium': 'Chase Center' })), NOW, 365)),
+    plain(F.mergeFollowState(out, out, NOW, 365)));
+  const again = F.migrateVenueFollows(out, { Castro: 'Castro Theatre' });
+  assert.equal(again, out, 'same object when nothing moved');
+  assert.equal(F.migrateVenueFollows(st, null), st);
+  assert.equal(F.migrateVenueFollows(st, { 'The Castro': 'Castro' }), st, 'same key after folding');
 });
