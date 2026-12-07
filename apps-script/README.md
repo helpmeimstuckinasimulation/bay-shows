@@ -117,6 +117,20 @@ Problems clear: one all-clear email.
 Editor helpers: `testBuildHealthAlert` (send a test email; run once after deploy
 to authorize the mail and email scopes), `showBuildHealth`, `resetBuildHealth`.
 
+## Follow digest (`src/Digest.js`, v2.35)
+
+After each `buildBayShows` run, at most once per Pacific calendar day, emails the
+shows first seen since the last digest (event `fs`) whose artist or venue is
+followed in the app. Follows come from `bay_shows_follows.json` in the script
+owner's Drive (the app writes it there when the owner is signed in), so only the
+owner gets a digest; other site users' follows are in their own Drive. Mail goes
+to `ALERT_EMAIL` or the owner, nothing is sent on days with nothing new, and the
+first run only sets the cutoff (Script Property `FOLLOW_DIGEST`). Matching is a
+verbatim copy of the app's (`test/digest.test.js` fails if they drift). Turn off
+with Script Property `FOLLOW_DIGEST_OFF = 1`. Editor helpers: `testFollowDigest`
+(mail all upcoming followed shows now), `showFollowDigest`, `resetFollowDigest`.
+No new scopes.
+
 ## Parser tests (`test/`)
 
 `node --test apps-script/test/*.test.js` (Node 20+, no install; Cloud Shell has it).
