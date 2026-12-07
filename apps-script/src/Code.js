@@ -1,5 +1,12 @@
 /**
- * bay_shows_builder.gs  v2.34
+ * bay_shows_builder.gs  v2.35
+ *
+ * CHANGES IN v2.35:
+ *   - Follow digest (Digest.js): after each build, at most once per Pacific day,
+ *     emails the script owner the shows first seen since the last digest by
+ *     artists/venues followed in the app (bay_shows_follows.json in the owner's
+ *     Drive). Off with Script Property FOLLOW_DIGEST_OFF = 1. testFollowDigest()
+ *     sends a preview of all upcoming followed shows.
  *
  * CHANGES IN v2.34:
  *   - Events carry `fs`, the ISO time of the build that first saw them (stored in
@@ -134,7 +141,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.34';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.35';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1215,6 +1222,9 @@ function buildBayShows() {
     eb: ebEvents ? ebRaw.length : null, eventim: eventimRaw.length, dice: diceRaw.length,
     total: future.length, edge: edgePush
   });
+
+  // 11c. Daily follow digest email (v2.35, Digest.js). Never throws.
+  sendFollowDigestAfterBuild_(future, buildStartMs);
 
   // 12. Stamp rebuilt dates on processed user changes rows
   stampRebuiltDates(userChanges.sheet, today);
