@@ -145,6 +145,16 @@ are safe to fill in. Nothing is merged. Turn off with Script Property
 `DEDUPE_SHADOW_OFF = 1`. Skipped when the build already ran past 4 minutes.
 No new scopes.
 
+## Yoshi's (`src/Yoshis.js`, v2.41)
+
+The calendar page lists multi-night runs as one row ("Fri 12.11 to Sun 12.13").
+The build fetches each run's detail page (one parallel `fetchAll`, at most 30) for
+its real nights, show times and per-night sold-out; two sets a night become one
+listing at the first set's time, sold out only when every set is. If a detail page
+can't be read, the run falls back to every day of its range (a week at most, else
+the first night only). Date math is on UTC fields, so it doesn't depend on the
+script time zone (`test/yoshis.test.js` runs in Pacific time). No new scopes.
+
 ## Parser tests (`test/`)
 
 `node --test apps-script/test/*.test.js` (Node 20+, no install; Cloud Shell has it).
