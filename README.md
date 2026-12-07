@@ -123,6 +123,16 @@ Star sync (PWA v19.9) uses the same rule in the app: stars (`bay_shows_tags.json
 (`bay_shows_unstarred.json`, `{id: {t, d}}`) are merged per show with Drive on
 open, on return after a minute away, and shortly after each star or unstar.
 
+Follow / Not following (PWA v19.11): `bay_shows_follows.json` holds
+`{"a:<name key>"|"v:<name key>": {s: "f"|"m"|"", t, n}}` (follow, not following,
+cleared). It syncs with the same per-name newest-wins rule and triggers as stars;
+cleared records are kept 400 days so a stale device can't bring a follow back.
+Name keys fold case, accents, punctuation, `&` and a leading "the". Artists
+match on the same key or, for names of 2+ words or 6+ letters, as whole words
+inside a billing; venues match on the same key or as a prefix. Shows by followed
+artists are pushed to `/cal` as stars at the follow time; unfollowing pushes
+unstars at the unfollow time. Followed venues stay off the calendar.
+
 ## Working on it
 
 **Front end:** edit on a branch, open a PR, merge. Pages redeploys `main`.
@@ -166,6 +176,7 @@ console log are in the run's artifacts. PRs that change `index.html` without
 | `bay-events-tags-v9` | saved events `{ [eventId]: epochMs }` |
 | `bay-events-snap-v9` | snapshot for NEW badges |
 | `bay-overrides-v1` | local event edits (migrated from `bay-events-manual-v9`) |
-| `bay-prefs-v18` | view and filter prefs |
+| `bay-prefs-v18` | view and filter prefs (incl. `followingOnly`, `mutedMode` grey/hide) |
+| `bay-follows-v1` | follows / not following `{ [a:name \| v:name]: {s, t, n} }` |
 | `bay-hidden-v1`, `bay-tickets-v1`, `bay-dj-override-v1` | hidden events, ticket marks, DJ overrides |
 | `bay-gdrive-token-v1`, `bay-gdrive-user-v1`, `bay-gdrive-fileid-v1` | Drive sync session and file ids |
