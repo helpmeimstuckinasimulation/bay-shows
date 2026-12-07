@@ -14,7 +14,7 @@ const block = name => {
   assert.ok(m, `index.html is missing the ${name}_BEGIN/END block`);
   return m[0];
 };
-const EXPORTS = 'followTokens, followNameKey, followKey, mergeFollowState, sameFollowState, setFollow, buildFollowIndex, followMatch, followCalUnstars';
+const EXPORTS = 'clearFollowKeys, followTokens, followNameKey, followKey, mergeFollowState, sameFollowState, setFollow, buildFollowIndex, followMatch, followCalUnstars';
 function load() {
   const ctx = {};
   vm.createContext(ctx);
@@ -191,4 +191,49 @@ test('an unfollow on one device is not undone by the other device\'s stale follo
   drive.writes.length = 0;
   await phone.sync();
   assert.deepEqual(drive.writes, [], 'nothing to write once in step');
+});
+
+test('followMatch lists the keys behind a mute; clearFollowKeys clears just those', () => {
+  const st = state([['a', 'Bad Band', 'm', 10], ['v', 'Dive Bar', 'm', 10], ['a', 'Good Band', 'f', 10]]);
+  const m = match({ a: ['Bad Band', 'Someone'], v: 'Dive Bar' }, st);
+  assert.deepEqual(m.mk, ['a:bad band', 'v:dive bar']);
+  const next = F.clearFollowKeys(st, ['v:dive bar'], 5);
+  assert.equal(next['v:dive bar'].s, '');
+  assert.ok(next['v:dive bar'].t > 10, 'time moves forward even with an old clock');
+  assert.equal(next['v:dive bar'].n, 'Dive Bar');
+  assert.equal(next['a:bad band'].s, 'm');
+});
+
+// ── ✕-hidden shows through Drive ────────────────────────────────────
+function hiddenDevice(drive, local) {
+  const ls = new Map(Object.entries(local || {}).map(([k, v]) => [k, JSON.stringify(v)]));
+  const ctx = {
+    fetch: drive.fetch, FormData, Blob, Response, URL, encodeURIComponent, Promise, JSON, Object, Array, Math, Date, Error, Set, Map,
+    _driveFileIds: {}, _saveFileIdCache() {},
+    lsGet: (k, fb = null) => (ls.has(k) ? JSON.parse(ls.get(k)) : fb),
+    lsSet: (k, v) => ls.set(k, JSON.stringify(v)),
+    todayStr: () => '2026-12-07', STAR_UNSTAR_KEEP_DAYS: 400,
+    HIDDEN_KEY: 'hid', UNHIDDEN_KEY: 'unhid', GOOG_HIDDEN_FILE: 'bay_shows_hidden.json',
+  };
+  vm.createContext(ctx);
+  vm.runInContext(block('DRIVE_IO') + '\n' + block('STARS') + '\n;globalThis.__d = { syncHiddenWithDrive };', ctx);
+  return {
+    sync: () => ctx.__d.syncHiddenWithDrive('tok'),
+    hidden: () => ctx.lsGet('hid', {}),
+    hide: (id, t) => { ctx.lsSet('hid', { ...ctx.lsGet('hid', {}), [id]: t }); const u = { ...ctx.lsGet('unhid', {}) }; delete u[id]; ctx.lsSet('unhid', u); },
+    unhide: (id, t) => { const h = { ...ctx.lsGet('hid', {}) }; delete h[id]; ctx.lsSet('hid', h); ctx.lsSet('unhid', { ...ctx.lsGet('unhid', {}), [id]: { t, d: '2026-12-20' } }); },
+  };
+}
+
+test('✕-hidden shows sync both ways, and an un-hide beats a stale hide', async () => {
+  const drive = fakeDrive({});
+  const phone = hiddenDevice(drive), laptop = hiddenDevice(drive);
+  phone.hide('e1', 100); laptop.hide('e2', 200);
+  await phone.sync(); await laptop.sync(); await phone.sync();
+  assert.deepEqual(Object.keys(phone.hidden()).sort(), ['e1', 'e2']);
+  assert.deepEqual(Object.keys(laptop.hidden()).sort(), ['e1', 'e2']);
+  laptop.unhide('e1', 300);
+  await laptop.sync(); await phone.sync();
+  assert.deepEqual(Object.keys(phone.hidden()), ['e2']);
+  assert.deepEqual(Object.keys(drive.json('bay_shows_hidden.json').h), ['e2']);
 });

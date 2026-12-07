@@ -66,6 +66,11 @@
 //     muted when its venue is or every artist on it is; any follow on the
 //     show wins. Synced through Drive (bay_shows_follows.json), per name,
 //     newest action wins, same triggers as star sync.
+//   - "Show hidden & muted" (Filters; was "Show hidden events", which showed
+//     nothing because the card refused to draw a hidden show): brings back
+//     ✕-hidden and muted shows, greyed and labeled why, with "unhide" and
+//     "follow again". ✕-hidden shows now sync through Drive
+//     (bay_shows_hidden.json {h, u}; un-hides kept like unstars).
 //
 // Changes vs v19.9:
 //   - Star sync hardening: Drive reads/writes that fail now throw (an error
@@ -162,6 +167,7 @@ const OVERRIDES_KEY   = 'bay-overrides-v1';
 const CAL_SUB_KEY     = 'bay-cal-sub-v1';   // v19.9: {on, url, sig, count, at} starred-calendar link, as last seen here
 const UNSTARRED_KEY   = 'bay-unstarred-v1'; // v19.9: {tagId: {t, d}} unstars, for the calendar's per-show merge
 const CAL_UNSTAR_KEEP_DAYS = 400;
+const UNHIDDEN_KEY = 'bay-unhidden-v1';    // v19.11: {id: {t, d}} un-hides, so a stale device can't re-hide
 const FOLLOWS_KEY = 'bay-follows-v1';      // v19.11: {'a:<name>'|'v:<name>': {s, t, n}} follow / not following
 const FOLLOW_KEEP_DAYS = 400;              // cleared follow records older than this are dropped
 const STAR_UNSTAR_KEEP_DAYS = 400;
@@ -183,6 +189,7 @@ const GOOG_PREFS_FILE = 'bay_shows_prefs.json';
 const GOOG_TAGS_FILE  = 'bay_shows_tags.json';
 const GOOG_UNSTARRED_FILE = 'bay_shows_unstarred.json';   // v19.9: {tagId: {t, d}}, merged with stars per show
 const GOOG_SEEN_FILE  = 'bay_shows_seen.json';   // v19.7: last-visit marker, max-merged
+const GOOG_HIDDEN_FILE = 'bay_shows_hidden.json';   // v19.11: {h: {id: ts}, u: {id: {t, d}}} ✕-hidden shows
 const GOOG_FOLLOWS_FILE = 'bay_shows_follows.json'; // v19.11: follows + not following, merged per name
 const GDRIVE_FILEID_KEY = 'bay-gdrive-fileid-v1';
 
@@ -441,6 +448,26 @@ function syncStarsWithDrive(token) {
   return p;
 }
 
+// v19.11: ✕-hidden shows sync like stars: hides {id: ts} and un-hides
+// {id: {t, d}} merged per show by mergeStarState (newest wins, tie = un-hide),
+// both in one Drive file {h, u}.
+let _hiddenSyncChain = Promise.resolve();
+function syncHiddenWithDrive(token) {
+  const run = async () => {
+    const remote = await driveRead(token, GOOG_HIDDEN_FILE);
+    const rh = remote && remote.h && typeof remote.h === 'object' ? remote.h : {};
+    const ru = remote && remote.u && typeof remote.u === 'object' ? remote.u : {};
+    const m = mergeStarState(lsGet(HIDDEN_KEY, {}), lsGet(UNHIDDEN_KEY, {}), rh, ru, todayStr(), STAR_UNSTAR_KEEP_DAYS);
+    const m2 = mergeStarState(lsGet(HIDDEN_KEY, {}), lsGet(UNHIDDEN_KEY, {}), m.stars, m.unstars, todayStr(), STAR_UNSTAR_KEEP_DAYS);
+    lsSet(HIDDEN_KEY, m2.stars); lsSet(UNHIDDEN_KEY, m2.unstars);
+    if (!remote || !sameStarState(m2.stars, rh) || !sameStarState(m2.unstars, ru)) await driveWrite(token, GOOG_HIDDEN_FILE, { h: m2.stars, u: m2.unstars });
+    return m2;
+  };
+  const p = _hiddenSyncChain.then(run, run);
+  _hiddenSyncChain = p.catch(() => {});
+  return p;
+}
+
 // v19.11: follows / not following, same pattern as stars: merge per name with
 // Drive's bay_shows_follows.json (newest wins), write back whichever side
 // changed, one sync at a time, and re-read local before saving so a tap made
@@ -586,18 +613,30 @@ function followRecFor(name, list, cache, venue) {
 //   unT       newest unfollow/mute time among its other matched artists, or 0
 function followMatch(e, idx, cache) {
   const artists = Array.isArray(e.a) ? e.a : e.a ? [String(e.a)] : [];
-  const out = { fa: [], ma: [], fv: false, mv: false, followed: false, muted: false, calT: 0, unT: 0 };
+  const out = { fa: [], ma: [], fv: false, mv: false, followed: false, muted: false, calT: 0, unT: 0, mk: [] };
   if (!idx || !idx.any) return out;
   for (const a of artists) {
     const r = followRecFor(a, idx.artists, cache, false);
     out.fa.push(!!r && r.s === 'f'); out.ma.push(!!r && r.s === 'm');
+    if (r && r.s === 'm' && out.mk.indexOf('a:' + r.key) < 0) out.mk.push('a:' + r.key);
     if (r && r.s === 'f') out.calT = Math.max(out.calT, r.t);
     else if (r) out.unT = Math.max(out.unT, r.t);
   }
   const v = followRecFor(e.v, idx.venues, cache, true);
   out.fv = !!v && v.s === 'f'; out.mv = !!v && v.s === 'm';
+  if (out.mv) out.mk.push('v:' + v.key);
   out.followed = out.fv || out.fa.some(Boolean);
   out.muted = !out.followed && (out.mv || (out.ma.length > 0 && out.ma.every(Boolean)));
+  return out;
+}
+// Clear these keys (undo Not following from a show); names are kept.
+function clearFollowKeys(state, keys, nowMs) {
+  const out = { ...(state || {}) };
+  for (const k of keys || []) {
+    const cur = out[k];
+    if (!cur || !validFollowRec(cur)) continue;
+    out[k] = { s: '', t: Math.max(nowMs, cur.t + 1), n: cur.n || '' };
+  }
   return out;
 }
 // Calendar: unstar records for shows whose artists were unfollowed (or set to
@@ -1463,6 +1502,7 @@ const ANIM_STYLE = `
   @keyframes spin   { from{transform:rotate(0deg)} to{transform:rotate(360deg)} }
   @keyframes slideDown { from{opacity:0;transform:translateY(-6px)} to{opacity:1;transform:translateY(0)} }
   .card-hover:hover { background: var(--bg2) !important; }
+  .card-dim > :not(.dim-keep) { opacity: 0.4; }
   .filter-scroll::-webkit-scrollbar { display: none; }
   ::placeholder { color: var(--text3); }
   .more-panel { animation: slideDown 0.15s ease; }
@@ -1807,7 +1847,7 @@ function EtBadge({ et }) {
 }
 
 // ── EventCard ─────────────────────────────────────────────────────
-function EventCard({ event, fm, tags, tickets, hidden, djOverrides, tagIndex, newSince, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit, driveUser, showEtBadge }) {
+function EventCard({ event, fm, showHidden, onUnhide, onUnmute, tags, tickets, hidden, djOverrides, tagIndex, newSince, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit, driveUser, showEtBadge }) {
   const tagged = isTagged(event, tags, tagIndex);
   const hasTicket = tickets && tickets[event.id];
   const isHidden = hidden && hidden[event.id];
@@ -1816,7 +1856,11 @@ function EventCard({ event, fm, tags, tickets, hidden, djOverrides, tagIndex, ne
   const isDJ = event._isDJ;
   const muted = !!(fm && fm.muted);
 
-  if (isHidden) return null;
+  if (isHidden && !showHidden) return null;
+  const dimmed = muted || !!isHidden;
+  // Undo for a muted show: the venue's Not following if that's what mutes it,
+  // and the artists' if every act is muted (a partial bill's mutes stay).
+  const unmuteKeys = muted ? fm.mk.filter(k => (k[0] === 'v' ? fm.mv : fm.ma.length > 0 && fm.ma.every(Boolean))) : [];
   if (event._cancelled) return React.createElement(CancelledCard, { event });
 
   const artists = artistArray(event.a);
@@ -1852,12 +1896,16 @@ function EventCard({ event, fm, tags, tickets, hidden, djOverrides, tagIndex, ne
   });
 
   return React.createElement("div", {
-    className: 'card-hover',
+    className: dimmed ? 'card-hover card-dim' : 'card-hover',
     style: { ...S.card, position: 'relative',
-             ...(newEvent && !muted ? { boxShadow: 'inset 3px 0 0 var(--accent)', background: 'linear-gradient(90deg, #e8ff4714, transparent 45%)' } : null),
-             ...(muted ? { opacity: 0.32 } : null) },
-    title: muted ? 'Not following (manage under ♥ Following)' : undefined
+             ...(newEvent && !dimmed ? { boxShadow: 'inset 3px 0 0 var(--accent)', background: 'linear-gradient(90deg, #e8ff4714, transparent 45%)' } : null) },
   },
+    dimmed && React.createElement("div", { className: 'dim-keep', style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', fontSize: '9px', color: 'var(--text2)', letterSpacing: '0.05em' }, onClick: e => e.stopPropagation() },
+      isHidden && React.createElement("span", null, "✕ HIDDEN"),
+      isHidden && onUnhide && React.createElement("button", { style: { ...S.actionBtn, fontSize: '9px', padding: '1px 6px' }, onClick: () => onUnhide(event.id) }, "unhide"),
+      muted && React.createElement("span", null, fm.mv ? 'NOT FOLLOWING VENUE' : fm.ma.length > 1 ? 'NOT FOLLOWING ARTISTS' : 'NOT FOLLOWING ARTIST'),
+      muted && onUnmute && React.createElement("button", { style: { ...S.actionBtn, fontSize: '9px', padding: '1px 6px' }, title: 'Clear Not following for ' + unmuteKeys.map(k => k.slice(2)).join(', '), onClick: () => onUnmute(unmuteKeys) }, "follow again")
+    ),
     React.createElement("div", { style: { display: 'flex', alignItems: 'flex-start', gap: '8px' } },
       React.createElement("div", { style: { ...S.artistName, flex: 1, display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px', rowGap: '3px' } },
         artists.length === 0
@@ -2586,7 +2634,7 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
     React.createElement(Row, { label: "Following only", field: "followingOnly", desc: "Artists and venues you follow ♥" }),
     React.createElement(Row, { label: "Has tickets", field: "showTickets", desc: "Events you've marked as purchased" }),
     React.createElement(Row, { label: "Starred (no ticket)", field: "showStarredNoTicket", desc: "Liked but not yet ticketed" }),
-    React.createElement(Row, { label: "Show hidden events", field: "showHidden", desc: "Events you've dismissed with ✕" }),
+    React.createElement(Row, { label: "Show hidden & muted", field: "showHidden", desc: "Shows you hid with ✕ or set to Not following, greyed, with undo" }),
     React.createElement(Row, { label: "Show DJ / club events", field: "showDJ", desc: "Shows from 19hz, Crybaby, Monarch, etc." }),
     React.createElement(Row, { label: "Hide recurring events", field: "hideRecurring", desc: "Filters out weekly/monthly club nights" }),
     React.createElement(Row, { label: "Recurring events only", field: "recurringOnly", desc: "Show only regular series" }),
@@ -3373,6 +3421,22 @@ function App() {
   if (!_debouncedFollowSync.current) {
     _debouncedFollowSync.current = debounce(() => { syncFollows().catch(() => {}); }, 600);
   }
+  const syncHidden = useCallback(async (tok) => {
+    const token = tok || await getOrRefreshToken();
+    if (!token) return null;
+    const r = await syncHiddenWithDrive(token);
+    setHidden(lsGet(HIDDEN_KEY, {}));
+    return r;
+  }, []);
+  const _debouncedHiddenSync = useRef(null);
+  if (!_debouncedHiddenSync.current) {
+    _debouncedHiddenSync.current = debounce(() => { syncHidden().catch(() => {}); }, 600);
+  }
+  const clearFollows = useCallback(keys => {
+    const next = clearFollowKeys(lsGet(FOLLOWS_KEY, {}), keys, Date.now());
+    lsSet(FOLLOWS_KEY, next); setFollows(next);
+    _debouncedFollowSync.current();
+  }, []);
   const changeFollow = useCallback((kind, name, s) => {
     if (!name) return;
     const next = setFollow(lsGet(FOLLOWS_KEY, {}), kind, name, s, Date.now());
@@ -3395,13 +3459,14 @@ function App() {
       else { await driveWrite(token, GOOG_PREFS_FILE, prefs); }
       const r = await syncStars(token);
       try { await syncFollows(token); } catch {}
+      try { await syncHidden(token); } catch {}
       const n = Object.keys(r.stars).length;
       setDriveSyncMsg(r.firstBackup ? `Signed in · ${n} shows backed up`
         : r.restored > 0 ? `Synced — ${r.restored} saved show${r.restored > 1 ? 's' : ''} restored`
         : 'Synced with Drive');
     } catch (e) { setDriveSyncMsg('Sync error: ' + e.message); }
     finally { setDriveSyncing(false); setTimeout(() => setDriveSyncMsg(''), 6000); }
-  }, [prefs, syncStars, syncFollows]);
+  }, [prefs, syncStars, syncFollows, syncHidden]);
 
   useEffect(() => {
     const savedUser = lsGet(GDRIVE_USER_KEY, null);
@@ -3412,6 +3477,7 @@ function App() {
       syncSeenWithDrive(tok).then(mergeDriveSeen).catch(() => {});
       syncStars(tok).catch(() => {});
       syncFollows(tok).catch(() => {});
+      syncHidden(tok).catch(() => {});
       fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: `Bearer ${tok}` } })
         .then(r => r.json())
         .then(u => { if (u.email) { setDriveUser({ email: u.email }); lsSet(GDRIVE_USER_KEY, { email: u.email }); } })
@@ -3512,12 +3578,13 @@ function App() {
       if (hiddenAt !== null && Date.now() - hiddenAt >= STAR_SYNC_ON_RETURN_MS) {
         syncStars().catch(() => {});
         syncFollows().catch(() => {});
+        syncHidden().catch(() => {});
       }
       hiddenAt = null;
     };
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
-  }, [syncStars, syncFollows]);
+  }, [syncStars, syncFollows, syncHidden]);
   const savePrefs = p => {
     setPrefs(p); lsSet(PREFS_KEY, p); syncPrefsToDrive(p);
     if (p.regions && p.regions.length > 0) setHeaderRegion('all');
@@ -3706,7 +3773,7 @@ function App() {
       if (hasEnded(e)) return false;
       if (!effectivePrefs.showHidden && hidden[e.id]) return false;
       const fm = followMatches.get(e);
-      if (effectivePrefs.mutedMode === 'hide' && fm && fm.muted) return false;
+      if (effectivePrefs.mutedMode === 'hide' && !effectivePrefs.showHidden && fm && fm.muted) return false;
       if (effectivePrefs.followingOnly && !(fm && fm.followed)) return false;
       if (activePage === 'shows') {
         if (e._isDJ && effectivePrefs.showDJ !== true) return false;
@@ -3801,7 +3868,7 @@ function App() {
       if (!e.d || e.d < today) return false;
       if (hasEnded(e)) return false;
       if (!effectivePrefs.showHidden && hidden[e.id]) return false;
-      if (effectivePrefs.mutedMode === 'hide') { const fm = followMatches.get(e); if (fm && fm.muted) return false; }
+      if (effectivePrefs.mutedMode === 'hide' && !effectivePrefs.showHidden) { const fm = followMatches.get(e); if (fm && fm.muted) return false; }
       if (activePage === 'shows') {
         if (e._isDJ && effectivePrefs.showDJ !== true) return false;
         if (OTHER_ET_TYPES.has(e.et)) return false;
@@ -3856,7 +3923,20 @@ function App() {
     saveTags(next, un);
   };
   const toggleTicket = id => { const next = { ...tickets }; if (next[id]) delete next[id]; else next[id] = Date.now(); setTickets(next); lsSet(TICKETS_KEY, next); };
-  const hideEvent    = id => { const next = { ...hidden, [id]: Date.now() }; setHidden(next); lsSet(HIDDEN_KEY, next); };
+  // v19.11: hide / un-hide read the saved lists (a sync may have landed) and sync to Drive.
+  const hideEvent    = id => {
+    const next = { ...lsGet(HIDDEN_KEY, {}), [id]: Date.now() };
+    const un = { ...lsGet(UNHIDDEN_KEY, {}) }; delete un[id];
+    lsSet(HIDDEN_KEY, next); lsSet(UNHIDDEN_KEY, un); setHidden(next);
+    _debouncedHiddenSync.current();
+  };
+  const unhideEvent  = id => {
+    const next = { ...lsGet(HIDDEN_KEY, {}) }; delete next[id];
+    const ev = allEvents.find(e => e.id === id);
+    const un = { ...lsGet(UNHIDDEN_KEY, {}), [id]: { t: Date.now(), d: (ev && ev.d) || todayStr() } };
+    lsSet(HIDDEN_KEY, next); lsSet(UNHIDDEN_KEY, un); setHidden(next);
+    _debouncedHiddenSync.current();
+  };
   const toggleDJ     = (id, val) => { const next = { ...djOverrides, [id]: val }; setDjOverrides(next); lsSet(DJ_OVERRIDE_KEY, next); };
 
   // v19.9: starred shows calendar. Every signed-in device pushes its stars
@@ -4184,6 +4264,7 @@ function App() {
               timeBuckets[tb].map((event, i) =>
                 React.createElement(EventCard, {
                   key: event.id, event, fm: followMatches.get(event),
+                  showHidden: !!effectivePrefs.showHidden, onUnhide: unhideEvent, onUnmute: clearFollows,
                   tags, tickets, hidden, djOverrides, tagIndex, newSince,
                   onToggleTag: toggleTag, onToggleTicket: toggleTicket,
                   onHide: hideEvent, onToggleDJ: toggleDJ,

@@ -133,6 +133,10 @@ inside a billing; venues match on the same key or as a prefix. Shows by followed
 artists are pushed to `/cal` as stars at the follow time; unfollowing pushes
 unstars at the unfollow time. Followed venues stay off the calendar.
 
+✕-hidden shows (PWA v19.11) sync too: `bay_shows_hidden.json` is `{h: {id: hidden-at ms}, u: {id: {t, d}}}`
+(hides and un-hides, merged like stars and unstars). Filters ▸ "Show hidden & muted"
+brings back hidden and muted shows, greyed and labeled, with "unhide" / "follow again".
+
 ## Working on it
 
 **Front end:** edit on a branch, open a PR, merge. Pages redeploys `main`.
@@ -178,5 +182,5 @@ console log are in the run's artifacts. PRs that change `index.html` without
 | `bay-overrides-v1` | local event edits (migrated from `bay-events-manual-v9`) |
 | `bay-prefs-v18` | view and filter prefs (incl. `followingOnly`, `mutedMode` grey/hide) |
 | `bay-follows-v1` | follows / not following `{ [a:name \| v:name]: {s, t, n} }` |
-| `bay-hidden-v1`, `bay-tickets-v1`, `bay-dj-override-v1` | hidden events, ticket marks, DJ overrides |
+| `bay-hidden-v1`, `bay-unhidden-v1`, `bay-tickets-v1`, `bay-dj-override-v1` | hidden events and un-hides (Drive-synced), ticket marks, DJ overrides |
 | `bay-gdrive-token-v1`, `bay-gdrive-user-v1`, `bay-gdrive-fileid-v1` | Drive sync session and file ids |
