@@ -117,6 +117,28 @@ Problems clear: one all-clear email.
 Editor helpers: `testBuildHealthAlert` (send a test email; run once after deploy
 to authorize the mail and email scopes), `showBuildHealth`, `resetBuildHealth`.
 
+## Weekly source health email (`src/WeeklyHealth.js`, v2.43)
+
+Health alerts above catch sudden breaks. The weekly email catches slow fades:
+every Monday at 8 AM Pacific, one email with each source's typical daily count
+for each of the last 4 weeks, its usual level (median of weeks 2-4) and the
+change. Flags: **down** (last week under 75% of usual), **up** (over 150%),
+**sliding** (lower each of 4 weeks and 15%+ overall), **no data this week**, and
+days with no build. Also trended, never flagged: shows with no map location and
+dedupe shadow pairs. Small sources need a change of 3+ shows to be flagged.
+
+- History: each build folds its counts into one entry per Pacific day (the day's
+  highest count per source) in Script Property `SOURCE_TRENDS`, 29 days kept
+  (~5 KB). First run seeds it from `BUILD_HEALTH`'s last 7 runs.
+- Sending runs from its own Monday trigger (`weeklySourceHealth`), not from the
+  build, so a build that stopped entirely is still reported. The build installs
+  the trigger if it's missing.
+- Recipient: same as health alerts (`ALERT_EMAIL`, else the owner).
+- Off: Script Property `WEEKLY_HEALTH_OFF` = 1 (no email; the build stops
+  re-adding the trigger; `removeWeeklyHealthTrigger` deletes it).
+- Editor helpers: `testWeeklySourceHealth` (send now), `showSourceTrends`,
+  `setupWeeklyHealthTrigger`, `removeWeeklyHealthTrigger`.
+
 ## Follow digest (`src/Digest.js`, v2.35)
 
 After each `buildBayShows` run, at most once per Pacific calendar day, emails the

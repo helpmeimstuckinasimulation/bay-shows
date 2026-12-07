@@ -1,5 +1,13 @@
 /**
- * bay_shows_builder.gs  v2.42
+ * bay_shows_builder.gs  v2.43
+ *
+ * CHANGES IN v2.43:
+ *   - Weekly source health email (WeeklyHealth.js). Each build adds its counts to
+ *     a per-day history (Script Property SOURCE_TRENDS, 4 weeks). Mondays at 8 AM
+ *     Pacific, its own trigger emails each source's typical daily count for each
+ *     of the last 4 weeks against its usual level, flagging a week under 75% of
+ *     usual, a jump over 150%, or a 4-week slide, plus days with no build. The
+ *     build installs the trigger. Off with Script Property WEEKLY_HEALTH_OFF = 1.
  *
  * CHANGES IN v2.42:
  *   - Time zone audit (after the v2.41 Yoshi's bug). Ticketmaster, Eventbrite and
@@ -198,7 +206,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.42';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.43';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1289,12 +1297,13 @@ function buildBayShows() {
   const edgePush = writeFeedV2Docs_(feedObj);
 
   // 11b. Build health alerts (v2.29). null = source disabled (no API key).
-  checkBuildHealth_({
+  const healthCounts = {
     rl: rlRaw.length, hz: hzRaw.length, yoshis: yoshisRaw.length, paramount: paramountRaw.length,
     tm: tmEvents ? tmRaw.length : null, sg: sgEvents ? sgRaw.length : null,
     eb: ebEvents ? ebRaw.length : null, eventim: eventimRaw.length, dice: diceRaw.length,
     total: future.length, edge: edgePush
-  });
+  };
+  checkBuildHealth_(healthCounts);
 
   // 11c. Daily follow digest email (v2.35, Digest.js). Never throws.
   sendFollowDigestAfterBuild_(future, buildStartMs);
@@ -1302,8 +1311,16 @@ function buildBayShows() {
   // 11d. Shadow log of the unapplied "same venue, same time, no shared names"
   //      duplicate rule (v2.40, DedupeShadow.js). Merges nothing. Never throws.
   //      Skipped when the build already ran long, like the todo refresh below.
-  if (Date.now() - buildStartMs <= TODO_INLINE_BUDGET_MS) logDedupeShadowAfterBuild_(merged, appEvents, today, buildStartMs);
+  var shadowPairs = null;
+  if (Date.now() - buildStartMs <= TODO_INLINE_BUDGET_MS) shadowPairs = logDedupeShadowAfterBuild_(merged, appEvents, today, buildStartMs);
   else Logger.log('dedupeShadow: skipped, build ran long');
+
+  // 11e. Per-day source counts for the Monday source health email (v2.43,
+  //      WeeklyHealth.js). Never throws.
+  recordSourceTrends_(healthCounts, {
+    nocoord: future.filter(function(ev) { return ev.lat == null || ev.lat === '' || ev.lng == null || ev.lng === ''; }).length,
+    dupes: shadowPairs
+  });
 
   // 12. Stamp rebuilt dates on processed user changes rows
   stampRebuiltDates(userChanges.sheet, today);
