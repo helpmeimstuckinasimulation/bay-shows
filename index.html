@@ -53,7 +53,13 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.17
+// BAY SHOWS PWA  v19.18
+//
+// Changes vs v19.17:
+//   - Search box: every word typed matches anywhere in the show, in any order;
+//     case, accents and punctuation ignored; main genre, city and region now
+//     searched too. Matches on other tabs show as "Also in CLUB 3" under the box
+//     (SEARCH block; tests search.test.js).
 //
 // Changes vs v19.14:
 //   - SOLD OUT badge on show cards (feed so, now real: Apps Script v2.39 reads
@@ -995,6 +1001,69 @@ const fmtSg = (sg) => {
   return String(sg).trim();
 };
 
+// SEARCH_BEGIN: the search box (v19.18; tested by apps-script/test/search.test.js)
+// Every word typed must appear somewhere in the show (artists, venue, title,
+// subgenre tags, main genre, city, region), in any order. Case, accents and
+// punctuation don't count: "sigur ros" finds "Sigur Rós", "hill bottom" finds
+// "Bottom of the Hill", "r&b" finds "Hip-Hop/R&B".
+const SEARCH_FOLD_MAP = { 'ø': 'o', 'æ': 'ae', 'œ': 'oe', 'ß': 'ss', 'ł': 'l', 'đ': 'd', 'ð': 'd', 'þ': 'th', 'ı': 'i' };
+function foldSearchText(s) {
+  return String(s == null ? '' : s).toLowerCase()
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[øæœßłđðþı]/g, c => SEARCH_FOLD_MAP[c])
+    .replace(/&/g, ' and ')
+    .replace(/['’`]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+// null = no search. A query made only of punctuation ("!!!") searches the raw text.
+function parseSearch(q) {
+  const raw = String(q || '').trim().toLowerCase();
+  if (!raw) return null;
+  const folded = foldSearchText(raw);
+  return folded ? { words: folded.split(' '), raw: null } : { words: [], raw };
+}
+
+const searchHayCache = new WeakMap();
+// genreLabelOf(e) -> main genre display name ('' if none); passed in so this block stands alone.
+function searchHaystack(e, genreLabelOf) {
+  let h = searchHayCache.get(e);
+  if (h) return h;
+  const a = Array.isArray(e.a) ? e.a.join(' ') : (e.a || '');
+  const sg = Array.isArray(e.sg) ? e.sg.join(' ') : (e.sg || '');
+  const g = Array.isArray(e.g) ? e.g.join(' ') : (e.g || '');
+  const parts = [a, e.v, e.n, sg, g, genreLabelOf ? genreLabelOf(e) : '', e.city, e.r];
+  const rawText = parts.filter(Boolean).join(' ').toLowerCase();
+  h = { folded: ' ' + foldSearchText(rawText) + ' ', raw: rawText };
+  searchHayCache.set(e, h);
+  return h;
+}
+
+function matchesSearch(e, s, genreLabelOf) {
+  if (!s) return true;
+  const h = searchHaystack(e, genreLabelOf);
+  if (s.raw) return h.raw.includes(s.raw);
+  return s.words.every(w => h.folded.includes(w));
+}
+
+// Which tab a show is listed on. 'events' lists everything.
+function eventOnPage(e, page, showDJ, otherTypes) {
+  if (page === 'shows') return !(e._isDJ && showDJ !== true) && !otherTypes.has(e.et);
+  if (page === 'club') return !!e._isDJ;
+  if (page === 'other') return otherTypes.has(e.et);
+  return true;
+}
+
+// The first other tab that lists a show the current tab doesn't ('' if none).
+function searchHomePage(e, current, showDJ, otherTypes) {
+  for (const p of ['shows', 'club', 'other']) {
+    if (p !== current && eventOnPage(e, p, showDJ, otherTypes)) return p;
+  }
+  return '';
+}
+// SEARCH_END
+
 // ── DJ classification ────────────────────────────────────────────
 function classifyDJ(event, djOverrides) {
   const override = djOverrides && djOverrides[event.id];
@@ -1606,6 +1675,8 @@ const S = {
   searchWrap: { position: 'relative', display: 'flex', alignItems: 'center' },
   searchInput: { width: '100%', background: 'var(--bg3)', border: '1px solid var(--border)', borderRadius: '20px', color: 'var(--text)', fontSize: '16px', padding: '5px 32px 5px 12px', outline: 'none', fontFamily: 'var(--mono)' },
   searchClear: { position: 'absolute', right: '10px', fontSize: '14px', color: 'var(--text3)', lineHeight: 1, padding: '2px 4px', cursor: 'pointer' },
+  searchElsewhere: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginTop: '5px', fontSize: '10px', color: 'var(--text3)', fontFamily: 'var(--mono)', letterSpacing: '0.04em' },
+  searchElsewhereBtn: { fontSize: '10px', color: 'var(--accent)', border: '1px solid var(--border)', borderRadius: '10px', padding: '1px 8px', background: 'none', cursor: 'pointer', fontFamily: 'var(--mono)', letterSpacing: '0.04em' },
   moreFiltersPanel: { position: 'fixed', left: '50%', transform: 'translateX(-50%)', bottom: 0, zIndex: 200, background: 'var(--bg2)', borderRadius: '14px 14px 0 0', border: '1px solid var(--border)', borderBottom: 'none', padding: '16px 16px calc(16px + var(--safe-bottom))', maxHeight: '80vh', overflowY: 'auto', boxShadow: '0 -4px 32px rgba(0,0,0,0.5)', width: '100%', maxWidth: '860px' },
   jumpLinks: { display: 'flex', gap: '8px', marginLeft: 'auto' },
   jumpLink: { fontSize: '9px', color: 'var(--text3)', cursor: 'pointer', letterSpacing: '0.05em', textDecoration: 'underline', textDecorationColor: 'var(--border)', padding: '2px 0' },
@@ -4244,32 +4315,29 @@ function App() {
     return ep;
   }, [prefs, activePage, headerRegion]);
 
-  const baseFiltered = useMemo(() => {
+  const searchGenreLabel = useCallback(e => {
+    const g = resolveGenre(e.g);
+    return g === 'other' ? '' : ((GENRES[g] && GENRES[g].label) || g);
+  }, []);
+
+  // v19.18: search matches every word anywhere (SEARCH block); matches that live
+  // on another tab are counted for the "Also in" line under the search box.
+  const { baseFiltered, searchElsewhere } = useMemo(() => {
     const today = todayStr();
-    const q = searchQuery.trim().toLowerCase();
+    const search = parseSearch(searchQuery);
+    const byTime = (a, b) => { if (a.d !== b.d) return a.d < b.d ? -1 : 1; return midpointMins(a) - midpointMins(b); };
 
     if (myChangesView) {
-      return myChangeEvents
-        .slice()
-        .sort((a, b) => { if (a.d !== b.d) return a.d < b.d ? -1 : 1; return midpointMins(a) - midpointMins(b); });
+      return { baseFiltered: myChangeEvents.slice().sort(byTime), searchElsewhere: null };
     }
 
-    return allEvents.filter(e => {
+    const passes = e => {
       if (!e.d || e.d < today) return false;
       if (hasEnded(e)) return false;
       if (!effectivePrefs.showHidden && hidden[e.id]) return false;
       const fm = followMatches.get(e);
       if (effectivePrefs.mutedMode === 'hide' && !effectivePrefs.showHidden && fm && fm.muted) return false;
       if (effectivePrefs.followingOnly && !(fm && fm.followed)) return false;
-      if (activePage === 'shows') {
-        if (e._isDJ && effectivePrefs.showDJ !== true) return false;
-        if (OTHER_ET_TYPES.has(e.et)) return false;
-      } else if (activePage === 'club') {
-        if (!e._isDJ) return false;
-      } else if (activePage === 'other') {
-        if (!OTHER_ET_TYPES.has(e.et)) return false;
-      }
-      // 'events' page: no et filter — show everything
       if (effectivePrefs.hideRecurring && e.rec) return false;
       if (effectivePrefs.recurringOnly && !e.rec) return false;
       if (effectivePrefs.freeOnly && !(e.p === '0' || e.p === 0 || e.pr === 'free')) return false;
@@ -4308,10 +4376,7 @@ function App() {
           if (evDateStr < effectivePrefs.recencyWindow.since) return false;
         }
       }
-      if (q) {
-        const haystack = [fmtA(e.a), e.v, fmtSg(e.sg), e.n].filter(Boolean).join(' ').toLowerCase();
-        if (!haystack.includes(q)) return false;
-      }
+      if (search && !matchesSearch(e, search, searchGenreLabel)) return false;
       if (effectivePrefs.dateRange) {
         const today = todayStr();
         if (effectivePrefs.dateRange === 'today') { if (e.d !== today) return false; }
@@ -4324,11 +4389,19 @@ function App() {
         }
       }
       return true;
-    }).sort((a, b) => {
-      if (a.d !== b.d) return a.d < b.d ? -1 : 1;
-      return midpointMins(a) - midpointMins(b);
-    });
-  }, [allEvents, effectivePrefs, tags, tickets, hidden, searchQuery, myChangesView, myChangeEvents, activePage, driveUser, followMatches]);
+    };
+
+    // The tab check runs last so a search can count matches on the other tabs.
+    const list = [], elsewhere = {};
+    for (const e of allEvents) {
+      if (!passes(e)) continue;
+      if (eventOnPage(e, activePage, effectivePrefs.showDJ, OTHER_ET_TYPES)) { list.push(e); continue; }
+      if (!search) continue;
+      const home = searchHomePage(e, activePage, prefs.showDJ, OTHER_ET_TYPES);
+      if (home) elsewhere[home] = (elsewhere[home] || 0) + 1;
+    }
+    return { baseFiltered: list.sort(byTime), searchElsewhere: search ? elsewhere : null };
+  }, [allEvents, effectivePrefs, prefs.showDJ, tags, tickets, hidden, searchQuery, myChangesView, myChangeEvents, activePage, driveUser, followMatches]);
 
   // v19.7: NEW count follows the other filters; the NEW toggle narrows to it.
   const newCount = useMemo(
@@ -4358,14 +4431,7 @@ function App() {
       if (hasEnded(e)) return false;
       if (!effectivePrefs.showHidden && hidden[e.id]) return false;
       if (effectivePrefs.mutedMode === 'hide' && !effectivePrefs.showHidden) { const fm = followMatches.get(e); if (fm && fm.muted) return false; }
-      if (activePage === 'shows') {
-        if (e._isDJ && effectivePrefs.showDJ !== true) return false;
-        if (OTHER_ET_TYPES.has(e.et)) return false;
-      } else if (activePage === 'club') {
-        if (!e._isDJ) return false;
-      } else if (activePage === 'other') {
-        if (!OTHER_ET_TYPES.has(e.et)) return false;
-      }
+      if (!eventOnPage(e, activePage, effectivePrefs.showDJ, OTHER_ET_TYPES)) return false;
       if (effectivePrefs.regions && effectivePrefs.regions.length > 0 && !effectivePrefs.regions.includes(e.r)) return false;
       return true;
     }).length;
@@ -4677,13 +4743,20 @@ function App() {
           placeholder: activePage === 'club'   ? '🔍 Search DJs, clubs, promoters…'
             : activePage === 'other'  ? '🔍 Search comedy, film, sports, karaoke…'
             : activePage === 'events' ? '🔍 Search all events…'
-            : '🔍 Search artists, venues, tags…',
+            : '🔍 Search artists, venues, genres, cities…',
           value: searchQuery,
-          onChange: e => setSearchQuery(e.target.value)
+          onChange: e => setSearchQuery(e.target.value),
+          enterKeyHint: 'search', autoCapitalize: 'off', autoCorrect: 'off', spellCheck: false
         }),
         searchQuery && React.createElement("button", {
           style: S.searchClear, onClick: () => setSearchQuery(''), 'aria-label': 'Clear search'
         }, "×")
+      ),
+      searchElsewhere && Object.keys(searchElsewhere).length > 0 && React.createElement("div", { style: S.searchElsewhere },
+        React.createElement("span", null, "Also in"),
+        PAGES.filter(p => searchElsewhere[p.id]).map(p => React.createElement("button", {
+          key: p.id, style: S.searchElsewhereBtn, onClick: () => handlePageChange(p.id)
+        }, `${p.label} ${searchElsewhere[p.id]}`))
       )
     ),
 
