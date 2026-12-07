@@ -53,7 +53,13 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.14
+// BAY SHOWS PWA  v19.15
+//
+// Changes vs v19.14:
+//   - SOLD OUT badge on show cards (feed so, now real: Apps Script v2.39 reads
+//     The List's "(sold out)" and DICE / Eventbrite / Eventim / Yoshi's flags).
+//   - A price that changed in the last 7 days shows ▲/▼ with "was $X" on hover
+//     (feed pp/pt; ticketPriceChange, tests tickets-client.test.js).
 //
 // Changes vs v19.13:
 //   - Map: pins that would overlap at the current zoom merge into one cluster pin
@@ -507,6 +513,20 @@ function syncFollowsWithDrive(token) {
 
 // DRIVE_IO_END
 
+// TICKETS_BEGIN (tested by apps-script/test/tickets-client.test.js)
+// v19.15: a price change the build saw (feed pp/pt, Tickets.js) in the last 7 days,
+// as {from, up}; null when none, too old, or not a number on either side.
+const TICKET_CHANGE_SHOW_DAYS = 7;
+function ticketPriceChange(e, nowMs) {
+  if (!e || !e.pp || !e.pt || !e.p) return null;
+  const at = Date.parse(e.pt);
+  if (!isFinite(at) || (nowMs || Date.now()) - at > TICKET_CHANGE_SHOW_DAYS * 86400000) return null;
+  const num = v => { const s = String(v); if (/\bfree\b/i.test(s)) return 0; const m = s.match(/(\d+(?:\.\d+)?)/); return m ? parseFloat(m[1]) : null; };
+  const a = num(e.pp), b = num(e.p);
+  if (a === null || b === null || a === b) return null;
+  return { from: String(e.pp).replace(/^\$+/, ''), up: b > a };
+}
+// TICKETS_END
 // STARS_BEGIN: star sync between devices (v19.9; tested by apps-script/test/stars.test.js)
 // Stars are {tagId: starred-at ms}; unstars are {tagId: {t: unstarred-at ms, d: show date}}.
 // Per show, the newest action wins (a tie goes to the unstar), so a device with
@@ -1984,9 +2004,20 @@ function EventCard({ event, fm, showHidden, onUnhide, onUnmute, tags, tickets, h
         (event._editPending || event._cancelPending) && React.createElement("span", { style: inlineBadge('#f59e0b') }, "pending")
       ),
       React.createElement("div", { style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '3px', flexShrink: 0 } },
+        // v19.15: sold out (build v2.39 Tickets.js) and recent price changes
+        event.so === true && React.createElement("span", {
+          style: { ...inlineBadge('#ef4444'), fontWeight: 700, marginLeft: 0 },
+          title: event.sot ? `sold out since ${new Date(event.sot).toLocaleDateString()}` : 'sold out'
+        }, "SOLD OUT"),
         event.p === '0' || event.p === 0 || event.pr === 'free'
           ? React.createElement("span", { style: S.priceBadge }, "FREE")
-          : event.p && React.createElement("span", { style: { fontSize: '10px', color: 'var(--text3)' } }, `$${String(event.p).replace(/^\$+/, '')}`),
+          : event.p && (() => {
+              const pc = ticketPriceChange(event);
+              return React.createElement("span", {
+                style: { fontSize: '10px', color: pc ? (pc.up ? '#f59e0b' : '#22c55e') : 'var(--text3)' },
+                title: pc ? `was $${pc.from} (changed ${new Date(event.pt).toLocaleDateString()})` : undefined
+              }, pc ? (pc.up ? '▲ ' : '▼ ') : '', `$${String(event.p).replace(/^\$+/, '')}`);
+            })(),
         (event.age === 'all' || event.age === 'all-ages') && React.createElement("span", { style: S.ageBadge(true) }, "all-ages")
       )
     ),
