@@ -53,7 +53,7 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.11
+// BAY SHOWS PWA  v19.12
 //
 // Changes vs v19.10:
 //   - Follow / Not following for artists and venues: buttons on the artist and
@@ -521,6 +521,25 @@ const sameStarState = (a, b) => {
   const norm = o => JSON.stringify(Object.keys(o || {}).sort().map(k => [k, o[k]]));
   return norm(a) === norm(b);
 };
+// v19.12: the build (v2.36) merges duplicate listings of one show and lists the
+// dropped copies' ids on the kept show as `aka`. Move stars / hides on those ids
+// to the kept show (newest time wins) and record each old id as removed at its
+// own time, so Drive sync can't bring it back and the calendar drops its entry.
+function migrateAkaIds(state, removed, events) {
+  const next = { ...(state || {}) }, rem = { ...(removed || {}) };
+  let count = 0;
+  for (const e of events || []) {
+    if (!e || !e.id || !Array.isArray(e.aka)) continue;
+    for (const old of e.aka) {
+      if (!old || old === e.id || next[old] === undefined) continue;
+      if (starTs(next[old]) > starTs(next[e.id])) next[e.id] = next[old];
+      rem[old] = { t: starTs(next[old]), d: e.d };
+      delete next[old];
+      count++;
+    }
+  }
+  return { state: next, removed: rem, count };
+}
 // STARS_END
 
 // FOLLOW_BEGIN: follow / not following artists and venues (v19.11; tested by apps-script/test/follows.test.js)
@@ -773,7 +792,11 @@ function migrateTagIds(tags, events) {
   });
   const migrated = { ...tags };
   let count = 0;
+  const liveIds = new Set((events || []).map(ev => ev.id));
   Object.keys(tags).forEach(oldId => {
+    // v19.12: an id that is still in the feed is not legacy. Before, a star on the
+    // second show at a venue that night moved to the first show listed there.
+    if (liveIds.has(oldId)) return;
     const parsed = parseTagId(oldId);
     if (!parsed) return;
     const { date, venueKey } = parsed;
@@ -3718,6 +3741,12 @@ function App() {
   useEffect(() => {
     if (_migratedRef.current) return;
     if (!events.length || !Object.keys(tags).length) return;
+    const aka = migrateAkaIds(tags, lsGet(UNSTARRED_KEY, {}), allEvents);
+    if (aka.count > 0) {
+      console.log('[BayShows] Moved ' + aka.count + ' stars from merged duplicate listings');
+      saveTags(aka.state, aka.removed);
+      return;   // runs again with the moved stars, then does the legacy pass below
+    }
     _migratedRef.current = true;
     const { migratedTags, count } = migrateTagIds(tags, allEvents);
     if (count > 0) {
@@ -3733,6 +3762,17 @@ function App() {
       saveTags(migratedTags, un);
     }
   }, [events, tags, allEvents]);
+
+  // v19.12: hides on a merged duplicate's id move to the kept show (see migrateAkaIds).
+  const _akaHiddenRef = useRef(false);
+  useEffect(() => {
+    if (_akaHiddenRef.current || !events.length || !Object.keys(hidden).length) return;
+    _akaHiddenRef.current = true;
+    const r = migrateAkaIds(lsGet(HIDDEN_KEY, {}), lsGet(UNHIDDEN_KEY, {}), allEvents);
+    if (!r.count) return;
+    lsSet(HIDDEN_KEY, r.state); lsSet(UNHIDDEN_KEY, r.removed); setHidden(r.state);
+    syncHidden().catch(() => {});
+  }, [events, hidden, allEvents, syncHidden]);
 
   const venueList = useMemo(() =>
     [...new Set(allEvents.map(e => e.v).filter(Boolean))].sort((a, b) => a.localeCompare(b)),

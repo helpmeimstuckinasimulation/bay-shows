@@ -1,0 +1,137 @@
+// ─── Cross-source duplicate matching (v2.36) ───────────────────────────────────
+// Used by mergeEvents (Code.js). Matching only: event ids and meta keys still come
+// from venueSlug() and the first act, exactly as before, so stars, hidden shows,
+// calendar UIDs and first-seen (NEW / digest) stamps keep their keys.
+//
+// Two listings are the same show when, on the same date:
+//   - their venues share a dedupe venue key (venueSlug without a leading "the",
+//     theater == theatre, no punctuation, plus DEDUPE_VENUE_ALIASES), and
+//   - they share an act name (dedupeActParts: names split on / , w/ & + b2b ::,
+//     promoter prefixes and "presents"/"presented by" tails dropped), and
+//   - their start times are at most DEDUPE_MAX_TIME_GAP_MINS apart (doors vs show
+//     differ by 30-60 min; the guard keeps an early and a late show of the same
+//     program apart). A listing without a time passes the time check.
+// Series words (SF Sketchfest, NYE, matinee, ...) never count as a shared act.
+// A same-time rule for listings that share no names was audited and deliberately
+// left out (multi-room venues, twin shows): see the 2026-12-07 duplicate audit.
+
+var DEDUPE_MAX_TIME_GAP_MINS = 90;
+
+// Extra venue keys (after normalization) that name the same room.
+var DEDUPE_VENUE_ALIASES = {
+  'kuumbwajazzcenter':      'kuumbwa',
+  '49sstadium':             'levisstadium',
+  '49ersstadium':           'levisstadium',
+  'levisstadiumsantaclara': 'levisstadium',
+  'greatamercanmusichall':  'greatamericanmusichall',   // The List typo
+  'shedaatpier48':          'pier48',
+};
+
+// Name parts that say what kind of night it is, not who plays.
+var DEDUPE_SERIES_WORDS = {
+  sfsketchfest: 1, sketchfest: 1, nye: 1, newyearseve: 1, newyearsday: 1, nyd: 1,
+  matinee: 1, matineeshow: 1, freematineeshow: 1, tba: 1, tbd: 1, more: 1, guests: 1,
+  specialguest: 1, specialguests: 1, djs: 1, dj: 1, live: 1, livemusic: 1, dancparty: 1,
+  danceparty: 1, holidayparty: 1, christmasparty: 1, halloween: 1, comedy: 1,
+};
+
+// Placeholder venues: two listings "at TBA" are not the same place.
+var DEDUPE_NO_VENUE = { tba: 1, tbd: 1, tbaannounced: 1, secretlocation: 1, undisclosed: 1, various: 1 };
+
+function dedupeVenueKey(name) {
+  var k = venueSlug(name || '').replace(/^the-/, '').replace(/theater/g, 'theatre').replace(/-/g, '');
+  return DEDUPE_VENUE_ALIASES[k] || k;
+}
+
+function dedupeVenueOf(ev) {
+  if (ev._parsed) return ev._parsed.venue || '';
+  if (ev.title !== undefined) return parse19hzTitle(ev.title).venue || '';   // 19hz: ev.venue is another column
+  return ev.venue || '';
+}
+
+function dedupeActsOf(ev) {
+  if (ev._parsed) return ev._parsed.artists || [];
+  if (ev.title !== undefined) return parse19hzTitle(ev.title).artists || [];
+  return ev.bands || [];
+}
+
+// Act-name keys for one listing. venueKey parts are dropped ("@ Public Works",
+// "Presented by Public Works") so a venue name can't make two shows match.
+function dedupeActParts(acts, venueKey) {
+  var out = [];
+  (acts || []).forEach(function(raw) {
+    var s = String(raw || '');
+    var dc = s.indexOf('::');                         // "Snail Mail :: Rio Theatre :: Santa Cruz 3 / 24"
+    if (dc > 0) s = s.substring(0, dc);
+    s = s.replace(/\s+(?:presented by|presents|live at|@)\s+.*$/i, '');
+    s.split(/\s*(?:\/|,|\||\+|•|·|>|\bw\/|\bwith\b|\bfeat\.?|\bft\.?|\bb2b\b|\bvs\.?|&|\band\b|\s[–—-]\s)\s*/i).forEach(function(p) {
+      p = p.replace(/^[^:]*\S\s*:\s+(?=\S)/, '');     // "CERTIFIED FREAK: JIGGLE ALL THE WAY" -> the act
+      p = p.replace(/^(?:an evening with|a night with|evening with|(?:free )?matinee show|nye|new year'?s eve)\b\s*[:\-]?\s*/i, '');
+      var k = rlBandKey(p);
+      if (k.length < 3 || !/[a-z]/.test(k) || DEDUPE_SERIES_WORDS[k]) return;
+      if (venueKey && (k === venueKey || k.indexOf(venueKey) !== -1)) return;
+      if (out.indexOf(k) === -1) out.push(k);
+    });
+  });
+  return out;
+}
+
+function dedupePartsMatch(pa, pb) {
+  if (!pa.length || !pb.length) return false;
+  var i, j;
+  for (i = 0; i < pa.length; i++) if (pb.indexOf(pa[i]) !== -1) return true;
+  var ja = pa.join('|'), jb = pb.join('|');
+  for (i = 0; i < pa.length; i++) if (pa[i].length >= 6 && jb.indexOf(pa[i]) !== -1) return true;
+  for (j = 0; j < pb.length; j++) if (pb[j].length >= 6 && ja.indexOf(pb[j]) !== -1) return true;
+  return false;
+}
+
+// Start time in minutes after midnight, or null. 19hz: time_start; venue sources
+// and The List: first clock time in meta ("7pm/8pm · All ages", "8:00 PM · $25").
+function dedupeStartMins(ev) {
+  var t = ev.time_start || ev.tStart || ev.meta || ev.time || '';
+  var m = String(t).toLowerCase().match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)/);
+  if (!m) return null;
+  var h = parseInt(m[1], 10) % 12 + (m[3] === 'pm' ? 12 : 0);
+  return h * 60 + (m[2] ? parseInt(m[2], 10) : 0);
+}
+
+function dedupeTimesClose(a, b, maxGap) {
+  var ta = dedupeStartMins(a), tb = dedupeStartMins(b);
+  if (ta === null || tb === null) return true;
+  var gap = Math.abs(ta - tb);
+  gap = Math.min(gap, 1440 - gap);                    // 11:30pm vs 12:30am
+  return gap <= (maxGap === undefined ? DEDUPE_MAX_TIME_GAP_MINS : maxGap);
+}
+
+// Cached per-listing match info: {vk, parts}. Kept off the event object because
+// updateMeta fingerprints the raw event (a new field would mark every show modified).
+var _dedupeCache = new WeakMap();
+function dedupeInfo(ev) {
+  var info = _dedupeCache.get(ev);
+  if (!info) {
+    var vk = dedupeVenueKey(dedupeVenueOf(ev));
+    info = { vk: vk, parts: dedupeActParts(dedupeActsOf(ev), vk) };
+    _dedupeCache.set(ev, info);
+  }
+  return info;
+}
+
+function dedupeSameShow(a, b) {
+  if (a.date !== b.date) return false;
+  var ia = dedupeInfo(a), ib = dedupeInfo(b);
+  if (!ia.vk || ia.vk !== ib.vk || DEDUPE_NO_VENUE[ia.vk]) return false;
+  return dedupePartsMatch(ia.parts, ib.parts) && dedupeTimesClose(a, b);
+}
+
+// Index of kept listings by date|venue key, for dedupeFind.
+function dedupeIndexAdd(index, ev) {
+  var k = ev.date + '|' + dedupeInfo(ev).vk;
+  (index[k] = index[k] || []).push(ev);
+}
+
+function dedupeFind(index, ev) {
+  var list = index[ev.date + '|' + dedupeInfo(ev).vk] || [];
+  for (var i = 0; i < list.length; i++) if (list[i] !== ev && dedupeSameShow(list[i], ev)) return list[i];
+  return null;
+}
