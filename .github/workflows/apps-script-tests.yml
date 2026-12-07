@@ -48,3 +48,9 @@ jobs:
         run: node --test apps-script/test/*.test.js
         env:
           TZ: America/Los_Angeles
+      - name: TMP feed snapshot (remove before merge)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          curl -sS -H "Origin: https://helpmeimstuckinasimulation.github.io" https://bay-shows-auth.dranahan.workers.dev/feed -o feed.json
+          ls -l feed.json
+          echo BEGIN; gzip -9c feed.json | base64 -w0; echo; echo END
