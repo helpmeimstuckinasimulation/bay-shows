@@ -1,0 +1,17 @@
+# Extends gitleaks' built-in ruleset; nothing default is removed or loosened.
+[extend]
+useDefault = true
+
+# localStorage key-name constants in the PWA, e.g.
+#   const PREFS_KEY = 'bay-prefs-v18';
+# trip generic-api-key ("*_KEY = '<string>'"). Ignored only when the whole match
+# is an UPPER_CASE *_KEY name assigned a 'bay-<words>-v<N>' literal, so a real
+# credential under the same names (or any other value shape) still fails.
+[[rules]]
+id = "generic-api-key"
+  [[rules.allowlists]]
+  description = "localStorage key names like PREFS_KEY = 'bay-prefs-v18'"
+  regexTarget = "match"
+  regexes = [
+    '''^[A-Z][A-Z0-9_]*_KEY\s*=\s*['"]bay-[a-z0-9]+(?:-[a-z0-9]+)*-v[0-9]+['"]$''',
+  ]
