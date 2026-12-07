@@ -53,7 +53,7 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.15
+// BAY SHOWS PWA  v19.16
 //
 // Changes vs v19.14:
 //   - SOLD OUT badge on show cards (feed so, now real: Apps Script v2.39 reads
@@ -1278,6 +1278,49 @@ const dateLabel = dateStr => {
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   return `${days[dt.getDay()]} ${months[m - 1]} ${d}`;
 };
+// MINE_BEGIN: the "Mine" tab (tested by apps-script/test/mine.test.js)
+// v19.16: the count and the view share one predicate, so the badge can't count
+// shows the view won't list (past dates, ids that left the feed). Before this the
+// count took every override ever saved in localStorage; the view only upcoming.
+function isMyChange(e, email) {
+  return !!((email && e.community && e.submittedBy === email) ||
+            e._localAdd || e._edited || e._editPending || e._cancelPending);
+}
+function myChangeList(events, email, today) {
+  const seen = new Set(), out = [];
+  for (const e of events) {
+    if (!e || !e.id || !e.d || e.d < today || seen.has(e.id) || !isMyChange(e, email)) continue;
+    seen.add(e.id); out.push(e);
+  }
+  return out;
+}
+// Drops local submissions that can never show in Mine again: adds dated before
+// today (or undated), and edits/cancels whose show has passed or left the feed.
+// Refs are only pruned against a feed that looks complete (minFeed events), and
+// anything submitted after that feed was built is kept (the build hasn't seen it).
+// Returns null when nothing changes.
+function pruneOverrides(ov, feedEvents, today, builtAtMs, minFeed) {
+  if (!ov || typeof ov !== 'object') return null;
+  const adds = Array.isArray(ov.adds) ? ov.adds : [];
+  const edits = Array.isArray(ov.edits) ? ov.edits : [];
+  const cancels = Array.isArray(ov.cancels) ? ov.cancels : [];
+  const keptAdds = adds.filter(a => a && a.d && a.d >= today);
+  let keptEdits = edits, keptCancels = cancels;
+  if ((feedEvents || []).length >= (minFeed || 0)) {
+    const live = new Set();
+    (feedEvents || []).forEach(e => { if (e && e.id && e.d && e.d >= today) live.add(e.id); });
+    keptAdds.forEach(a => live.add(a.id));
+    const fresh = x => !!(builtAtMs && x.submittedAt && x.submittedAt > builtAtMs);
+    const keep = x => !!x && (live.has(x.event_id) || fresh(x));
+    keptEdits = edits.filter(keep);
+    keptCancels = cancels.filter(keep);
+  }
+  const removed = (adds.length - keptAdds.length) + (edits.length - keptEdits.length) +
+                  (cancels.length - keptCancels.length);
+  if (!removed) return null;
+  return { ov: { ...ov, adds: keptAdds, edits: keptEdits, cancels: keptCancels }, removed };
+}
+// MINE_END
 // NEW_SINCE_BEGIN: "new since last visit" (tested by apps-script/test/newsince.test.js)
 // A marker is {at: ms}: the built_at of the last feed the user looked at.
 const seenAt = v => (v && typeof v.at === 'number' && isFinite(v.at)) ? v.at : null;
@@ -4167,17 +4210,20 @@ function App() {
     [allEvents]
   );
 
-  const myChangedIds = useMemo(() => {
-    const email = driveUser && driveUser.email;
-    const ids = new Set();
-    allEvents.forEach(e => {
-      if (email && e.community && e.submittedBy === email) ids.add(e.id);
-      if (e._localAdd) ids.add(e.id);
-      if (e._edited || e._editPending) ids.add(e.id);
-      if (e._cancelPending) ids.add(e.id);
-    });
-    return ids;
-  }, [allEvents, driveUser]);
+  // v19.16: count and view share myChangeList (MINE block); past/orphaned
+  // overrides are pruned from localStorage once a feed is loaded.
+  const myChangeEvents = useMemo(
+    () => myChangeList(allEvents, driveUser && driveUser.email, todayStr()),
+    [allEvents, driveUser]);
+  const myChangeCount = myChangeEvents.length;
+
+  useEffect(() => {
+    if (!events.length) return;
+    const builtAt = cacheInfo && cacheInfo.meta && cacheInfo.meta.built_at;
+    const r = pruneOverrides(loadOverrides(), events, todayStr(), builtAt ? new Date(builtAt).getTime() : null, 50);
+    if (!r) return;
+    saveOverrides(r.ov); setOverridesTick(t => t + 1);
+  }, [events, cacheInfo]);
 
   const effectivePrefs = useMemo(() => {
     let ep = { ...prefs };
@@ -4191,8 +4237,8 @@ function App() {
     const q = searchQuery.trim().toLowerCase();
 
     if (myChangesView) {
-      return allEvents
-        .filter(e => myChangedIds.has(e.id) && e.d >= today)
+      return myChangeEvents
+        .slice()
         .sort((a, b) => { if (a.d !== b.d) return a.d < b.d ? -1 : 1; return midpointMins(a) - midpointMins(b); });
     }
 
@@ -4277,7 +4323,7 @@ function App() {
       if (a.d !== b.d) return a.d < b.d ? -1 : 1;
       return midpointMins(a) - midpointMins(b);
     });
-  }, [allEvents, effectivePrefs, tags, tickets, hidden, searchQuery, myChangesView, myChangedIds, activePage, driveUser, followMatches]);
+  }, [allEvents, effectivePrefs, tags, tickets, hidden, searchQuery, myChangesView, myChangeEvents, activePage, driveUser, followMatches]);
 
   // v19.7: NEW count follows the other filters; the NEW toggle narrows to it.
   const newCount = useMemo(
@@ -4287,8 +4333,8 @@ function App() {
     () => baseFiltered.reduce((n, e) => { const m = followMatches.get(e); return n + (m && m.followed && isNewSince(e, newSince) ? 1 : 0); }, 0),
     [baseFiltered, newSince, followMatches]);
   const filtered = useMemo(
-    () => newOnly ? baseFiltered.filter(e => isNewSince(e, newSince)) : baseFiltered,
-    [baseFiltered, newOnly, newSince]);
+    () => newOnly && !myChangesView ? baseFiltered.filter(e => isNewSince(e, newSince)) : baseFiltered,
+    [baseFiltered, newOnly, newSince, myChangesView]);
 
   const mapInfoOf = useCallback(e => {
     const fm = followMatches.get(e);
@@ -4594,7 +4640,7 @@ function App() {
             key: 'mychanges',
             style: { ...S.sectionBtn(myChangesView), borderRight: 'none' },
             onClick: () => setMyChangesView(v => !v)
-          }, myChangedIds.size > 0 ? `Mine (${myChangedIds.size})` : 'Mine')
+          }, myChangeCount > 0 ? `Mine (${myChangeCount})` : 'Mine')
         ),
         React.createElement("button", {
           style: { ...S.actionBtn, fontSize: '10px', whiteSpace: 'nowrap',
