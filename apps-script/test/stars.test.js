@@ -13,7 +13,7 @@ function load() {
   assert.ok(m, 'index.html is missing the STARS_BEGIN/END block');
   const ctx = {};
   vm.createContext(ctx);
-  vm.runInContext(m[0] + '\n;globalThis.__s = { mergeStarState, sameStarState };', ctx);
+  vm.runInContext(m[0] + '\n;globalThis.__s = { mergeStarState, sameStarState, migrateAkaIds };', ctx);
   return ctx.__s;
 }
 const plain = o => JSON.parse(JSON.stringify(o));
@@ -60,4 +60,23 @@ test('merging is symmetric (both devices end up with the same set)', () => {
   const ba = mergeStarState(B[0], B[1], A[0], A[1], TODAY, 400);
   assert.ok(sameStarState(ab.stars, ba.stars) && sameStarState(ab.unstars, ba.unstars));
   assert.deepEqual(plain(ab.stars), { b: 200, d: 50 });
+});
+
+test('stars on a merged duplicate move to the kept show (v19.12 aka)', () => {
+  const { migrateAkaIds, mergeStarState } = load();
+  const events = [{ id: 'keep', d: D, aka: ['old1', 'old2'] }, { id: 'other', d: D }];
+  const r = migrateAkaIds({ old1: 300, other: 5 }, { x: { t: 1, d: D } }, events);
+  assert.equal(r.count, 1);
+  assert.deepEqual(plain(r.state), { other: 5, keep: 300 });
+  assert.deepEqual(plain(r.removed), { x: { t: 1, d: D }, old1: { t: 300, d: D } });
+  // The moved star survives a Drive merge with a device that still has the old id.
+  const m = mergeStarState(r.state, r.removed, { old1: 300 }, {}, TODAY, 400);
+  assert.deepEqual(plain(m.stars), { other: 5, keep: 300 });
+});
+
+test('aka migration keeps the newer star and leaves unrelated ids alone', () => {
+  const { migrateAkaIds } = load();
+  const r = migrateAkaIds({ keep: 500, old: 100 }, {}, [{ id: 'keep', d: D, aka: ['old', 'keep'] }]);
+  assert.deepEqual(plain(r.state), { keep: 500 });
+  assert.equal(migrateAkaIds({ a: 1 }, {}, [{ id: 'b', d: D }]).count, 0);
 });
