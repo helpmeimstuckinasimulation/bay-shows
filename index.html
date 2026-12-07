@@ -53,7 +53,16 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.12
+// BAY SHOWS PWA  v19.13
+//
+// Changes vs v19.12:
+//   - Map view (⌖ in the header, ☰ back to the list): the list's shows, every filter
+//     applied, on a dark map, one pin per venue location with a Today / 7 days /
+//     All window. Pins show the show count, starred (filled), followed (♥),
+//     NEW (dot) and all-muted (faded). Tapping a pin lists that venue's shows
+//     as normal cards; "N not on map" lists shows whose venue has no
+//     coordinates. MapLibre GL 5.24.1 + OpenFreeMap dark tiles (no key),
+//     loaded only when the map opens; sw.js caches both in bay-shows-map-v1.
 //
 // Changes vs v19.10:
 //   - Follow / Not following for artists and venues: buttons on the artist and
@@ -2862,6 +2871,242 @@ function InstallBanner({ onDismiss }) {
   );
 }
 
+// ── Map view (v19.13) ────────────────────────────────────────────
+// MAP_BEGIN: pure helpers (tested by apps-script/test/map.test.js)
+// MapLibre GL (UMD, inline worker) + OpenFreeMap's dark vector style: no API
+// key, no request cap, commercial use allowed, attribution shown by MapLibre.
+// The library (~276 KB gzipped) loads only when the map is first opened, and
+// sw.js keeps it and viewed tiles in their own cache across app releases.
+const MAP_LIB = {
+  js:  'https://unpkg.com/maplibre-gl@5.24.1/dist/maplibre-gl.js',
+  jsSri: 'sha384-nXMl9YiLoSG5KBPTFgvxVuIqQQcqIvo0bFrvoEaGJC6r7IibIzF1S36Zbf/sKBtL',
+  css: 'https://unpkg.com/maplibre-gl@5.24.1/dist/maplibre-gl.css',
+  cssSri: 'sha384-uTttxo/aOKbdE5RlD/SPzSDoDmNvGlUYPjONi2MN/b7c9HPSvW07OIuyP7uL6jxK',
+};
+const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
+const MAP_HOME = { center: [-122.33, 37.79], zoom: 9.4 };
+const MAP_PREFS_KEY = 'bay-map-v1';        // {on, win}
+const MAP_VIEW_KEY  = 'bay-map-view-v1';   // {c: [lng, lat], z}
+const MAP_WINDOWS = [
+  { id: 'today', label: 'Today' },
+  { id: 'week',  label: '7 days' },
+  { id: 'all',   label: 'All' },
+];
+
+function mapAddDays(day, n) {
+  const [y, m, d] = day.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + n));
+  return dt.toISOString().slice(0, 10);
+}
+
+// The map shows the list's shows (every filter already applied), narrowed to a
+// date window. 'all' keeps whatever date range the filters chose.
+function mapWindowEvents(events, win, today) {
+  if (win === 'today') return events.filter(e => e.d === today);
+  if (win === 'week') { const end = mapAddDays(today, 6); return events.filter(e => e.d >= today && e.d <= end); }
+  return events;
+}
+
+// Bay Area plus Sacramento, Tahoe, Monterey, Fresno: anything outside is a bad geocode.
+function mapCoord(e) {
+  const lat = Number(e && e.lat), lng = Number(e && e.lng);
+  if (!e || e.lat == null || e.lng == null || !isFinite(lat) || !isFinite(lng)) return null;
+  if (lat < 34 || lat > 41 || lng < -125 || lng > -117) return null;
+  return [lat, lng];
+}
+
+// One pin per location, not per venue name: aliases ("The Chapel" / "Chapel")
+// share registry coordinates. `info(e)` gives {starred, followed, muted, isNew}.
+function groupMapPoints(events, info) {
+  const byKey = new Map(), unplaced = [];
+  for (const e of events) {
+    const c = mapCoord(e);
+    if (!c) { unplaced.push(e); continue; }
+    const key = c[0].toFixed(4) + ',' + c[1].toFixed(4);
+    let p = byKey.get(key);
+    if (!p) { p = { key, lat: c[0], lng: c[1], events: [], nameCounts: {}, starred: 0, followed: 0, isNew: 0, muted: 0 }; byKey.set(key, p); }
+    p.events.push(e);
+    const v = e.v || '';
+    p.nameCounts[v] = (p.nameCounts[v] || 0) + 1;
+    const i = info ? (info(e) || {}) : {};
+    if (i.starred) p.starred++;
+    if (i.followed) p.followed++;
+    if (i.isNew) p.isNew++;
+    if (i.muted) p.muted++;
+  }
+  const points = [...byKey.values()].map(p => {
+    const names = Object.keys(p.nameCounts).sort((a, b) => (p.nameCounts[b] - p.nameCounts[a]) || (b.length - a.length) || (a < b ? -1 : 1));
+    const { nameCounts, ...rest } = p;
+    return { ...rest, name: names[0], names, count: p.events.length, allMuted: p.muted === p.events.length };
+  });
+  // Drawn in this order, so the pins that matter most end up on top.
+  const rank = p => (p.allMuted ? 0 : 1) + (p.isNew ? 1 : 0) + (p.followed ? 2 : 0) + (p.starred ? 4 : 0);
+  points.sort((a, b) => (rank(a) - rank(b)) || (a.count - b.count) || (a.key < b.key ? -1 : 1));
+  return { points, unplaced };
+}
+// MAP_END
+
+let _mapLibPromise = null;
+function loadMapLib() {
+  if (window.maplibregl) return Promise.resolve(window.maplibregl);
+  if (_mapLibPromise) return _mapLibPromise;
+  _mapLibPromise = new Promise((resolve, reject) => {
+    if (!document.querySelector('link[data-maplibre]')) {
+      const css = document.createElement('link');
+      css.rel = 'stylesheet'; css.href = MAP_LIB.css; css.integrity = MAP_LIB.cssSri; css.crossOrigin = 'anonymous';
+      css.setAttribute('data-maplibre', '1');
+      document.head.appendChild(css);
+    }
+    const s = document.createElement('script');
+    s.src = MAP_LIB.js; s.integrity = MAP_LIB.jsSri; s.crossOrigin = 'anonymous'; s.async = true;
+    s.onload = () => window.maplibregl ? resolve(window.maplibregl) : reject(new Error('Map library did not start'));
+    s.onerror = () => { _mapLibPromise = null; s.remove(); reject(new Error('Could not load the map library (offline?)')); };
+    document.head.appendChild(s);
+  });
+  return _mapLibPromise;
+}
+
+const MAP_CSS = `
+.map-pin { display: flex; align-items: center; justify-content: center; border-radius: 50%;
+  background: #18181fee; color: #d8d8e0; border: 1.5px solid #6a6a7a; font: 700 10px/1 var(--mono);
+  cursor: pointer; padding: 0; position: relative; box-shadow: 0 1px 4px #000a; }
+.map-pin.followed { border-color: var(--accent); }
+.map-pin.starred { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.map-pin.muted { opacity: 0.4; }
+.map-pin.sel { outline: 2px solid #fff; outline-offset: 1px; }
+.map-pin .b { position: absolute; font-size: 9px; line-height: 1; }
+.map-pin .b.new { top: -3px; right: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); border: 1.5px solid var(--bg); }
+.map-pin .b.heart { bottom: -6px; right: -5px; color: var(--accent); text-shadow: 0 0 2px #000, 0 0 2px #000; }
+.map-pin.starred .b.new { background: #fff; }
+.maplibregl-ctrl-attrib { font-size: 9px; }
+.maplibregl-ctrl-group { background: var(--bg2) !important; }
+.maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
+`;
+
+function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueClick }) {
+  const boxRef = useRef(null);
+  const mapRef = useRef(null);
+  const markersRef = useRef([]);
+  const [ready, setReady] = useState(false);
+  const [err, setErr] = useState(null);
+  const [sel, setSel] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+
+  const counts = useMemo(() => {
+    const o = {};
+    MAP_WINDOWS.forEach(w => { o[w.id] = mapWindowEvents(events, w.id, today).length; });
+    return o;
+  }, [events, today]);
+  const winEvents = useMemo(() => mapWindowEvents(events, win, today), [events, win, today]);
+  const { points, unplaced } = useMemo(() => groupMapPoints(winEvents, infoOf), [winEvents, infoOf]);
+
+  useEffect(() => {
+    let cancelled = false, map = null;
+    setErr(null);
+    loadMapLib().then(ml => {
+      if (cancelled || !boxRef.current) return;
+      const saved = lsGet(MAP_VIEW_KEY, null);
+      const ok = saved && Array.isArray(saved.c) && isFinite(saved.z);
+      try {
+        map = new ml.Map({
+          container: boxRef.current, style: MAP_STYLE_URL,
+          center: ok ? saved.c : MAP_HOME.center, zoom: ok ? saved.z : MAP_HOME.zoom,
+          attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false,
+        });
+      } catch (e) { setErr('This device could not start the map (WebGL unavailable).'); return; }
+      map.touchZoomRotate.disableRotation();
+      map.addControl(new ml.GeolocateControl({ positionOptions: { enableHighAccuracy: false }, trackUserLocation: false, showAccuracyCircle: false }), 'top-right');
+      map.on('moveend', () => { const c = map.getCenter(); lsSet(MAP_VIEW_KEY, { c: [+c.lng.toFixed(5), +c.lat.toFixed(5)], z: +map.getZoom().toFixed(2) }); });
+      map.on('click', () => setSel(null));
+      map.on('error', ev => { if (ev && ev.error && /style/i.test(String(ev.error.message))) setErr('Could not load the map tiles (offline?).'); });
+      mapRef.current = map;
+      setReady(true);
+    }).catch(e => { if (!cancelled) setErr(e.message || String(e)); });
+    return () => {
+      cancelled = true;
+      markersRef.current.forEach(m => m.remove()); markersRef.current = [];
+      if (map) map.remove();
+      mapRef.current = null; setReady(false);
+    };
+  }, [attempt]);
+
+  // Selection follows the pin's key; drop it once filters remove that pin.
+  useEffect(() => {
+    if (sel && sel !== '__unplaced' && !points.some(p => p.key === sel)) setSel(null);
+    if (sel === '__unplaced' && unplaced.length === 0) setSel(null);
+  }, [points, unplaced, sel]);
+
+  useEffect(() => {
+    const map = mapRef.current, ml = window.maplibregl;
+    if (!ready || !map || !ml) return;
+    markersRef.current.forEach(m => m.remove());
+    markersRef.current = points.map(p => {
+      const el = document.createElement('button');
+      const size = Math.round(22 + Math.min(p.count, 10) * 1.6);
+      el.className = 'map-pin' + (p.starred ? ' starred' : '') + (p.followed ? ' followed' : '') + (p.allMuted ? ' muted' : '') + (p.key === sel ? ' sel' : '');
+      el.style.width = el.style.height = size + 'px';
+      el.setAttribute('aria-label', `${p.name}: ${p.count} show${p.count === 1 ? '' : 's'}`);
+      el.textContent = String(p.count);
+      if (p.isNew) { const b = document.createElement('span'); b.className = 'b new'; el.appendChild(b); }
+      if (p.followed) { const b = document.createElement('span'); b.className = 'b heart'; b.textContent = '♥'; el.appendChild(b); }
+      el.addEventListener('click', ev => { ev.stopPropagation(); setSel(s => s === p.key ? null : p.key); });
+      return new ml.Marker({ element: el, anchor: 'center' }).setLngLat([p.lng, p.lat]).addTo(map);
+    });
+  }, [ready, points, sel]);
+
+  const selPoint = sel && sel !== '__unplaced' ? points.find(p => p.key === sel) : null;
+  const sheetEvents = selPoint ? selPoint.events : sel === '__unplaced' ? unplaced : null;
+  const multiDay = sheetEvents && new Set(sheetEvents.map(e => e.d)).size > 1;
+
+  const chip = active => ({
+    fontSize: '10px', padding: '4px 9px', borderRadius: '20px', letterSpacing: '0.05em', whiteSpace: 'nowrap',
+    border: `1px solid ${active ? 'var(--accent)' : 'var(--border)'}`,
+    background: active ? 'var(--accent)' : 'rgba(10,10,15,0.85)', color: active ? 'var(--bg)' : 'var(--text2)',
+  });
+
+  return React.createElement("div", { style: { flex: 1, position: 'relative', minHeight: 0, overflow: 'hidden' } },
+    React.createElement("style", null, MAP_CSS),
+    React.createElement("div", { ref: boxRef, className: 'bay-map', style: { position: 'absolute', inset: 0, background: '#0e0e13' } }),
+    React.createElement("div", { style: { position: 'absolute', top: '8px', left: '8px', display: 'flex', gap: '6px', zIndex: 3, flexWrap: 'wrap', maxWidth: 'calc(100% - 60px)' } },
+      MAP_WINDOWS.map(w => React.createElement("button", { key: w.id, style: chip(win === w.id), onClick: () => { setSel(null); onWinChange(w.id); } }, `${w.label} ${counts[w.id]}`))
+    ),
+    unplaced.length > 0 && !sheetEvents && React.createElement("button", {
+      style: { position: 'absolute', left: '8px', bottom: '8px', zIndex: 3, ...chip(false), fontSize: '9px' },
+      onClick: () => setSel('__unplaced'),
+      title: 'Venues with no coordinates in the venue registry'
+    }, `${unplaced.length} not on map ▸`),
+    err && React.createElement("div", { style: { position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '10px', color: 'var(--text3)', fontSize: '12px', zIndex: 4, background: 'var(--bg)', padding: '24px', textAlign: 'center' } },
+      React.createElement("div", { style: { color: 'var(--red)' } }, '⚠ ', err),
+      React.createElement("button", { style: S.actionBtn, onClick: () => { if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; } setAttempt(a => a + 1); } }, 'Retry')
+    ),
+    !err && !ready && React.createElement("div", { style: { position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text3)', fontSize: '12px', letterSpacing: '0.08em', zIndex: 2, pointerEvents: 'none' } }, 'loading map…'),
+    ready && points.length === 0 && !sheetEvents && React.createElement("div", { style: { position: 'absolute', top: '44px', left: '8px', zIndex: 3, fontSize: '10px', color: 'var(--text3)', background: 'rgba(10,10,15,0.85)', padding: '4px 8px', borderRadius: 'var(--radius)' } },
+      win === 'today' ? 'No shows on the map today with these filters. Try 7 days.' : 'No shows on the map with these filters.'),
+    sheetEvents && React.createElement("div", {
+      className: 'map-sheet',
+      style: { position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '58%', overflowY: 'auto', zIndex: 5, background: 'var(--bg)', borderTop: '1px solid var(--border)', borderRadius: '12px 12px 0 0', boxShadow: '0 -4px 24px rgba(0,0,0,0.6)' }
+    },
+      React.createElement("div", { style: { position: 'sticky', top: 0, background: 'var(--bg)', zIndex: 6, padding: '10px 16px 8px', borderBottom: '1px solid var(--border2)', display: 'flex', alignItems: 'center', gap: '8px' } },
+        React.createElement("div", { style: { flex: 1, minWidth: 0 } },
+          selPoint
+            ? React.createElement("span", { style: { ...S.modalTitle, cursor: 'pointer', borderBottom: '1px dotted var(--border)' }, onClick: () => onVenueClick(selPoint.name), title: 'Venue page' },
+                selPoint.name)
+            : React.createElement("span", { style: S.modalTitle }, 'Not on the map'),
+          React.createElement("div", { style: S.subtitle },
+            `${sheetEvents.length} show${sheetEvents.length === 1 ? '' : 's'}`,
+            selPoint && selPoint.names.length > 1 ? ` · also listed as ${selPoint.names.slice(1).join(', ')}` : '',
+            !selPoint ? ' · venue has no coordinates yet' : '')
+        ),
+        React.createElement("button", { style: { fontSize: '18px', color: 'var(--text3)', padding: '0 4px', lineHeight: 1 }, onClick: () => setSel(null), 'aria-label': 'Close' }, '×')
+      ),
+      sheetEvents.map((e, i) => React.createElement(React.Fragment, { key: e.id },
+        multiDay && (i === 0 || sheetEvents[i - 1].d !== e.d) && React.createElement("div", { style: S.timeDivider }, e.d === today ? 'TODAY — ' + dateLabel(e.d) : dateLabel(e.d)),
+        renderCard(e)
+      ))
+    )
+  );
+}
+
 // ── PageSwitcher ──────────────────────────────────────────────────
 const PAGES = [
   { id: 'shows',  label: 'SHOWS'  },
@@ -3355,6 +3600,9 @@ function App() {
   const handlePageChange = useCallback((newPage) => { setActivePage(newPage); }, []);
 
   const [headerRegion, setHeaderRegion] = useState('all');
+  // v19.13: map view. {on, win} persists so the app reopens where you left it.
+  const [mapPrefs, setMapPrefs] = useState(() => ({ on: false, win: 'today', ...(lsGet(MAP_PREFS_KEY, {}) || {}) }));
+  const saveMapPrefs = patch => setMapPrefs(cur => { const next = { ...cur, ...patch }; lsSet(MAP_PREFS_KEY, next); return next; });
   const handleRegionChange = useCallback((regionId) => { setHeaderRegion(regionId); }, []);
 
   const anyPanelOpen = !!(artistPanel || venuePanel);
@@ -3902,6 +4150,16 @@ function App() {
     () => newOnly ? baseFiltered.filter(e => isNewSince(e, newSince)) : baseFiltered,
     [baseFiltered, newOnly, newSince]);
 
+  const mapInfoOf = useCallback(e => {
+    const fm = followMatches.get(e);
+    return {
+      starred: isTagged(e, tags, tagIndex),
+      followed: !!(fm && fm.followed),
+      muted: !!((fm && fm.muted) || hidden[e.id]),
+      isNew: isNewSince(e, newSince),
+    };
+  }, [followMatches, tags, tagIndex, hidden, newSince]);
+
   const pageRegionTotal = useMemo(() => {
     const today = todayStr();
     return allEvents.filter(e => {
@@ -4154,6 +4412,12 @@ function App() {
             onClick: () => setNewOnly(v => !v)
           }, `NEW ${newCount}${newFollowCount > 0 ? ` ♥${newFollowCount}` : ''}`),
           React.createElement("button", {
+            title: mapPrefs.on ? 'Back to the list' : 'Map of these shows',
+            'aria-label': mapPrefs.on ? 'List view' : 'Map view',
+            style: { ...S.actionBtn, color: mapPrefs.on ? 'var(--bg)' : 'var(--text3)', background: mapPrefs.on ? 'var(--accent)' : 'transparent', borderColor: mapPrefs.on ? 'var(--accent)' : 'var(--border)' },
+            onClick: () => saveMapPrefs({ on: !mapPrefs.on })
+          }, mapPrefs.on ? "☰" : "⌖"),
+          React.createElement("button", {
             style: { ...S.actionBtn, color: prefs.showSaved ? 'var(--accent)' : 'var(--text3)' },
             onClick: () => savePrefs({ ...prefs, showSaved: !prefs.showSaved })
           }, "★"),
@@ -4245,7 +4509,25 @@ function App() {
 
     showInstall && React.createElement(InstallBanner, { onDismiss: () => setShowInstall(false) }),
 
-    React.createElement("div", { style: S.scroll, ref: scrollRef },
+    mapPrefs.on && !loading && events.length > 0 && React.createElement(MapView, {
+      events: filtered, today, win: mapPrefs.win,
+      onWinChange: win => saveMapPrefs({ win }),
+      infoOf: mapInfoOf,
+      onVenueClick: name => setVenuePanel(name),
+      renderCard: event => React.createElement(EventCard, {
+        key: event.id, event, fm: followMatches.get(event),
+        showHidden: !!effectivePrefs.showHidden, onUnhide: unhideEvent, onUnmute: clearFollows,
+        tags, tickets, hidden, djOverrides, tagIndex, newSince,
+        onToggleTag: toggleTag, onToggleTicket: toggleTicket,
+        onHide: hideEvent, onToggleDJ: toggleDJ,
+        onArtistClick: (name) => setArtistPanel({ name }),
+        onVenueClick: (name) => setVenuePanel(name),
+        onEdit: (ev) => setEditingEvent(ev),
+        driveUser, showEtBadge,
+      }),
+    }),
+
+    !(mapPrefs.on && !loading && events.length > 0) && React.createElement("div", { style: S.scroll, ref: scrollRef },
       loading && React.createElement("div", { style: S.loadingWrap },
         React.createElement("div", { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
           [0, 200, 400].map(delay => React.createElement("div", { key: delay, style: { ...S.loadingDot, animationDelay: `${delay}ms` } }))
