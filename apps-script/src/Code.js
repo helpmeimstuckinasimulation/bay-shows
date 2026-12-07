@@ -1,5 +1,13 @@
 /**
- * bay_shows_builder.gs  v2.39
+ * bay_shows_builder.gs  v2.40
+ *
+ * CHANGES IN v2.40:
+ *   - Shadow log for a duplicate rule that is NOT applied (DedupeShadow.js):
+ *     "same venue, same time, no shared names". After each build, pairs of kept
+ *     shows it would merge go to the Google Sheet bay_shows_dedupe_shadow, one
+ *     row per pair across builds (First seen / Last seen / Builds), with Verdict
+ *     and Notes columns to fill in by hand. Nothing is merged. Off with Script
+ *     Property DEDUPE_SHADOW_OFF = 1.
  *
  * CHANGES IN v2.39:
  *   - Sold-out flags reach the feed (Tickets.js): classifyEvent used to write
@@ -175,7 +183,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.39';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.40';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1269,6 +1277,12 @@ function buildBayShows() {
 
   // 11c. Daily follow digest email (v2.35, Digest.js). Never throws.
   sendFollowDigestAfterBuild_(future, buildStartMs);
+
+  // 11d. Shadow log of the unapplied "same venue, same time, no shared names"
+  //      duplicate rule (v2.40, DedupeShadow.js). Merges nothing. Never throws.
+  //      Skipped when the build already ran long, like the todo refresh below.
+  if (Date.now() - buildStartMs <= TODO_INLINE_BUDGET_MS) logDedupeShadowAfterBuild_(merged, appEvents, today, buildStartMs);
+  else Logger.log('dedupeShadow: skipped, build ran long');
 
   // 12. Stamp rebuilt dates on processed user changes rows
   stampRebuiltDates(userChanges.sheet, today);

@@ -131,6 +131,20 @@ with Script Property `FOLLOW_DIGEST_OFF = 1`. Editor helpers: `testFollowDigest`
 (mail all upcoming followed shows now), `showFollowDigest`, `resetFollowDigest`.
 No new scopes.
 
+## Duplicate-rule shadow log (`src/DedupeShadow.js`, v2.40)
+
+Trial run of a duplicate rule that is **not applied**: "same venue, same time, no
+shared names". After each build, pairs of kept shows (today or later) at the same
+dedupe venue key, starting within 90 minutes of each other (or one without a
+time), that share no act name, go to the Google Sheet `bay_shows_dedupe_shadow`
+in the Bay Shows folder. Pairs that `mergeEvents` never compares (two listings
+from The List, two 19hz one-offs) are skipped. One row per pair across builds:
+First seen, Last seen, Builds. Rows are only appended, and the build writes
+columns A-O only, so **Verdict** (same show / different / unsure) and **Notes**
+are safe to fill in. Nothing is merged. Turn off with Script Property
+`DEDUPE_SHADOW_OFF = 1`. Skipped when the build already ran past 4 minutes.
+No new scopes.
+
 ## Parser tests (`test/`)
 
 `node --test apps-script/test/*.test.js` (Node 20+, no install; Cloud Shell has it).
