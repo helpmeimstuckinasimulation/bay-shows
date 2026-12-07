@@ -1,5 +1,16 @@
 /**
- * bay_shows_builder.gs  v2.38
+ * bay_shows_builder.gs  v2.39
+ *
+ * CHANGES IN v2.39:
+ *   - Sold-out flags reach the feed (Tickets.js): classifyEvent used to write
+ *     so:false for every show. Now The List's "(sold out)", DICE / Eventbrite /
+ *     Eventim / Yoshi's flags and 19hz titles set it, and a duplicate copy that
+ *     mergeEvents drops passes its flag to the listing it keeps.
+ *   - Each show's meta entry tracks sold-out and price changes (tk); the feed gets
+ *     sot (sold out at), ra (available again at), pp + pt (previous price, changed
+ *     at). Meta is now saved after classification.
+ *   - The daily digest (Digest.js) also lists sold-out / available-again / price
+ *     changes for starred shows and followed artists and venues.
  *
  * CHANGES IN v2.38:
  *   - Shows whose venue has no registry coordinates get them from Apps Script's
@@ -164,7 +175,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.38';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.39';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1166,14 +1177,18 @@ function buildBayShows() {
   const merged      = mergeEvents(rlRaw, hzAll, today, meta, allVenueRaw, communityRaw, fsStamp);
   Logger.log('Merged: ' + merged.length + ' events');
 
-  // 6. Persist metadata + recurring store
+  // 6. Classify (reads mbCache; does NOT write). v2.39: sold-out/price changes are
+  //    tracked in each show's meta entry (Tickets.js), so meta is saved after this.
+  const ticketIso = new Date(buildStartMs).toISOString();
+  const appEvents = merged.map(function(ev) {
+    const out = classifyEvent(ev, meta, mbCache, venueRegistry, overrides, taxonomy);
+    const mk = eventMetaKey_(ev);
+    return ticketTrack_(out, mk && meta.events[mk], ticketIso);
+  });
+
+  // 7. Persist metadata + recurring store
   pruneAndSaveMeta(meta);
   saveRecurring(recurringStore);
-
-  // 7. Classify (reads mbCache; does NOT write)
-  const appEvents = merged.map(function(ev) {
-    return classifyEvent(ev, meta, mbCache, venueRegistry, overrides, taxonomy);
-  });
 
   // 7b. Apply user edits and cancellations
   applyUserChanges(appEvents, userChanges.edits, userChanges.cancels);
@@ -1337,7 +1352,7 @@ function mergeEvents(rlRaw,hzRaw,today,meta,allVenueRaw,communityRaw,fsStamp){
   var dropped=[],stats={hzNorm:0,hzRec:0,venueNew:0,rlWholeVenue:0};
   // keep: the listing that stays; dup: its second copy; isNew: true when the
   // pre-v2.36 rules would have kept dup (it had an id clients may hold).
-  function absorb(keep,dup,isNew){if(!keep.lk&&dup.lk)keep.lk=dup.lk;dropped.push({keep:keep,dup:dup,isNew:isNew});}
+  function absorb(keep,dup,isNew){if(!keep.lk&&dup.lk)keep.lk=dup.lk;if(ticketRawSoldOut_(dup))keep._soCopy=true;dropped.push({keep:keep,dup:dup,isNew:isNew});}
   var hzIndex={},hzNorm={};
   hzRaw.forEach(function(ev){
     const parsed=parse19hzTitle(ev.title);
@@ -1354,6 +1369,7 @@ function mergeEvents(rlRaw,hzRaw,today,meta,allVenueRaw,communityRaw,fsStamp){
       }
     }else{
       if(!rlEv.lk&&ev.lk)rlEv.lk=ev.lk;
+      if(ticketRawSoldOut_(ev))rlEv._soCopy=true;   // v2.39: keep the copy's sold-out flag
       if(!rlEv._hzPromoter&&(ev.promoter||ev.area))rlEv._hzPromoter=ev.promoter||ev.area;
       if(!rlEv._hzTags&&parsed.genres&&parsed.genres.length)rlEv._hzTags=parsed.genres;
       if(isNew)absorb(rlEv,ev,true);
@@ -1709,7 +1725,7 @@ var finalPrice = priceRef.value || price;
   var rawTitle = isHz ? (ev.title || '') : artists.join(' · ');
   var et = inferEventType(rawTitle, artists, venue, ev);
 
-  return{id:id,d:date,v:venue,c:city,r: (lookupVenueMeta(venue, venueRegistry).region) || cityToRegion(city),p:finalPrice,t:time,t_show:t_show,te:timeEnd,age:age,et:et,so:false,pit:false,a:artists.length?artists:[''],g:inferGenres(dedupedTags,venue,artists,mbCache||{},venueRegistry||{},overrides||{},taxonomy||SG2G),s:source,sg:finalSg,lk:flatLk,ln:ln,pr:pr,links:Object.keys(links).length?links:undefined,n:[],da:mentry.da||null,dm:mentry.dm||null,fs:mentry.fs||undefined,aka:ev._aka&&ev._aka.length?ev._aka.slice():undefined,rec:!!ev._recurring,dj:!!(ev._ebIsDJ),community:isCommunity||false,submittedBy:isCommunity?(ev._submittedBy||''):undefined,_pending:isCommunity?(ev._pending||false):undefined,maps_url: ev.maps_url || '',...lookupVenueMeta(venue,venueRegistry)};}
+  return{id:id,d:date,v:venue,c:city,r: (lookupVenueMeta(venue, venueRegistry).region) || cityToRegion(city),p:finalPrice,t:time,t_show:t_show,te:timeEnd,age:age,et:et,so:ticketRawSoldOut_(ev),pit:false,a:artists.length?artists:[''],g:inferGenres(dedupedTags,venue,artists,mbCache||{},venueRegistry||{},overrides||{},taxonomy||SG2G),s:source,sg:finalSg,lk:flatLk,ln:ln,pr:pr,links:Object.keys(links).length?links:undefined,n:[],da:mentry.da||null,dm:mentry.dm||null,fs:mentry.fs||undefined,aka:ev._aka&&ev._aka.length?ev._aka.slice():undefined,rec:!!ev._recurring,dj:!!(ev._ebIsDJ),community:isCommunity||false,submittedBy:isCommunity?(ev._submittedBy||''):undefined,_pending:isCommunity?(ev._pending||false):undefined,maps_url: ev.maps_url || '',...lookupVenueMeta(venue,venueRegistry)};}
 
 // ─── MB-derived subgenre ──────────────────────────────────────────────────────
 var TAG_TO_SUBGENRE={'soul':'R&B/Soul','r&b':'R&B/Soul','rnb':'R&B/Soul','neo soul':'R&B/Soul','neo-soul':'R&B/Soul','contemporary r&b':'R&B/Soul','alternative r&b':'R&B/Soul','motown':'R&B/Soul','quiet storm':'R&B/Soul','smooth soul':'R&B/Soul','blue-eyed soul':'R&B/Soul','pop soul':'R&B/Soul','psychedelic soul':'R&B/Soul','northern soul':'R&B/Soul','southern soul':'R&B/Soul','deep soul':'R&B/Soul','memphis soul':'R&B/Soul','chicago soul':'R&B/Soul','new jack swing':'R&B/Soul','funk soul':'R&B/Soul','hip hop soul':'R&B/Soul','trap soul':'R&B/Soul','doo-wop':'R&B/Soul','r&b/soul':'R&B/Soul','soul music':'R&B/Soul','retro-soul':'R&B/Soul','electro-soul':'R&B/Soul','british soul':'R&B/Soul','jazz':'Jazz','bebop':'Jazz','fusion':'Jazz','smooth jazz':'Jazz','free jazz':'Jazz','latin jazz':'Jazz','acid jazz':'Jazz','hard bop':'Jazz','contemporary jazz':'Jazz','modal jazz':'Jazz','cool jazz':'Jazz','swing':'Jazz','big band':'Jazz','jazz fusion':'Jazz','gospel':'Gospel','blues':'Blues','electric blues':'Blues','chicago blues':'Blues','delta blues':'Blues','hip hop':'Hip-Hop','hip-hop':'Hip-Hop','rap':'Hip-Hop','boom bap':'Hip-Hop','alternative hip hop':'Hip-Hop','conscious hip hop':'Hip-Hop','east coast hip hop':'Hip-Hop','west coast hip hop':'Hip-Hop','southern hip hop':'Hip-Hop','underground hip hop':'Hip-Hop','reggae':'Reggae/Dancehall','dancehall':'Reggae/Dancehall','roots reggae':'Reggae/Dancehall','lovers rock':'Reggae/Dancehall','conscious reggae':'Reggae/Dancehall','dub':'Dub','ska':'Ska','punk':'Punk','hardcore':'Hardcore','post-punk':'Post-punk/Goth Rock','emo':'Post-Hardcore/Emo','post-hardcore':'Post-Hardcore/Emo','metal':'Prog/Power Metal','black metal':'Black/Death Metal','death metal':'Black/Death Metal','doom':'Doom/Sludge/Stoner','thrash':'Thrash','metalcore':'Metalcore/Deathcore','folk':'Folk','country':'Americana/Country','americana':'Americana/Country','bluegrass':'Bluegrass/Roots','singer-songwriter':'Singer-Songwriter','house':'House','techno':'Techno','trance':'Trance/Hard Dance','dubstep':'Bass','drum and bass':'Bass','disco':'Disco/Funk','funk':'Disco/Funk','synthpop':'Synthwave/EBM','new wave':'Synthwave/EBM','cumbia':'Cumbia','salsa':'Cumbia','reggaeton':'Reggaeton/Perreo'};
