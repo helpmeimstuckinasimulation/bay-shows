@@ -116,28 +116,41 @@ async function checkApp() {
     }
   });
 
-  const countCards = () => page.locator('.card-hover').count();
+  // On a first visit the new service worker claims the page and the app
+  // reloads itself (controllerchange), which can land mid-evaluate. Retry
+  // page reads across that one navigation.
+  const settled = async (fn) => {
+    for (let i = 0; ; i++) {
+      try { return await fn(); } catch (e) {
+        if (i >= 3 || !/context was destroyed|navigation/i.test(String(e && e.message))) throw e;
+        await page.waitForLoadState('domcontentloaded').catch(() => {});
+        await sleep(500);
+      }
+    }
+  };
+  const countCards = () => settled(() => page.locator('.card-hover').count());
   const waitForCards = async () => {
-    await page.waitForFunction(() => document.querySelectorAll('.card-hover').length > 0, null, { timeout: RENDER_TIMEOUT_MS });
+    await settled(() => page.waitForFunction(() => document.querySelectorAll('.card-hover').length > 0, null, { timeout: RENDER_TIMEOUT_MS }));
     return countCards();
   };
+  const pageVersion = () => settled(() => page.evaluate(() => (document.documentElement.innerHTML.match(/BAY SHOWS PWA\s+v([\d.]+)/) || [])[1] || null));
 
   try {
     await check('app', 'shows render on first load', async () => {
       const t0 = Date.now();
       await page.goto(APP_URL, { waitUntil: 'domcontentloaded', timeout: 45_000 });
       const n = await waitForCards();
-      const subtitle = await page.evaluate(() => {
+      const subtitle = await settled(() => page.evaluate(() => {
         const re = /^\d+(\/\d+)? (shows|club nights|events|other events)\b/;
         const el = [...document.querySelectorAll('div')].find((d) => re.test(d.textContent || '') && d.children.length <= 3);
         return el ? el.textContent.trim().slice(0, 80) : '';
-      });
+      }));
       must(n > 0, 'no show cards');
       return `${n} cards in ${((Date.now() - t0) / 1000).toFixed(1)} s; header "${subtitle}"`;
     });
 
     await check('app', 'page is this release', async () => {
-      const v = await page.evaluate(() => (document.documentElement.innerHTML.match(/BAY SHOWS PWA\s+v([\d.]+)/) || [])[1] || null);
+      const v = await pageVersion();
       must(v === expected.app, `page says v${v}, expected v${expected.app}`);
       return `v${v}`;
     });
@@ -185,7 +198,7 @@ async function checkApp() {
       const controlled = await page.evaluate(() => !!navigator.serviceWorker.controller);
       must(controlled, 'page is not controlled by the service worker after reload');
       const n = await waitForCards();
-      const v = await page.evaluate(() => (document.documentElement.innerHTML.match(/BAY SHOWS PWA\s+v([\d.]+)/) || [])[1] || null);
+      const v = await pageVersion();
       must(v === expected.app, `service worker served v${v}, expected v${expected.app}`);
       return `${n} cards, v${v}`;
     });

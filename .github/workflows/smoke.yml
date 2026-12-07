@@ -1,7 +1,9 @@
 # Post-deploy smoke test: loads the LIVE app in a phone-sized headless browser
 # and probes the Worker (smoke/smoke.mjs). Runs
-#   - after every GitHub Pages deploy of main (expects the deployed commit's
-#     versions, waiting up to 10 min for the Pages CDN),
+#   - on every push to main, i.e. every Pages deploy (expects the pushed
+#     commit's versions, polling up to 10 min while Pages builds and the CDN
+#     catches up). Not workflow_run: GitHub's built-in "pages build and
+#     deployment" workflow doesn't fire workflow_run events.
 #   - daily at ~7:20 AM PT (catches Worker, feed or CDN breakage between deploys),
 #   - on demand (Actions > App smoke test > Run workflow).
 # No secrets. On failure GitHub emails whoever triggered the run, and the alert
@@ -10,9 +12,7 @@
 name: App smoke test
 
 on:
-  workflow_run:
-    workflows: ["pages build and deployment"]
-    types: [completed]
+  push:
     branches: [main]
   schedule:
     - cron: "20 15 * * *"   # 15:20 UTC = 7:20 AM PST / 8:20 AM PDT
@@ -30,16 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Pages deploy succeeded
-        if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'success'
-        run: |
-          echo "::error::GitHub Pages deploy of ${{ github.event.workflow_run.head_sha }} ended '${{ github.event.workflow_run.conclusion }}': ${{ github.event.workflow_run.html_url }}"
-          exit 1
-
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          # After a deploy, check against exactly the commit Pages built.
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 2
           persist-credentials: false
 
@@ -66,7 +58,7 @@ jobs:
       - name: Smoke test
         working-directory: smoke
         env:
-          WAIT_FOR_DEPLOY_SEC: ${{ github.event_name == 'workflow_run' && '600' || '120' }}
+          WAIT_FOR_DEPLOY_SEC: ${{ github.event_name == 'push' && '600' || '120' }}
           OUT_DIR: ${{ runner.temp }}/smoke-out
         run: node smoke.mjs
 
@@ -91,7 +83,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TITLE: App smoke test failing
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      SHA: ${{ github.sha }}
       TRIGGER: ${{ github.event_name }}
       RESULT: ${{ needs.smoke.result }}
     steps:
