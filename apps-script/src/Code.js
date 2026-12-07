@@ -1,5 +1,12 @@
 /**
- * bay_shows_builder.gs  v2.40
+ * bay_shows_builder.gs  v2.41
+ *
+ * CHANGES IN v2.41:
+ *   - Yoshi's (moved to Yoshis.js): multi-night runs were listed one day early
+ *     and lost their last night (UTC date parsed, read back in Pacific time). Run
+ *     nights, show times and per-night sold-out now come from each run's detail
+ *     page, so residencies list their real nights. "Artist: Show Name" keeps the
+ *     artist; "show ticket not included" add-ons are skipped.
  *
  * CHANGES IN v2.40:
  *   - Shadow log for a duplicate rule that is NOT applied (DedupeShadow.js):
@@ -183,7 +190,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.40';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.41';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1125,7 +1132,8 @@ function buildBayShows() {
   // historical "riotlist-" prefix (assignEventIds), so saved tags/edits still match.
   rlRaw.forEach(function(ev) { ev._listOrigin = rlList.origin || 'riotlist'; });
   const hzParsed     = hzHtml        ? parse19hz(hzHtml)             : { oneOff: [], recurring: [] };
-  const yoshisRaw    = yoshisHtml    ? parseYoshis(yoshisHtml)       : [];
+  // v2.41: runs get their real nights from each run's detail page (Yoshis.js).
+  const yoshisRaw    = yoshisHtml    ? fetchYoshisRuns_(parseYoshis(yoshisHtml)) : [];
   const paramountRaw = paramountHtml ? parseParamount(paramountHtml) : [];
   if (paramountHtml && paramountHtml.length > 10000 && paramountRaw.length === 0) {
     Logger.log('WARNING: parseParamount returned 0 events despite ' +
@@ -2593,74 +2601,7 @@ function tmParseEvent(eventObj,venueConfig){
   if (seg && seg.name === 'Sports') isSports = true;
 }return{date:iso,venue:venueConfig.name,maps_url:venueConfig.maps||'',_city: venueConfig.city,meta:timeStr+(price?' · '+price:''),bands:bands,lk:ticketUrl,so:false,_source:venueConfig.source||'ticketmaster',_tmSg:tmSg, _isSports: isSports };}
 
-// ─── Yoshi's parser (v2.22 — restored from v2.20) ────────────────────────────
-// v2.21 had regressed to looking for class="event-card" anchors.
-// Correct parser: <li> items with M.D date format in <strong> tags.
-function parseYoshis(html) {
-  var events = [];
-  if (!html) return events;
-  var today = new Date(), curYear = today.getFullYear(), curMonth = today.getMonth() + 1;
-  var chunks = html.split(/<li[^>]*>/i);
-  for (var i = 1; i < chunks.length; i++) {
-    var chunk = chunks[i].split('</li>')[0];
-    var strongM = chunk.match(/<strong[^>]*>([\s\S]*?)<\/strong>/i);
-    if (!strongM) continue;
-    var dateText = strongM[1].replace(/<[^>]+>/g, '').trim();
-    var mdMatches = dateText.match(/\d{1,2}\.\d{1,2}/g);
-    if (!mdMatches || !mdMatches.length) continue;
-    var dates = [];
-    for (var di = 0; di < mdMatches.length; di++) {
-      var parts = mdMatches[di].split('.');
-      var month = parseInt(parts[0], 10), day = parseInt(parts[1], 10);
-      if (month < 1 || month > 12 || day < 1 || day > 31) continue;
-      var year = (month < curMonth - 1) ? curYear + 1 : curYear;
-      if (curMonth >= 11 && month <= 2) year = curYear + 1;
-      dates.push(year + '-' + pad2(month) + '-' + pad2(day));
-    }
-    if (dates.length === 2) {
-      var d1 = new Date(dates[0]), d2 = new Date(dates[1]), filled = [], cur = new Date(d1);
-      while (cur <= d2) {
-        filled.push(cur.getFullYear() + '-' + pad2(cur.getMonth() + 1) + '-' + pad2(cur.getDate()));
-        cur.setDate(cur.getDate() + 1);
-      }
-      if (filled.length <= 7) dates = filled;
-    }
-    if (!dates.length) continue;
-    var linkM = chunk.match(/href=["'](?:https:\/\/yoshis\.com)?(\/events\/(?:buy-tickets|sold-out)\/([^"']+)\/detail)["'][^>]*>\s*<img/i);
-    if (!linkM) continue;
-    var detailPath = linkM[1], isSoldOut = /\/sold-out\//.test(detailPath);
-    var titleM = chunk.match(/<h3[^>]*>\s*<a[^>]*href=["'][^"']+["'][^>]*>([\s\S]*?)<\/a>\s*<\/h3>/i);
-    if (!titleM) continue;
-    var rawTitle = stripHtml(titleM[1]).trim();
-    if (!rawTitle || rawTitle.length < 2) continue;
-    var ticketM = chunk.match(/href=["'](https:\/\/(?:www\.etix\.com|tickets\.yoshis\.com)[^"']+)["']/i);
-    var ticketUrl = ticketM ? ticketM[1] : ('https://yoshis.com' + detailPath);
-    var beforeImg = chunk.substring(0, chunk.search(/href=["'](?:https:\/\/yoshis\.com)?\/events\/(?:buy-tickets|sold-out)/i));
-    var timeM = beforeImg.match(/\b(\d{1,2}(?::\d{2})?\s*(?:AM|PM))\b/i);
-    var timeStr = timeM ? timeM[1].toLowerCase().replace(/\s+/g, '') : '';
-    var priceM = chunk.match(/(\$[\d,]+(?:\s*[-–]\s*\$[\d,]+)?|\bFREE\b|\bSold\s+Out\b)/i);
-    var priceStr = isSoldOut ? 'Sold Out' : (priceM ? priceM[1] : '');
-    var artistStr = rawTitle, colonIdx = rawTitle.indexOf(':');
-    if (colonIdx > 0) {
-      var afterColon = rawTitle.substring(colonIdx + 1).trim();
-      artistStr = afterColon || rawTitle.substring(0, colonIdx).trim();
-    }
-    var bands = artistStr.split(/,\s*|\s+(?:w\/|feat\.?|ft\.?|with|and|\+)\s+/i)
-      .map(function(b) { return b.trim(); }).filter(function(b) { return b.length > 0; });
-    if (!bands.length) bands = [rawTitle];
-    bands = bands.map(function(b) {
-      return b.replace(/\w\S*/g, function(w) { return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase(); });
-    });
-    var meta = [timeStr, priceStr].filter(Boolean).join(' · ');
-    for (var dj = 0; dj < dates.length; dj++) {
-      events.push({ date: dates[dj], venue: "Yoshi's",
-    maps_url: 'https://maps.google.com/?q=510+Embarcadero+West+Oakland+CA', _city: 'Oakland',
-    meta: meta, bands: bands, lk: ticketUrl, _source: 'yoshis' });
-    }
-  }
-  Logger.log('parseYoshis: ' + events.length + ' events');
-  return events;
-}
+// Yoshi's parser: see Yoshis.js (v2.41).
 
 // ─── Paramount parser ─────────────────────────────────────────────────────────
 // v2.26: rewritten. The site (carbonhouse CMS) no longer emits <article class="event">.
