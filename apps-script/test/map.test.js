@@ -1,5 +1,5 @@
 'use strict';
-// Map view (index.html v19.13). The pure helpers come from index.html itself
+// Map view (index.html v19.13; clustering v19.14). The pure helpers come from index.html itself
 // (MAP_BEGIN / MAP_END); sw.js map caching is checked by reading it.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -84,4 +84,78 @@ test('sw.js keeps the map cache across releases and never caches the style cache
   assert.match(sw, /url\.pathname\.startsWith\('\/styles\/'\) \|\| url\.pathname === '\/planet'/);
   // The map branch must come before the catch-all cache-first handler.
   assert.ok(sw.indexOf("tiles.openfreemap.org") < sw.indexOf('// App shell and CDN scripts'));
+});
+
+function loadCluster() {
+  const m = HTML.match(/\/\/ MAP_BEGIN[\s\S]*?\/\/ MAP_END/);
+  const ctx = {};
+  vm.createContext(ctx);
+  vm.runInContext(m[0] + '\n;globalThis.__c = { groupMapPoints, clusterMapPoints, mapClusterSplitZoom, mapProject, MAP_CLUSTER_MAX_ZOOM };', ctx);
+  return ctx.__c;
+}
+
+// Real registry coordinates (bay_shows_venues, Dec 2026).
+const SOMA = [
+  { id: 'halcyon',  v: 'Halcyon',   lat: 37.7702, lng: -122.4155 },
+  { id: 'audio',    v: 'Audio SF',  lat: 37.7702, lng: -122.4156 },
+  { id: 'dna',      v: 'DNA Lounge', lat: 37.7701, lng: -122.4133 },
+  { id: 'publicw',  v: 'Public Works', lat: 37.7693, lng: -122.4185 },
+  { id: 'fox',      v: 'Fox Theater', lat: 37.8069, lng: -122.2682 },
+];
+
+test('mapProject matches Web Mercator at 512 px tiles', () => {
+  const c = loadCluster();
+  const [x, y] = c.mapProject(0, 0, 0);
+  assert.equal(x, 256); assert.ok(Math.abs(y - 256) < 1e-9);
+  const [x1] = c.mapProject(0, 180, 1);
+  assert.equal(x1, 1024);
+});
+
+test('clusterMapPoints: SoMa clubs merge when zoomed out, split as you zoom in', () => {
+  const c = loadCluster();
+  const { points } = c.groupMapPoints(SOMA, () => ({}));
+  assert.equal(points.length, 5);
+  const far = c.clusterMapPoints(points, 9.5);
+  assert.equal(far.length, 2, 'SF cluster + Oakland');
+  const sf = far.find(p => p.cluster);
+  assert.equal(sf.members.length, 4); assert.equal(sf.count, 4);
+  assert.ok(sf.key.startsWith('c:'));
+  assert.ok(Math.abs(sf.lat - 37.77) < 0.001 && sf.lng < -122.41 && sf.lng > -122.419);
+  assert.equal(far.find(p => !p.cluster).name, 'Fox Theater');
+  // Street level: Halcyon and Audio (~9 m apart) still share a pin; the rest are separate.
+  const near = c.clusterMapPoints(points, 16);
+  assert.equal(near.length, 4);
+  assert.deepEqual(plain(near.find(p => p.cluster).names.slice().sort()), ['Audio SF', 'Halcyon']);
+});
+
+test('clusterMapPoints keeps flags, and the most important pin draws last', () => {
+  const c = loadCluster();
+  const info = e => ({ starred: e.id === 'dna', followed: e.id === 'audio', isNew: e.id === 'halcyon', muted: e.id === 'publicw' || e.id === 'fox' });
+  const { points } = c.groupMapPoints(SOMA, info);
+  const pins = c.clusterMapPoints(points, 9.5);
+  const sf = pins.find(p => p.cluster);
+  assert.equal(sf.starred, 1); assert.equal(sf.followed, 1); assert.equal(sf.isNew, 1); assert.equal(sf.allMuted, false);
+  assert.equal(pins[pins.length - 1], sf);
+  assert.equal(pins[0].allMuted, true);
+});
+
+test('mapClusterSplitZoom: zoom target, or null for pins that never separate', () => {
+  const c = loadCluster();
+  const { points } = c.groupMapPoints(SOMA.slice(0, 4), () => ({}));
+  const sf = c.clusterMapPoints(points, 9.5)[0];
+  const z = c.mapClusterSplitZoom(sf, 9.5);
+  assert.ok(z >= 10 && z <= c.MAP_CLUSTER_MAX_ZOOM, String(z));
+  assert.ok(c.clusterMapPoints(sf.members, z).length > 1);
+  const pair = c.clusterMapPoints(points, 16).find(p => p.cluster);
+  assert.equal(c.mapClusterSplitZoom(pair, 16), null);
+});
+
+test('groupMapPoints marks pins placed only by automatic lookup as approximate', () => {
+  const c = loadCluster();
+  const { points } = c.groupMapPoints([
+    { id: 'a', v: 'Fluid510', lat: 37.8, lng: -122.27, geo: 1 },
+    { id: 'b', v: 'Knockout', lat: 37.7414, lng: -122.4209 },
+  ], () => ({}));
+  assert.equal(points.find(p => p.name === 'Fluid510').approx, true);
+  assert.equal(points.find(p => p.name === 'Knockout').approx, false);
 });

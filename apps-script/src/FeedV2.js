@@ -24,7 +24,7 @@ var FEED_V2_DEFAULTS = {
   age: '', p: '', pr: '', t_show: '', te: '', n: [], sg: [],
   dj: false, rec: false, community: false, maps_url: ''
 };
-var FEED_V2_VENUE_FIELDS = ['addr', 'city', 'state', 'lat', 'lng', 'website', 'maps_url', 'c', 'r'];
+var FEED_V2_VENUE_FIELDS = ['addr', 'city', 'state', 'lat', 'lng', 'geo', 'website', 'maps_url', 'c', 'r'];
 var FEED_V2_LK_ORDER = ['ticket', 'resale', 'venue', 'promoter'];
 
 // Platforms ArtistPanel shows (index.html `mbLinks`). Add a key here when the

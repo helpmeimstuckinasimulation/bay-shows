@@ -53,7 +53,15 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.13
+// BAY SHOWS PWA  v19.14
+//
+// Changes vs v19.13:
+//   - Map: pins that would overlap at the current zoom merge into one cluster pin
+//     (double ring, total show count, starred/followed/NEW carried over). Tapping
+//     a cluster zooms in until it comes apart; venues that would still overlap at
+//     street level (same building, next door) list their shows together instead.
+//   - Map: venues placed by the build's automatic lookup (Apps Script v2.38,
+//     feed geo: 1) get a dashed ring and "approximate location" in their sheet.
 //
 // Changes vs v19.12:
 //   - Map view (⌖ in the header, ☰ back to the list): the list's shows, every filter
@@ -2924,7 +2932,7 @@ function groupMapPoints(events, info) {
     if (!c) { unplaced.push(e); continue; }
     const key = c[0].toFixed(4) + ',' + c[1].toFixed(4);
     let p = byKey.get(key);
-    if (!p) { p = { key, lat: c[0], lng: c[1], events: [], nameCounts: {}, starred: 0, followed: 0, isNew: 0, muted: 0 }; byKey.set(key, p); }
+    if (!p) { p = { key, lat: c[0], lng: c[1], events: [], nameCounts: {}, starred: 0, followed: 0, isNew: 0, muted: 0, geo: 0 }; byKey.set(key, p); }
     p.events.push(e);
     const v = e.v || '';
     p.nameCounts[v] = (p.nameCounts[v] || 0) + 1;
@@ -2933,16 +2941,78 @@ function groupMapPoints(events, info) {
     if (i.followed) p.followed++;
     if (i.isNew) p.isNew++;
     if (i.muted) p.muted++;
+    if (e.geo) p.geo++;
   }
   const points = [...byKey.values()].map(p => {
     const names = Object.keys(p.nameCounts).sort((a, b) => (p.nameCounts[b] - p.nameCounts[a]) || (b.length - a.length) || (a < b ? -1 : 1));
     const { nameCounts, ...rest } = p;
-    return { ...rest, name: names[0], names, count: p.events.length, allMuted: p.muted === p.events.length };
+    return { ...rest, name: names[0], names, count: p.events.length, allMuted: p.muted === p.events.length, approx: p.geo === p.events.length };
   });
   // Drawn in this order, so the pins that matter most end up on top.
-  const rank = p => (p.allMuted ? 0 : 1) + (p.isNew ? 1 : 0) + (p.followed ? 2 : 0) + (p.starred ? 4 : 0);
-  points.sort((a, b) => (rank(a) - rank(b)) || (a.count - b.count) || (a.key < b.key ? -1 : 1));
+  points.sort((a, b) => (mapPinRank(a) - mapPinRank(b)) || (a.count - b.count) || (a.key < b.key ? -1 : 1));
   return { points, unplaced };
+}
+
+// v19.14: pins that would overlap on screen are drawn as one cluster pin.
+// Greedy, in Web Mercator pixels at the given zoom (MapLibre's 512 px world):
+// the most important pin (same rank as the draw order) seeds a cluster and
+// takes every free pin within `radius` px. Re-run whenever the zoom settles.
+// A cluster of one is just that pin. Pins still clustered at MAP_CLUSTER_MAX_ZOOM
+// (same building, next door) are listed together when tapped instead of zoomed.
+const MAP_CLUSTER_RADIUS = 30;
+const MAP_CLUSTER_MAX_ZOOM = 16;
+
+function mapProject(lat, lng, zoom) {
+  const size = 512 * Math.pow(2, zoom);
+  const s = Math.sin(Math.max(-85, Math.min(85, lat)) * Math.PI / 180);
+  return [(lng + 180) / 360 * size, (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * size];
+}
+
+function mapPinRank(p) { return (p.allMuted ? 0 : 1) + (p.isNew ? 1 : 0) + (p.followed ? 2 : 0) + (p.starred ? 4 : 0); }
+
+// points: groupMapPoints().points. Returns pins in draw order (most important
+// last): the original point objects, plus clusters {key: 'c:'+seed key,
+// cluster: true, members, lat, lng (show-weighted centre), count, starred,
+// followed, isNew, allMuted, names}.
+function clusterMapPoints(points, zoom, radius = MAP_CLUSTER_RADIUS) {
+  if (!points.length) return [];
+  const px = points.map(p => mapProject(p.lat, p.lng, zoom));
+  const order = points.map((p, i) => i).sort((a, b) =>
+    (mapPinRank(points[b]) - mapPinRank(points[a])) || (points[b].count - points[a].count) || (points[a].key < points[b].key ? -1 : 1));
+  const taken = new Array(points.length).fill(false), out = [], r2 = radius * radius;
+  for (const i of order) {
+    if (taken[i]) continue;
+    taken[i] = true;
+    const members = [i];
+    for (const j of order) {
+      if (taken[j]) continue;
+      const dx = px[j][0] - px[i][0], dy = px[j][1] - px[i][1];
+      if (dx * dx + dy * dy <= r2) { taken[j] = true; members.push(j); }
+    }
+    if (members.length === 1) { out.push(points[i]); continue; }
+    const ms = members.map(k => points[k]);
+    const count = ms.reduce((n, m) => n + m.count, 0);
+    out.push({
+      key: 'c:' + points[i].key, cluster: true, members: ms,
+      lat: ms.reduce((n, m) => n + m.lat * m.count, 0) / count,
+      lng: ms.reduce((n, m) => n + m.lng * m.count, 0) / count,
+      count, name: ms.length + ' venues', names: ms.map(m => m.name),
+      starred: ms.reduce((n, m) => n + m.starred, 0), followed: ms.reduce((n, m) => n + m.followed, 0),
+      isNew: ms.reduce((n, m) => n + m.isNew, 0), allMuted: ms.every(m => m.allMuted),
+    });
+  }
+  out.sort((a, b) => (mapPinRank(a) - mapPinRank(b)) || (a.count - b.count) || (a.key < b.key ? -1 : 1));
+  return out;
+}
+
+// The zoom a tapped cluster should open to: the first whole zoom above `zoom`
+// where its members no longer form one cluster, or null when they still would
+// at MAP_CLUSTER_MAX_ZOOM (same building or next door): list them instead.
+function mapClusterSplitZoom(cluster, zoom, radius = MAP_CLUSTER_RADIUS) {
+  for (let z = Math.floor(zoom) + 1; z <= MAP_CLUSTER_MAX_ZOOM; z++) {
+    if (clusterMapPoints(cluster.members, z, radius).length > 1) return z;
+  }
+  return null;
 }
 // MAP_END
 
@@ -2975,6 +3045,10 @@ const MAP_CSS = `
 .map-pin.starred { background: var(--accent); color: var(--bg); border-color: var(--accent); }
 .map-pin.muted { opacity: 0.4; }
 .map-pin.sel { outline: 2px solid #fff; outline-offset: 1px; }
+.map-pin.cluster { background: #262633ee; border: 3px double #8a8a9c; }
+.map-pin.cluster.followed { border-color: var(--accent); }
+.map-pin.cluster.starred { background: var(--accent); border-color: var(--bg); }
+.map-pin.approx:not(.starred) { border-style: dashed; }
 .map-pin .b { position: absolute; font-size: 9px; line-height: 1; }
 .map-pin .b.new { top: -3px; right: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); border: 1.5px solid var(--bg); }
 .map-pin .b.heart { bottom: -6px; right: -5px; color: var(--accent); text-shadow: 0 0 2px #000, 0 0 2px #000; }
@@ -2992,6 +3066,7 @@ function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueC
   const [err, setErr] = useState(null);
   const [sel, setSel] = useState(null);
   const [attempt, setAttempt] = useState(0);
+  const [zoomQ, setZoomQ] = useState(null);   // settled zoom, quarter steps: re-cluster only when it changes
 
   const counts = useMemo(() => {
     const o = {};
@@ -3000,6 +3075,7 @@ function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueC
   }, [events, today]);
   const winEvents = useMemo(() => mapWindowEvents(events, win, today), [events, win, today]);
   const { points, unplaced } = useMemo(() => groupMapPoints(winEvents, infoOf), [winEvents, infoOf]);
+  const pins = useMemo(() => zoomQ == null ? [] : clusterMapPoints(points, zoomQ), [points, zoomQ]);
 
   useEffect(() => {
     let cancelled = false, map = null;
@@ -3019,6 +3095,8 @@ function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueC
       map.addControl(new ml.GeolocateControl({ positionOptions: { enableHighAccuracy: false }, trackUserLocation: false, showAccuracyCircle: false }), 'top-right');
       map.on('moveend', () => { const c = map.getCenter(); lsSet(MAP_VIEW_KEY, { c: [+c.lng.toFixed(5), +c.lat.toFixed(5)], z: +map.getZoom().toFixed(2) }); });
       map.on('click', () => setSel(null));
+      const qz = () => setZoomQ(Math.round(map.getZoom() * 4) / 4);
+      map.on('zoomend', qz); qz();
       map.on('error', ev => { if (ev && ev.error && /style/i.test(String(ev.error.message))) setErr('Could not load the map tiles (offline?).'); });
       mapRef.current = map;
       setReady(true);
@@ -3027,36 +3105,64 @@ function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueC
       cancelled = true;
       markersRef.current.forEach(m => m.remove()); markersRef.current = [];
       if (map) map.remove();
-      mapRef.current = null; setReady(false);
+      mapRef.current = null; setReady(false); setZoomQ(null);
     };
   }, [attempt]);
 
-  // Selection follows the pin's key; drop it once filters remove that pin.
+  // Selection follows the pin's key (a venue, or a cluster at this zoom); drop it
+  // once filters or zooming remove that pin.
   useEffect(() => {
-    if (sel && sel !== '__unplaced' && !points.some(p => p.key === sel)) setSel(null);
+    if (zoomQ == null) return;
+    if (sel && sel !== '__unplaced' && !points.some(p => p.key === sel) && !pins.some(p => p.key === sel)) setSel(null);
     if (sel === '__unplaced' && unplaced.length === 0) setSel(null);
-  }, [points, unplaced, sel]);
+  }, [points, pins, unplaced, sel, zoomQ]);
 
   useEffect(() => {
     const map = mapRef.current, ml = window.maplibregl;
     if (!ready || !map || !ml) return;
     markersRef.current.forEach(m => m.remove());
-    markersRef.current = points.map(p => {
+    markersRef.current = pins.map(p => {
       const el = document.createElement('button');
-      const size = Math.round(22 + Math.min(p.count, 10) * 1.6);
-      el.className = 'map-pin' + (p.starred ? ' starred' : '') + (p.followed ? ' followed' : '') + (p.allMuted ? ' muted' : '') + (p.key === sel ? ' sel' : '');
+      const size = Math.round((p.cluster ? 26 : 22) + Math.min(p.count, p.cluster ? 20 : 10) * (p.cluster ? 1.1 : 1.6));
+      el.className = 'map-pin' + (p.cluster ? ' cluster' : '') + (p.starred ? ' starred' : '') + (p.followed ? ' followed' : '') + (p.allMuted ? ' muted' : '') + (p.approx ? ' approx' : '') + (p.key === sel ? ' sel' : '');
       el.style.width = el.style.height = size + 'px';
-      el.setAttribute('aria-label', `${p.name}: ${p.count} show${p.count === 1 ? '' : 's'}`);
+      el.setAttribute('aria-label', p.cluster
+        ? `${p.members.length} venues: ${p.count} show${p.count === 1 ? '' : 's'}`
+        : `${p.name}: ${p.count} show${p.count === 1 ? '' : 's'}`);
       el.textContent = String(p.count);
       if (p.isNew) { const b = document.createElement('span'); b.className = 'b new'; el.appendChild(b); }
       if (p.followed) { const b = document.createElement('span'); b.className = 'b heart'; b.textContent = '♥'; el.appendChild(b); }
-      el.addEventListener('click', ev => { ev.stopPropagation(); setSel(s => s === p.key ? null : p.key); });
+      el.addEventListener('click', ev => {
+        ev.stopPropagation();
+        if (p.cluster) {
+          // Zoom to spread its venues over the screen (at least until it comes
+          // apart); if it never would, list its shows.
+          const z = mapClusterSplitZoom(p, map.getZoom());
+          if (z != null) {
+            setSel(null);
+            const lats = p.members.map(m => m.lat), lngs = p.members.map(m => m.lng);
+            let cam = null;
+            try { cam = map.cameraForBounds([[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]], { padding: 70, maxZoom: MAP_CLUSTER_MAX_ZOOM }); } catch (e) {}
+            const zoom = Math.min(MAP_CLUSTER_MAX_ZOOM, Math.max(z, cam && isFinite(cam.zoom) ? cam.zoom : 0));
+            map.easeTo({ center: cam && cam.center ? cam.center : [p.lng, p.lat], zoom, duration: 450 });
+            return;
+          }
+        }
+        setSel(s => s === p.key ? null : p.key);
+      });
       return new ml.Marker({ element: el, anchor: 'center' }).setLngLat([p.lng, p.lat]).addTo(map);
     });
-  }, [ready, points, sel]);
+  }, [ready, pins, sel]);
 
-  const selPoint = sel && sel !== '__unplaced' ? points.find(p => p.key === sel) : null;
-  const sheetEvents = selPoint ? selPoint.events : sel === '__unplaced' ? unplaced : null;
+  const selPoint = sel && sel !== '__unplaced' ? (pins.find(p => p.key === sel) || points.find(p => p.key === sel)) : null;
+  // A cluster lists its venues' shows in the list's order (date, then time).
+  const sheetEvents = useMemo(() => {
+    if (sel === '__unplaced') return unplaced;
+    if (!selPoint) return null;
+    if (!selPoint.cluster) return selPoint.events;
+    const ids = new Set(); selPoint.members.forEach(m => m.events.forEach(e => ids.add(e)));
+    return winEvents.filter(e => ids.has(e));
+  }, [sel, selPoint, unplaced, winEvents]);
   const multiDay = sheetEvents && new Set(sheetEvents.map(e => e.d)).size > 1;
 
   const chip = active => ({
@@ -3089,13 +3195,15 @@ function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueC
     },
       React.createElement("div", { style: { position: 'sticky', top: 0, background: 'var(--bg)', zIndex: 6, padding: '10px 16px 8px', borderBottom: '1px solid var(--border2)', display: 'flex', alignItems: 'center', gap: '8px' } },
         React.createElement("div", { style: { flex: 1, minWidth: 0 } },
-          selPoint
+          selPoint && !selPoint.cluster
             ? React.createElement("span", { style: { ...S.modalTitle, cursor: 'pointer', borderBottom: '1px dotted var(--border)' }, onClick: () => onVenueClick(selPoint.name), title: 'Venue page' },
                 selPoint.name)
-            : React.createElement("span", { style: S.modalTitle }, 'Not on the map'),
+            : React.createElement("span", { style: S.modalTitle }, selPoint ? selPoint.name : 'Not on the map'),
           React.createElement("div", { style: S.subtitle },
             `${sheetEvents.length} show${sheetEvents.length === 1 ? '' : 's'}`,
-            selPoint && selPoint.names.length > 1 ? ` · also listed as ${selPoint.names.slice(1).join(', ')}` : '',
+            selPoint && selPoint.cluster ? ` · ${selPoint.names.join(', ')}` : '',
+            selPoint && !selPoint.cluster && selPoint.names.length > 1 ? ` · also listed as ${selPoint.names.slice(1).join(', ')}` : '',
+            selPoint && !selPoint.cluster && selPoint.approx ? ' · approximate location, looked up automatically' : '',
             !selPoint ? ' · venue has no coordinates yet' : '')
         ),
         React.createElement("button", { style: { fontSize: '18px', color: 'var(--text3)', padding: '0 4px', lineHeight: 1 }, onClick: () => setSel(null), 'aria-label': 'Close' }, '×')

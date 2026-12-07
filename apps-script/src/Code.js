@@ -1,5 +1,12 @@
 /**
- * bay_shows_builder.gs  v2.37
+ * bay_shows_builder.gs  v2.38
+ *
+ * CHANGES IN v2.38:
+ *   - Shows whose venue has no registry coordinates get them from Apps Script's
+ *     Google geocoder (Geocode.js), cached per venue in bay_shows_geocode_cache.json,
+ *     at most 40 new lookups a build, placeholder names (TBA, warehouse) skipped,
+ *     areas (city, neighborhood, street) refused. Those events carry geo: 1.
+ *     Registry coordinates still win. Off with Script Property GEOCODE_OFF = 1.
  *
  * CHANGES IN v2.37:
  *   - extractVenueGaps / extractTaxonomyGaps no longer crash when run by their own
@@ -157,7 +164,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.37';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.38';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1187,7 +1194,10 @@ function buildBayShows() {
     return (a.v || '').localeCompare(b.v || '');
   });
 
-// 9. Write venues meta
+  // 8b. Coordinates for venues the registry doesn't place (v2.38, Geocode.js). Never throws.
+  geocodeMissingVenues_(future);
+
+  // 9. Write venues meta
   const venuesMeta = buildVenuesMeta(venueRegistry);
   _trashGoogleDocIfExists(VENUES_META_DOC_NAME);
   writeJsonFile(VENUES_META_DOC_NAME, JSON.stringify({
