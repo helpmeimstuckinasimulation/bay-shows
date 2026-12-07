@@ -31,3 +31,4 @@ const out = [];
   await browser.close(); srv.close();
   for (const f of out) { console.log('BEGIN ' + path.basename(f)); console.log(fs.readFileSync(f).toString('base64')); console.log('END'); }
 })().catch(e => { console.error(e); process.exit(1); });
+// rerun 1796624368

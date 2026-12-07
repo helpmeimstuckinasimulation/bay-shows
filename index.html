@@ -2969,7 +2969,8 @@ function loadMapLib() {
 const MAP_CSS = `
 .map-pin { display: flex; align-items: center; justify-content: center; border-radius: 50%;
   background: #18181fee; color: #d8d8e0; border: 1.5px solid #6a6a7a; font: 700 10px/1 var(--mono);
-  cursor: pointer; padding: 0; position: relative; box-shadow: 0 1px 4px #000a; }
+  cursor: pointer; padding: 0; box-shadow: 0 1px 4px #000a; }
+/* No position here: MapLibre's .maplibregl-marker must stay position:absolute. */
 .map-pin.followed { border-color: var(--accent); }
 .map-pin.starred { background: var(--accent); color: var(--bg); border-color: var(--accent); }
 .map-pin.muted { opacity: 0.4; }
@@ -3071,7 +3072,7 @@ function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueC
       MAP_WINDOWS.map(w => React.createElement("button", { key: w.id, style: chip(win === w.id), onClick: () => { setSel(null); onWinChange(w.id); } }, `${w.label} ${counts[w.id]}`))
     ),
     unplaced.length > 0 && !sheetEvents && React.createElement("button", {
-      style: { position: 'absolute', left: '8px', bottom: '8px', zIndex: 3, ...chip(false), fontSize: '9px' },
+      style: { position: 'absolute', left: '8px', top: '42px', zIndex: 3, ...chip(false), fontSize: '9px' },
       onClick: () => setSel('__unplaced'),
       title: 'Venues with no coordinates in the venue registry'
     }, `${unplaced.length} not on map ▸`),
@@ -3080,7 +3081,7 @@ function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueC
       React.createElement("button", { style: S.actionBtn, onClick: () => { if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; } setAttempt(a => a + 1); } }, 'Retry')
     ),
     !err && !ready && React.createElement("div", { style: { position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text3)', fontSize: '12px', letterSpacing: '0.08em', zIndex: 2, pointerEvents: 'none' } }, 'loading map…'),
-    ready && points.length === 0 && !sheetEvents && React.createElement("div", { style: { position: 'absolute', top: '44px', left: '8px', zIndex: 3, fontSize: '10px', color: 'var(--text3)', background: 'rgba(10,10,15,0.85)', padding: '4px 8px', borderRadius: 'var(--radius)' } },
+    ready && points.length === 0 && !sheetEvents && React.createElement("div", { style: { position: 'absolute', top: '76px', left: '8px', zIndex: 3, fontSize: '10px', color: 'var(--text3)', background: 'rgba(10,10,15,0.85)', padding: '4px 8px', borderRadius: 'var(--radius)' } },
       win === 'today' ? 'No shows on the map today with these filters. Try 7 days.' : 'No shows on the map with these filters.'),
     sheetEvents && React.createElement("div", {
       className: 'map-sheet',
