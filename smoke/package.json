@@ -1,0 +1,8 @@
+{
+  "name": "bay-shows-smoke",
+  "private": true,
+  "description": "Post-deploy smoke test (run by .github/workflows/smoke.yml)",
+  "type": "module",
+  "scripts": { "smoke": "node smoke.mjs" },
+  "dependencies": { "playwright": "1.65.2" }
+}

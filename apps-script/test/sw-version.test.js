@@ -16,3 +16,10 @@ test('sw.js APP_VERSION matches the index.html release', () => {
   assert.ok(app, 'no "BAY SHOWS PWA vX" header in index.html');
   assert.equal(swv, app, 'bump APP_VERSION and CACHE_VERSION in sw.js for this release');
 });
+
+test('sw.js precaches past the HTTP cache', () => {
+  // Without cache: 'reload', addAll can store a stale index.html (Pages max-age=600)
+  // under the new CACHE_VERSION, and installed apps stay on it until the next bump.
+  const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+  assert.match(sw, /cache\.addAll\(STATIC_ASSETS\.map\(\(u\) => new Request\(u, \{ cache: 'reload' \}\)\)\)/);
+});

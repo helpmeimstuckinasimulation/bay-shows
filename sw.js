@@ -4,7 +4,7 @@
 // served cache-first, so an unchanged sw.js leaves installed apps on the old
 // index.html. apps-script/test/sw-version.test.js checks the two match.
 const APP_VERSION   = '19.10';
-const CACHE_VERSION = 'bay-shows-v16';
+const CACHE_VERSION = 'bay-shows-v17';
 const DATA_CACHE = 'bay-shows-data-v1';
 
 // Base path matches GitHub Pages deployment at /bay-shows/
@@ -27,7 +27,10 @@ const STATIC_ASSETS = [
 self.addEventListener('install', (event) => {
 event.waitUntil(
 caches.open(CACHE_VERSION).then((cache) => {
-return cache.addAll(STATIC_ASSETS).catch((err) => {
+// cache: 'reload' skips the browser's HTTP cache (Pages sends max-age=600),
+// so a page loaded in the last 10 minutes can't be precached as the new
+// release's index.html.
+return cache.addAll(STATIC_ASSETS.map((u) => new Request(u, { cache: 'reload' }))).catch((err) => {
 console.warn('[SW] Pre-cache partial failure:', err);
 });
 }).then(() => self.skipWaiting())
