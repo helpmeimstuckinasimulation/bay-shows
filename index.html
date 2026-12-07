@@ -53,7 +53,7 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.21
+// BAY SHOWS PWA  v19.22
 //
 // Changes vs v19.20:
 //   - Share button on cards is an icon (three linked nodes) instead of the
@@ -716,6 +716,30 @@ function followMatch(e, idx, cache) {
   out.muted = !out.followed && (out.mv || (out.ma.length > 0 && out.ma.every(Boolean)));
   return out;
 }
+// v19.22: the build files each venue's shows under one name (Apps Script
+// VenueNames.js) and sends this build's renames as feed venueAliases
+// {old name: new name}. A venue followed or set to not following under an old
+// name moves to the new one: the new key gets the record and the old key is
+// cleared, both one ms newer, so every device makes the same change and the
+// Drive merge agrees. A newer record already on the new name wins. Returns the
+// same object when nothing moved.
+function migrateVenueFollows(state, aliases) {
+  if (!state || !aliases || typeof aliases !== 'object') return state;
+  let out = null;
+  for (const from of Object.keys(aliases)) {
+    const to = aliases[from];
+    if (typeof to !== 'string' || !to) continue;
+    const fk = followKey('v', from), tk = followKey('v', to);
+    if (fk === tk) continue;
+    const cur = out || state, r = cur[fk];
+    if (!validFollowRec(r) || r.s === '') continue;
+    const t = r.t + 1, have = cur[tk];
+    out = out || { ...state };
+    if (!(validFollowRec(have) && have.t >= t)) out[tk] = { s: r.s, t, n: to.slice(0, 200) };
+    out[fk] = { s: '', t, n: r.n || from };
+  }
+  return out || state;
+}
 // Clear these keys (undo Not following from a show); names are kept.
 function clearFollowKeys(state, keys, nowMs) {
   const out = { ...(state || {}) };
@@ -1288,6 +1312,7 @@ function unpackFeed(feed, ts) {
   return {
     events: hydrateFeedEvents(feed), meta: feed._meta || null, ts,
     taxonomy: feed.taxonomy || null, regions: feed.regions || null,
+    venueAliases: feed.venueAliases || null,
     inlineLinks: legacy ? (feed.artistLinks || {}) : null,
   };
 }
@@ -4444,6 +4469,9 @@ function App() {
     setEvents(data.events);
     if (data.inlineLinks) setArtistLinks(data.inlineLinks);
     setCacheInfo({ fromCache, ts: data.ts, meta: data.meta, stale });
+    // v19.22: carry follows made under a venue's old name over to its one name.
+    const fl = lsGet(FOLLOWS_KEY, {}), moved = migrateVenueFollows(fl, data.venueAliases);
+    if (moved !== fl) { lsSet(FOLLOWS_KEY, moved); setFollows(moved); _debouncedFollowSync.current && _debouncedFollowSync.current(); }
   }, []);
 
   const load = useCallback(async (force = false) => {

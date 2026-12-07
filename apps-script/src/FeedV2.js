@@ -122,6 +122,7 @@ function buildFeedV2_(legacy) {
     _meta: meta,
     taxonomy: legacy.taxonomy,
     regions: legacy.regions,
+    venueAliases: legacy.venueAliases,
     defaults: FEED_V2_DEFAULTS,
     lkOrder: FEED_V2_LK_ORDER,
     venues: venues,
