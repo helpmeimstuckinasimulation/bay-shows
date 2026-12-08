@@ -1,5 +1,12 @@
 /**
- * bay_shows_builder.gs  v2.45
+ * bay_shows_builder.gs  v2.46
+ *
+ * CHANGES IN v2.46:
+ *   - Push alerts for ticket changes (Push.js): a starred show, or one with a
+ *     followed artist, that sells out, gets tickets back, or drops in price
+ *     alerts the owner's devices after the build that saw it (same cutoff,
+ *     quiet hours and retry as new-show alerts). Price rises stay email-only.
+ *     Off: TICKET_PUSH_OFF = 1. testTicketPushAlert().
  *
  * CHANGES IN v2.45:
  *   - Push alerts (Push.js): after each build, shows first seen this build for
@@ -222,7 +229,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.45';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.46';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';

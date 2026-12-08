@@ -173,6 +173,12 @@ summary alert. Followed venues stay in the daily digest, which is unchanged.
   send leaves it, so the next build retries. `PUSH_ALERTS_OFF = 1` turns it off.
 - Editor: `testPushAlert()` sends one alert now (the next followed-artist show,
   marked "(test)") and logs the Worker's reply (`devices`, `sent`).
+- Ticket changes (v2.46): a show that is starred, or has a followed artist on
+  the bill, alerts when it sells out, gets tickets back after selling out, or
+  drops in price by $1+ (same source; see `Tickets.js`). Price rises and
+  followed-venue shows stay in the digest. Same cutoff, quiet hours, retry and
+  3-then-summary rule; tap opens the show. `TICKET_PUSH_OFF = 1` turns off just
+  this part; `testTicketPushAlert()` sends one now.
 
 ## Duplicate-rule shadow log (`src/DedupeShadow.js`, v2.40)
 

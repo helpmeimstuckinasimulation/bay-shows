@@ -76,6 +76,7 @@ function hookCtx(props, codes) {
   const ctx = loadScript({ scriptProperties: Object.assign({ FEED_PUSH_SECRET: ' ' + SECRET + ' ', PUSH_OWNER_SUB: '1234567890' }, props) });
   const sent = [];
   ctx.readFollowsFile_ = () => follows;
+  ctx.readStarredIds_ = () => null;
   ctx.followDigestToday_ = () => '2026-12-07';
   ctx.pushHourPT_ = () => 12;
   ctx.UrlFetchApp = { fetchAll: reqs => reqs.map(r => { sent.push(r); return { getResponseCode: () => (codes ? codes.shift() : 200), getContentText: () => '{}' }; }) };
@@ -124,4 +125,72 @@ test('after build: first run, quiet hours, and off send nothing', () => {
   h = hookCtx({ PUSH_ALERTS: JSON.stringify({ at: '2026-12-05T00:00:00.000Z' }) });
   h.ctx.readFollowsFile_ = () => { throw new Error('drive down'); };
   assert.doesNotThrow(() => h.ctx.sendPushAlertsAfterBuild_(events, Date.parse('2026-12-07T18:00:00Z')));
+});
+
+// ── Ticket changes (v2.46) ──
+const B1 = '2026-12-07T09:00:00.000Z', B0 = '2026-12-01T09:00:00.000Z';
+const tix = [
+  ev('t1', '2026-12-20', ['Someone', 'Other'], 'The Chapel', OLD, { so: true, sot: B1, t_show: '8pm' }),       // starred, sold out
+  ev('t2', '2026-12-21', ['Alpha Band'], 'Elsewhere', OLD, { p: '$25', pp: '$30', pt: B1 }),               // followed artist, price down
+  ev('t3', '2026-12-22', ['Nobody'], 'Bar', OLD, { p: '$40', pp: '$30', pt: B1, aka: ['t3old'] }),          // starred via aka, price UP: digest only
+  ev('t4', '2026-12-23', ['Someone'], 'Dive Bar', OLD, { so: true, sot: B1 }),                             // followed venue only: digest only
+  ev('t5', '2026-12-24', ['Nobody'], 'Bar', OLD, { so: true, sot: B0 }),                                   // starred, sold out before cutoff
+  ev('t6', '2026-12-25', ['Nobody'], 'Bar', OLD, { so: false, ra: B1 }),                                   // starred, tickets back
+  ev('t7', '2026-12-26', ['Nobody'], 'Bar', OLD, { so: true, sot: B1 }),                                   // not starred
+  ev('t8', '2026-12-01', ['Nobody'], 'Bar', OLD, { so: true, sot: B1 }),                                   // starred, past
+];
+const starred = { t1: 1, t3old: 1, t5: 1, t6: 1, t8: 1 };
+
+test('ticket picks: starred or followed artist; sold out, back, price drop only', () => {
+  const ctx = loadScript();
+  const p = plain(ctx.pushTicketPick_(tix, follows, starred, SINCE, '2026-12-07'));
+  assert.deepEqual(p.map(x => [x.e.id, x.star, x.artists, x.changes.map(c => c.k)]), [
+    ['t1', true, [], ['so']],
+    ['t2', false, ['Alpha Band'], ['price']],
+    ['t6', true, [], ['ra']],
+  ]);
+  assert.deepEqual(plain(ctx.pushTicketPick_(tix, null, null, SINCE, '2026-12-07')), []);
+});
+
+test('ticket alert text; more than 3 becomes one summary', () => {
+  const ctx = loadScript();
+  const msgs = plain(ctx.pushTicketMessages_(ctx.pushTicketPick_(tix, follows, starred, SINCE, '2026-12-07')));
+  assert.deepEqual(msgs, [
+    { title: '★ Sold out · Someone, Other', body: 'Sun Dec 20 · The Chapel · 8pm',
+      url: 'https://helpmeimstuckinasimulation.github.io/bay-shows/?show=t1', tag: 'tix-t1' },
+    { title: '♥ Price drop · Alpha Band', body: '$30 → $25\nMon Dec 21 · Elsewhere',
+      url: 'https://helpmeimstuckinasimulation.github.io/bay-shows/?show=t2', tag: 'tix-t2' },
+    { title: '★ Tickets back · Nobody', body: 'Fri Dec 25 · Bar',
+      url: 'https://helpmeimstuckinasimulation.github.io/bay-shows/?show=t6', tag: 'tix-t6' },
+  ]);
+  const many = [];
+  for (let i = 0; i < 7; i++) many.push(ev('s' + i, '2026-12-1' + i, ['Band ' + i], 'V', OLD, { so: true, sot: B1 }));
+  const sum = plain(ctx.pushTicketMessages_(ctx.pushTicketPick_(many, {}, Object.fromEntries(many.map(e => [e.id, 1])), SINCE, '2026-12-07')));
+  assert.equal(sum.length, 1);
+  assert.equal(sum[0].title, '★ Ticket changes on 7 of your shows');
+  assert.match(sum[0].body, /^Band 0 \(sold out\), .*, …$/);
+  assert.equal(sum[0].tag, 'tix-batch');
+});
+
+test('after build: ticket alerts go with new-show alerts, once; TICKET_PUSH_OFF drops them', () => {
+  let h = hookCtx({ PUSH_ALERTS: JSON.stringify({ at: '2026-12-05T00:00:00.000Z' }) });
+  h.ctx.readStarredIds_ = () => starred;
+  h.ctx.sendPushAlertsAfterBuild_(events.concat(tix), Date.parse('2026-12-07T09:00:00Z'));
+  assert.deepEqual(h.sent.map(r => JSON.parse(r.payload).message.tag), ['show-e1', 'tix-t1', 'tix-t2', 'tix-t6']);
+  // Changes are stamped with the build start, which becomes the cutoff: not resent.
+  h.sent.length = 0;
+  h.ctx.sendPushAlertsAfterBuild_(events.concat(tix), Date.parse('2026-12-07T10:00:00Z'));
+  assert.equal(h.sent.length, 0);
+
+  h = hookCtx({ TICKET_PUSH_OFF: '1', PUSH_ALERTS: JSON.stringify({ at: '2026-12-05T00:00:00.000Z' }) });
+  h.ctx.readStarredIds_ = () => { throw new Error('should not read stars'); };
+  h.ctx.sendPushAlertsAfterBuild_(events.concat(tix), Date.parse('2026-12-07T09:00:00Z'));
+  assert.deepEqual(h.sent.map(r => JSON.parse(r.payload).message.tag), ['show-e1']);
+
+  // Stars but no follows file: ticket alerts still go.
+  h = hookCtx({ PUSH_ALERTS: JSON.stringify({ at: '2026-12-05T00:00:00.000Z' }) });
+  h.ctx.readFollowsFile_ = () => null;
+  h.ctx.readStarredIds_ = () => starred;
+  h.ctx.sendPushAlertsAfterBuild_(tix, Date.parse('2026-12-07T09:00:00Z'));
+  assert.deepEqual(h.sent.map(r => JSON.parse(r.payload).message.tag), ['tix-t1', 'tix-t6']);
 });
