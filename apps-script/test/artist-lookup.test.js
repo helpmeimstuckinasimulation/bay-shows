@@ -47,7 +47,7 @@ test('event titles and whole bills are not looked up; real band names are', () =
     assert.equal(s.looksLikeEventTitle_(t), true, t);
   }
   for (const t of ['Three Dog Night', 'Night Moves', 'Death Valley Girls', 'Sister Nancy & The Steady Rock Band',
-    'Party Dozen', 'The Tour Guides', 'AG', 'Medeski, Martin & Wood', 'DJ Shadow', 'They Might Be Giants']) {
+    'Party Dozen', 'Blink-182', '311', 'The Tour Guides', 'AG', 'Medeski, Martin & Wood', 'DJ Shadow', 'They Might Be Giants']) {
     assert.equal(s.looksLikeEventTitle_(t), false, t);
   }
 });
@@ -87,7 +87,27 @@ test('MusicBrainz candidate needs the same name; locals win ties', () => {
     { id: MBID(6), name: 'The Wind-Ups', score: 100, disambiguation: 'Northern California Power pop / Punk band', area: { name: 'Chico' }, country: 'US' },
   ], 85);
   assert.equal(wind.artist.id, MBID(6));
-  assert.equal(wind.conf, 'tie');
+  assert.equal(wind.conf, 'local');
+  // v2.51: a far-lower-scored California act no longer beats MB's best same-name
+  // match ("kuru" on the Castro hyperpop bill vs a Sacramento death metal band).
+  const kuru = s.mbPickCandidate_('Kuru', [
+    { id: MBID(10), name: 'kuru', score: 100, disambiguation: 'Hyperpop/Digicore, Cloudrap artist', area: { name: 'Washington, D.C.' } },
+    { id: MBID(11), name: 'Kuru', score: 98, disambiguation: 'Virginia rock', area: { name: 'Virginia' } },
+    { id: MBID(12), name: 'Kuru', score: 93, disambiguation: 'Death Metal, USA', area: { name: 'Sacramento' } },
+  ], 85);
+  assert.equal(kuru.artist.id, MBID(10));
+  assert.equal(kuru.conf, 'top');
+  // A Bay Area act within 3 points does win.
+  const bay = s.mbPickCandidate_('Kuru', [
+    { id: MBID(10), name: 'kuru', score: 100, area: { name: 'Washington, D.C.' } },
+    { id: MBID(13), name: 'Kuru', score: 98, area: { name: 'Oakland' } },
+  ], 85);
+  assert.equal(bay.artist.id, MBID(13));
+  // Bare numbers need a unique match.
+  assert.equal(s.mbPickCandidate_('11', [
+    { id: MBID(14), name: '11', score: 92, disambiguation: 'Korean singer/songwriter', country: 'KR' },
+    { id: MBID(15), name: '11', score: 89, disambiguation: 'Serbian group', country: 'RS' }], 85), null);
+  assert.equal(s.mbPickCandidate_('311', [{ id: MBID(16), name: '311', score: 100, country: 'US' }], 85).artist.id, MBID(16));
   const alias = s.mbPickCandidate_('MMW', [{ id: MBID(7), name: 'Medeski, Martin & Wood', score: 95, aliases: [{ name: 'MMW' }] }], 85);
   assert.equal(alias.artist.id, MBID(7));
   assert.equal(alias.conf, 'exact');
@@ -140,7 +160,7 @@ test('mbLookup: MB down entirely means transient (not cached as a miss); titles 
   const calls = fakeFetch(s, () => ({ code: 503 }));
   assert.equal(s.mbLookup('Tove Lo').transient, true);
   assert.equal(s.mbLookup('Italo Frisco w/Nino MSK').skip, true);
-  assert.equal(calls.length, 4, 'one search, three retries, nothing for the title');
+  assert.equal(calls.length, 3, 'one search, two retries, nothing for the title');
 });
 
 test('Last.fm autocorrect to a different artist is rejected', () => {
@@ -291,18 +311,27 @@ test('backfill: looks up new artists, relinks, rechecks old matches, skips title
   let saved = null;
   s.loadMbCache = () => cache;
   s.saveMbCache = (c) => { saved = c; };
-  s.fetchListRaw = () => [{ bands: ['Big', 'Griz', 'Cursive', 'Protoje', 'Xander Hayden', 'Italo Frisco w/Nino MSK'] }];
-  s.fetchUrl = () => '';
-  s.fetchEventim = () => [];
-  s.fetchDice = () => [];
-  s.ebApplyDjFlags = () => {};
+  s.readJsonFile = (name) => (name === 'bay_shows_merged' ? JSON.stringify({ _meta: { built_at: 't' }, events: [
+    { d: '2026-12-10', a: ['Big', 'Griz', 'Cursive'] }, { d: '2026-12-11', a: ['Protoje', 'Xander Hayden', 'Italo Frisco w/Nino MSK', 'Kuru'] },
+    { d: '2026-11-01', a: ['Past Act'] }] }) : '');
+  s.fetchListRaw = () => { throw new Error('sources must not be fetched when the feed is readable'); };
+  // Kuru was swapped by v2.50's tie-break: looked up again.
+  cache.kuru = { tags: [{ name: 'death metal', count: 1 }], links: { musicbrainz: 'https://musicbrainz.org/artist/' + MBID(12) }, ts: '2026-12-08', v: 2, conf: 'tie', mbid: MBID(12) };
   const calls = fakeFetch(s, (url) => {
     if (url.includes('accounts.spotify.com')) return { code: 200, body: { access_token: 't', expires_in: 3600 } };
     if (url.includes('api.spotify.com')) {
       if (url.includes('Xander')) return { code: 200, body: { artists: { items: [{ id: 'x1', name: 'Xander Hayden', external_urls: { spotify: 'https://open.spotify.com/artist/x1' } }] } } };
       return { code: 200, body: { artists: { items: [] } } };
     }
+    if (url.includes('arid')) {
+      const q = decodeURIComponent(url);
+      const known = { [MBID(1)]: 'Big Country', [MBID(2)]: 'GRiZ', [MBID(3)]: 'Cursive' };
+      return { code: 200, body: { artists: Object.keys(known).filter((id) => q.includes(id)).map((id) => ({ id, name: known[id], score: 100 })) } };
+    }
     if (url.includes('/artist/?')) {
+      if (url.includes('Kuru')) return { code: 200, body: { artists: [
+        { id: MBID(10), name: 'kuru', score: 100, area: { name: 'Washington, D.C.' } },
+        { id: MBID(12), name: 'Kuru', score: 93, area: { name: 'Sacramento' } }] } };
       if (url.includes('Big')) return { code: 200, body: { artists: [{ id: MBID(1), name: 'Big Country', score: 100 }] } };
       if (url.includes('Griz')) return { code: 200, body: { artists: [{ id: MBID(2), name: 'GRiZ', score: 100 }] } };
       if (url.includes('Cursive')) return { code: 200, body: { artists: [{ id: MBID(3), name: 'Cursive', score: 100, country: 'US' }] } };
@@ -328,5 +357,20 @@ test('backfill: looks up new artists, relinks, rechecks old matches, skips title
   // Manual entries untouched; the event title was never searched.
   assert.equal(saved.protoje, manual);
   assert.ok(!calls.some((u) => /Italo|Frisco/.test(decodeURIComponent(u))));
-  assert.ok(s.logs.some((l) => /recheck: "Big" no longer matches/.test(l)));
+  assert.ok(s.logs.some((l) => /recheck: "Big" was MB .* \(different name\); now no match/.test(l)));
+  assert.equal(saved.kuru.mbid, MBID(10));
+  assert.equal(saved.kuru.conf, 'top');
+  // Batched: one name-check search for the three cached ids, not one each.
+  assert.equal(calls.filter((u) => u.includes('arid')).length, 1);
+  assert.ok(!calls.some((u) => u.includes('musicbrainz') && /Cursive/.test(decodeURIComponent(u))), 'kept match needs no MB search');
+  assert.equal(saved['past act'], undefined);
+});
+
+test('MB busy breaker: after 6 failed calls in a row the run stops calling MusicBrainz', () => {
+  const s = setup();
+  const calls = fakeFetch(s, () => ({ code: 503 }));
+  for (let i = 0; i < 10; i++) s.mbFetchJson_('https://musicbrainz.org/ws/2/artist/?q=' + i);
+  assert.equal(calls.length, 6 * 3, 'six calls of 1 try + 2 retries, then nothing');
+  assert.equal(s.mbTooBusy_(), true);
+  assert.ok(s.logs.some((l) => /busy on 6 calls in a row/.test(l)));
 });

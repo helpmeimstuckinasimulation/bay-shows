@@ -34,20 +34,35 @@ var EVENT_TITLE_RES_ = [
 ];
 function looksLikeEventTitle_(name) {
   var s = String(name || '').trim();
-  if (artistMatchKey_(s).replace(/\s/g, '').length < 2) return true;  // "r", "+"
+  var mk = artistMatchKey_(s);
+  if (mk.replace(/\s/g, '').length < 2) return true;  // "r", "+"
   if (s.length > 45) return true;
   for (var i = 0; i < EVENT_TITLE_RES_.length; i++) if (EVENT_TITLE_RES_[i].test(s)) return true;
   return false;
 }
 
 // ── MusicBrainz ──────────────────────────────────────────────────────────────
-var MB_UA_ = { 'User-Agent': 'BayShowsApp/2.50 (helpmeimstuckinasimulation.github.io)' };
-var MB_RETRY_WAITS_MS_ = [2500, 6000, 12000];
+var MB_UA_ = { 'User-Agent': 'BayShowsApp/2.51 (helpmeimstuckinasimulation.github.io)' };
+// v2.51: shorter waits (was 2.5/6/12 s). A call that still fails is retried on
+// the next run, and after MB_BUSY_LIMIT_ calls in a row fail the run stops
+// asking MusicBrainz (the first v2.50 run spent most of its time waiting).
+var MB_RETRY_WAITS_MS_ = [2000, 5000];
+var MB_BUSY_LIMIT_ = 6;
+var mbBusyState_ = { streak: 0 };
+function mbTooBusy_() { return mbBusyState_.streak >= MB_BUSY_LIMIT_; }
 
 // GET a MusicBrainz URL with the 1 req/s pacing, retrying 503/429 (MB's "slow
 // down") with backoff. Returns {ok, data} on 200, {ok:false, notFound} on 404,
 // {ok:false, transient:true} when it never got through.
 function mbFetchJson_(url) {
+  if (mbTooBusy_()) return { ok: false, transient: true };
+  var r = mbFetchJsonOnce_(url);
+  mbBusyState_.streak = r.transient ? mbBusyState_.streak + 1 : 0;
+  if (mbTooBusy_() && r.transient) Logger.log('MusicBrainz busy on ' + MB_BUSY_LIMIT_ + ' calls in a row; no more MB calls this run');
+  return r;
+}
+
+function mbFetchJsonOnce_(url) {
   for (var attempt = 0; attempt <= MB_RETRY_WAITS_MS_.length; attempt++) {
     Utilities.sleep(attempt === 0 ? 1100 : MB_RETRY_WAITS_MS_[attempt - 1]);
     var resp;
@@ -64,14 +79,14 @@ function mbFetchJson_(url) {
   return { ok: false, transient: true };
 }
 
-// Prefer Bay Area / California / US acts among same-name artists. Checks the
-// MB area, begin-area, country and the disambiguation text.
-var MB_LOCAL_RE_ = /\b(san francisco|oakland|berkeley|san jose|bay area|california|sacramento|santa cruz|chico|davis|richmond|alameda|vallejo|petaluma|santa rosa|palo alto|san mateo|fremont|hayward|los angeles|san diego|norcal|socal|sf)\b/i;
+// v2.51: only a Bay Area / Northern California mention counts (area,
+// begin-area or disambiguation). v2.50 also counted all of California and
+// country US, which swapped the right "kuru" (hyperpop, D.C., no country in
+// search results) for a Sacramento death metal band.
+var MB_LOCAL_RE_ = /\b(san francisco|oakland|berkeley|san jose|bay area|northern california|norcal|santa cruz|alameda|richmond|vallejo|petaluma|santa rosa|palo alto|san mateo|fremont|hayward|marin|emeryville|daly city|sf)\b/i;
 function mbGeoScore_(c) {
   var text = [c.area && c.area.name, c['begin-area'] && c['begin-area'].name, c.disambiguation].filter(Boolean).join(' | ');
-  if (MB_LOCAL_RE_.test(text)) return 2;
-  if (c.country === 'US' || (c.area && c.area.name === 'United States')) return 1;
-  return 0;
+  return MB_LOCAL_RE_.test(text) ? 1 : 0;
 }
 
 function mbCandidateNames_(c) {
@@ -81,9 +96,10 @@ function mbCandidateNames_(c) {
 }
 
 // Pick the MB artist whose name (or an alias) matches `query` exactly after
-// artistMatchKey_. Among several: local first, then the one MB tags most
-// (a rough stand-in for "known"), then MB's own order. conf: 'exact' when only
-// one matched, 'tie' otherwise.
+// artistMatchKey_. v2.51: among same-name artists, only those within 3 points
+// of the best MB score are in the running; of those a Bay Area one wins, else
+// MusicBrainz's own order (score). conf: 'exact' (one same-name artist),
+// 'top' (the best-scored of several), 'local' (picked for a Bay Area mention).
 function mbPickCandidate_(query, candidates, minScore) {
   var qk = artistMatchKey_(query);
   if (!qk) return null;
@@ -91,13 +107,31 @@ function mbPickCandidate_(query, candidates, minScore) {
   (candidates || []).forEach(function(c, i) {
     if ((c.score || 0) < minScore) return;
     var match = mbCandidateNames_(c).some(function(n) { return artistMatchKey_(n) === qk; });
-    if (!match) return;
-    var tagWeight = (c.tags || []).reduce(function(s, t) { return s + (t.count || 0); }, 0);
-    hits.push({ c: c, geo: mbGeoScore_(c), tagWeight: tagWeight, i: i });
+    if (match) hits.push({ c: c, score: c.score || 0, geo: mbGeoScore_(c), i: i });
   });
   if (!hits.length) return null;
-  hits.sort(function(a, b) { return (b.geo - a.geo) || (b.tagWeight - a.tagWeight) || (a.i - b.i); });
-  return { artist: hits[0].c, conf: hits.length === 1 ? 'exact' : 'tie' };
+  if (hits.length === 1) return { artist: hits[0].c, conf: 'exact' };
+  // A bare number ("11" matched a Korean singer) needs a unique match; 311 has one.
+  if (/^[0-9 ]+$/.test(qk)) return null;
+  var top = Math.max.apply(null, hits.map(function(h) { return h.score; }));
+  var near = hits.filter(function(h) { return h.score >= top - 3; });
+  near.sort(function(a, b) { return (b.geo - a.geo) || (b.score - a.score) || (a.i - b.i); });
+  return { artist: near[0].c, conf: near[0].geo && !near.every(function(h) { return h.geo; }) ? 'local' : 'top' };
+}
+
+// v2.51 recheck of pre-v2.50 entries in batches: one MB search returns up to
+// 100 artists by id (arid:(a OR b ...)). An entry is kept when its MB artist has
+// the artist's name or an alias; otherwise it gets a full new lookup. The old
+// same-name pick is kept as is (no re-ranking), so a recheck only drops the
+// "Big" -> Big Country kind of match. Returns {ok, names: {mbid: [names]}}.
+var MB_RECHECK_BATCH = 40;
+function mbNamesByIds_(ids) {
+  var q = 'arid:(' + ids.join(' OR ') + ')';
+  var r = mbFetchJson_('https://musicbrainz.org/ws/2/artist/?fmt=json&limit=100&query=' + encodeURIComponent(q));
+  if (!r.ok) return { ok: false, transient: !!r.transient };
+  var names = {};
+  ((r.data && r.data.artists) || []).forEach(function(a) { names[a.id] = mbCandidateNames_(a); });
+  return { ok: true, names: names };
 }
 
 // url-rels for one MB artist -> {links} (keys as mbLinkKeyFromUrl), or null if

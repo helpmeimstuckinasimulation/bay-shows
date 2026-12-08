@@ -1,5 +1,19 @@
 /**
- * bay_shows_builder.gs  v2.50
+ * bay_shows_builder.gs  v2.51
+ *
+ * CHANGES IN v2.51 (artist lookup follow-up, after the first v2.50 backfill
+ * finished 12 of 3,148 rechecks in a run and swapped two right artists):
+ *   - Recheck = one MB search per 40 cached ids (arid:(a OR b ...)) checking the
+ *     name; only a different name costs a full lookup. A kept same-name match
+ *     is not re-ranked.
+ *   - Same-name ties: only artists within 3 points of the best MB score count;
+ *     a Bay Area / Northern California mention wins, else MB's order. v2.50's
+ *     California/US preference picked a Sacramento death metal "Kuru" over the
+ *     hyperpop kuru on the Castro bill. Entries v2.50 picked that way (conf
+ *     'tie') are looked up again. Digit-only names ("11") are skipped.
+ *   - Backfill reads artists from the built feed instead of fetching every
+ *     source (~70 s); MB retries wait 2 s / 5 s (was 2.5/6/12 s) and the run
+ *     stops calling MB after 6 failed calls in a row.
  *
  * CHANGES IN v2.50 (artist lookup accuracy; ArtistLookup.js):
  *   - MusicBrainz: 503s retried with backoff; a failed links fetch is retried on
@@ -263,7 +277,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.50';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.51';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1927,26 +1941,35 @@ function enrichCommunityArtists(appEvents,mbCache){var lookups=0,MAX=20,today=fo
 function enrichEbArtists(appEvents,mbCache){var ebSources={};EB_ORGANIZERS.forEach(function(o){ebSources[o.source]=true;});var lookups=0,MAX=30,today=formatLocalDate(new Date());var retryDate=offsetDate(-MB_RETRY_DAYS),refreshDate=offsetDate(-MB_REFRESH_DAYS);appEvents.forEach(function(ev){if(!ebSources[ev.s])return;if(lookups>=MAX)return;(ev.a||[]).forEach(function(artist){if(!artist||!artist.trim()||lookups>=MAX)return;var key=artistCacheKey(artist),entry=mbCache[key];if(!mbNeedsLookup(entry,retryDate,refreshDate))return;var result=mbLookupCompat_(artist);lookups++;mbCache[key]=result?{tags:result.tags,links:result.links||{},ts:today,score:result.score||null,manual:false,_src:result._src||undefined}:{tags:[],links:{},ts:today,score:null,manual:false};});});Logger.log('enrichEbArtists: '+lookups+' lookups');}
 
 // ─── backfillMusicBrainz (v2.22) ─────────────────────────────────────────────
-// Collects artists from ALL sources. Runs every 4 hours via setupBackfillTrigger().
-function backfillMusicBrainz() {
-  Logger.log('backfillMusicBrainz v2.50: starting');
-  const startMs = Date.now(), cutoffMs = MB_BACKFILL_CUTOFF * 1000;
-  const today = formatLocalDate(new Date());
-  const retryDate = offsetDate(-MB_RETRY_DAYS), refreshDate = offsetDate(-MB_REFRESH_DAYS);
-  var mbCache = loadMbCache();
+// v2.51: {cacheKey: name} for every act on an upcoming show in the built feed.
+function backfillArtistsFromFeed_() {
+  try {
+    var text = readJsonFile(OUTPUT_DOC_NAME);
+    if (!text) return null;
+    var feed = JSON.parse(text), today = formatLocalDate(new Date()), out = {}, n = 0;
+    (feed.events || []).forEach(function(ev) {
+      if (!ev || (ev.d && ev.d < today)) return;
+      (ev.a || []).forEach(function(a) { if (a && String(a).trim()) { out[artistCacheKey(a)] = String(a).trim(); n++; } });
+    });
+    if (!n) return null;
+    Logger.log('backfillMusicBrainz: artists from feed built ' + ((feed._meta || {}).built_at || '?'));
+    return out;
+  } catch (e) {
+    Logger.log('backfillMusicBrainz: feed unreadable (' + e + '); fetching sources');
+    return null;
+  }
+}
 
-  const rlList  = fetchListRaw();
+function backfillArtistsFromSources_(mbCache) {
+  const rlRaw   = fetchListRaw();
   const hzHtml  = fetchUrl(HZ_URL);
-  const rlRaw   = rlList;
   const hzParsed = hzHtml ? parse19hz(hzHtml) : { oneOff: [], recurring: [] };
   const hzAll   = hzParsed.oneOff.concat(hzParsed.recurring);
   const tmRaw   = TM_API_KEY ? fetchTicketmaster() : [];
   const sgRaw   = SG_API_KEY ? fetchSeatgeek()     : [];
   const ebRaw   = EB_API_KEY ? fetchEventbrite()   : [];
   const etRaw   = fetchEventim();
-
   ebApplyDjFlags(ebRaw, mbCache);
-
   const allArtists = {};
   function addArtists(bands) {
     (bands || []).forEach(function(a) { if (a && a.trim()) allArtists[artistCacheKey(a)] = a; });
@@ -1957,15 +1980,30 @@ function backfillMusicBrainz() {
   sgRaw.forEach(function(ev)  { addArtists(ev.bands); });
   ebRaw.forEach(function(ev)  { addArtists(ev.bands); });
   etRaw.forEach(function(ev)  { addArtists(ev.bands); });
+  fetchDice().forEach(function(ev) { addArtists(ev.bands); });
+  return allArtists;
+}
 
-  var diceBackfill = fetchDice();
-  diceBackfill.forEach(function(ev) { addArtists(ev.bands); });
+// Collects artists from ALL sources. Runs every 4 hours via setupBackfillTrigger().
+function backfillMusicBrainz() {
+  Logger.log('backfillMusicBrainz v2.51: starting');
+  mbBusyState_.streak = 0;
+  const startMs = Date.now(), cutoffMs = MB_BACKFILL_CUTOFF * 1000;
+  const today = formatLocalDate(new Date());
+  const retryDate = offsetDate(-MB_RETRY_DAYS), refreshDate = offsetDate(-MB_REFRESH_DAYS);
+  var mbCache = loadMbCache();
 
-  // v2.50: four kinds of work, in priority order, under one time budget:
+  // v2.51: artists come from the last built feed (the names the app shows and
+  // keys links by), not a fresh fetch of every source: that took ~70 s of the
+  // 330 s budget. New artists get looked up on the first run after a build.
+  // Falls back to fetching the sources if the feed can't be read.
+  const allArtists = backfillArtistsFromFeed_() || backfillArtistsFromSources_(mbCache);
+
+  // Work in priority order under one time budget:
   //   1. lookups due (new artists, empty entries after 30 days, refresh after 90)
   //   2. relink: MB matched but the url-rels fetch failed (503), so no links
-  //   3. recheck: entries from before v2.50, whose match had no name check;
-  //      a search-only pass keeps the entry if the same MB artist still wins
+  //   3. recheck (v2.51: batched name check, see below) of entries from before
+  //      v2.50, whose match had no name check, then links for kept ones
   //   4. Spotify search for artists still without a Spotify link (optional)
   // Event titles ("X w/ Y", "presents:") are not looked up.
   const isTitle = {};
@@ -1978,7 +2016,9 @@ function backfillMusicBrainz() {
   });
   const recheck = Object.keys(allArtists).filter(function(k) {
     var e = mbCache[k];
-    return !isTitle[k] && e && !e.manual && !(e.v >= ARTIST_LOOKUP_VERSION) && todo.indexOf(k) === -1 && relink.indexOf(k) === -1;
+    // conf 'tie' = picked by the v2.50 tie-break (California/US first), which
+    // swapped "kuru" for a Sacramento band: those get a fresh v2.51 lookup.
+    return !isTitle[k] && e && !e.manual && (!(e.v >= ARTIST_LOOKUP_VERSION) || e.conf === 'tie') && todo.indexOf(k) === -1 && relink.indexOf(k) === -1;
   });
   Logger.log('backfillMusicBrainz: ' + Object.keys(allArtists).length + ' total artists (' +
              Object.keys(isTitle).length + ' event titles skipped), ' + todo.length + ' need lookup, ' +
@@ -1991,7 +2031,7 @@ function backfillMusicBrainz() {
   function timeUp() { return Date.now() - startMs > mbCutoffMs; }
   function spotifyTimeUp() { return Date.now() - startMs > cutoffMs; }
   var done = 0, resolved = 0, lfmHits = 0, transient = 0, relinked = 0, rechecked = 0, replaced = 0, spFound = 0, spTried = 0;
-  for (var i = 0; i < todo.length && !timeUp(); i++) {
+  for (var i = 0; i < todo.length && !timeUp() && !mbTooBusy_(); i++) {
     var key = todo[i], result = mbLookup(allArtists[key]);
     if (result && (result.transient || result.skip)) { if (result.transient) transient++; continue; }
     var prevSp = mbCache[key] && mbCache[key].spAt;
@@ -2001,7 +2041,7 @@ function backfillMusicBrainz() {
     done++;
     if (done % 20 === 0) Logger.log('backfillMusicBrainz: ' + done + '/' + todo.length + ' (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm)');
   }
-  for (var j = 0; j < relink.length && !timeUp(); j++) {
+  for (var j = 0; j < relink.length && !timeUp() && !mbTooBusy_(); j++) {
     var rk = relink[j], re = mbCache[rk], lr = mbFetchLinks_(mbIdFromEntry_(re));
     if (!lr) { transient++; continue; }
     var merged = {};
@@ -2011,31 +2051,50 @@ function backfillMusicBrainz() {
     if (!re.mbid) re.mbid = mbIdFromEntry_(re);
     relinked++;
   }
-  for (var m = 0; m < recheck.length && !timeUp(); m++) {
-    var ck = recheck[m], old = mbCache[ck], oldId = mbIdFromEntry_(old), name = allArtists[ck];
-    if (oldId) {
-      // Search only: same winner -> keep the entry as is.
-      var q = normalizeArtistForLookup(name), sr = q ? mbSearchCandidates_('"' + q + '"') : { ok: false };
-      if (!sr.ok) { if (sr.transient) transient++; continue; }
-      var pk = mbPickCandidate_(q, sr.candidates, MB_MIN_SCORE);
-      if (pk && pk.artist.id === oldId) {
-        old.v = ARTIST_LOOKUP_VERSION; old.mbid = oldId; old.mbName = pk.artist.name; old.conf = pk.conf;
-        if (mbHasOnlyMbLinks_(old)) {
-          // Pre-v2.50 entries whose links fetch hit a 503 (466 on 2026-12-08).
-          var kl = mbFetchLinks_(oldId);
-          if (kl) { Object.keys(kl.links).forEach(function(k) { if (!old.links[k]) old.links[k] = kl.links[k]; }); relinked++; }
-          else old.rp = 1;
-        }
-        rechecked++; continue;
+  // v2.51 recheck: entries with an MB id are name-checked in batches of 40
+  // (mbNamesByIds_); only a name mismatch costs a full lookup. Entries without
+  // an id (misses, Last.fm-only) are just marked: their normal 30/90-day
+  // retry covers them.
+  var redo = [];
+  var withId = recheck.filter(function(k) {
+    if (mbCache[k].conf === 'tie') { redo.push(k); return false; }
+    if (mbIdFromEntry_(mbCache[k])) return true;
+    mbCache[k].v = ARTIST_LOOKUP_VERSION; rechecked++; return false;
+  });
+  for (var bi = 0; bi < withId.length && !timeUp() && !mbTooBusy_(); bi += MB_RECHECK_BATCH) {
+    var batch = withId.slice(bi, bi + MB_RECHECK_BATCH);
+    var nb = mbNamesByIds_(batch.map(function(k) { return mbIdFromEntry_(mbCache[k]); }));
+    if (!nb.ok) { transient++; continue; }
+    batch.forEach(function(k) {
+      var e = mbCache[k], id = mbIdFromEntry_(e), names = nb.names[id], qk = artistMatchKey_(allArtists[k]);
+      if (names && names.some(function(n) { return artistMatchKey_(n) === qk; })) {
+        e.v = ARTIST_LOOKUP_VERSION; e.mbid = id; e.mbName = names[0];
+        if (mbHasOnlyMbLinks_(e)) e.rp = 1;  // links fetch hit a 503 before v2.50
+        rechecked++;
+      } else {
+        redo.push(k);
       }
-    }
+    });
+  }
+  for (var m = 0; m < redo.length && !timeUp() && !mbTooBusy_(); m++) {
+    var ck = redo[m], old = mbCache[ck], oldId = mbIdFromEntry_(old), name = allArtists[ck];
     var nr = mbLookup(name);
     if (nr && (nr.transient || nr.skip)) { if (nr.transient) transient++; continue; }
-    if (oldId) Logger.log('recheck: "' + name + '" no longer matches MB ' + oldId + (nr && nr.mbName ? '; now "' + nr.mbName + '"' : '; now no match'));
+    Logger.log('recheck: "' + name + '" was MB ' + oldId + (old.mbName ? ' "' + old.mbName + '"' : '') +
+               ' (different name); now ' + (nr && nr.mbName ? '"' + nr.mbName + '" ' + nr.mbid : 'no match'));
     var keepSp = old.spAt;
     mbCache[ck] = mbCacheEntryFromResult_(nr, today);
     if (keepSp && !(old.links && old.links.spotify)) mbCache[ck].spAt = keepSp;
     replaced++; rechecked++;
+  }
+  // Relinks flagged by the recheck above run in this same pass while time lasts.
+  for (var r2 = 0; r2 < recheck.length && !timeUp() && !mbTooBusy_(); r2++) {
+    var rk2 = recheck[r2], re2 = mbCache[rk2];
+    if (!mbNeedsRelink_(re2)) continue;
+    var lr2 = mbFetchLinks_(mbIdFromEntry_(re2));
+    if (!lr2) { transient++; continue; }
+    Object.keys(lr2.links).forEach(function(k) { if (!re2.links[k]) re2.links[k] = lr2.links[k]; });
+    delete re2.rp; re2.relinkedAt = today; relinked++;
   }
   if (spotifyOn) {
     Object.keys(allArtists).forEach(function(k) {
@@ -2046,9 +2105,9 @@ function backfillMusicBrainz() {
     });
   }
   if (timeUp()) Logger.log('backfillMusicBrainz: time limit reached. The next run continues.');
-  Logger.log('backfillMusicBrainz v2.50: ' + done + ' lookups (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm), ' +
+  Logger.log('backfillMusicBrainz v2.51: ' + done + ' lookups (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm), ' +
              relinked + ' relinked, ' + rechecked + ' rechecked (' + replaced + ' replaced), ' + transient + ' MB busy (retry next run), ' +
-             'Spotify ' + (spotifyOn ? spFound + '/' + spTried + ' found' + (spotifyState_.stopped ? ' (' + spotifyState_.stopReason + ')' : '') : 'off (no key)'));
+             (mbTooBusy_() ? 'MB stopped early (busy), ' : '') + 'Spotify ' + (spotifyOn ? spFound + '/' + spTried + ' found' + (spotifyState_.stopped ? ' (' + spotifyState_.stopReason + ')' : '') : 'off (no key)'));
 
   mbCache = pruneMbCache(mbCache, allArtists);
   saveMbCache(mbCache);
