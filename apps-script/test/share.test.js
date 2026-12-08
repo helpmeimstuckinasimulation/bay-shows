@@ -135,3 +135,21 @@ test('Worker preview: missing or garbage payload still forwards; bad ids 404', a
   const head = await fetchShare('/s/abc', 'HEAD');
   assert.equal(head.status, 200);
 });
+
+test('Worker preview: brand card as og:image (large card), same image as the app page', async () => {
+  const html = await (await fetchShare('/s/abc?d=' + b64({ t: 'T', d: '2099-01-01' }))).text();
+  const img = APP + 'og-card.png?v=1';
+  assert.ok(html.includes(`<meta property="og:image" content="${img}">`));
+  assert.ok(html.includes('<meta property="og:image:width" content="1200">'));
+  assert.ok(html.includes('<meta property="og:image:height" content="630">'));
+  assert.ok(html.includes('<meta name="twitter:card" content="summary_large_image">'));
+  assert.ok(html.includes(`<meta name="twitter:image" content="${img}">`));
+  // The app's own page points at the same card, and the file is committed.
+  const index = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  assert.ok(index.includes(`<meta property="og:image" content="${img}">`));
+  const png = fs.readFileSync(path.join(ROOT, 'og-card.png'));
+  assert.equal(png.subarray(1, 4).toString(), 'PNG');
+  assert.equal(png.readUInt32BE(16), 1200);
+  assert.equal(png.readUInt32BE(20), 630);
+  assert.ok(png.length < 300 * 1024, 'keep the card small: previews fetch it on every share');
+});
