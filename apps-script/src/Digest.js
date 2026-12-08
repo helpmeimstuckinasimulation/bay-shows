@@ -18,6 +18,12 @@
 // again, price up/down. The digest now runs when either the follows or the stars
 // file exists. Script Property TICKET_ALERTS_OFF = 1 drops the ticket section.
 //
+// v2.48: shows already sent as their own push alert (Push.js PUSH_SENT_LOG, same
+// change, same timestamp) are left out, with one "Already sent as push alerts"
+// line; nothing else left = no email. Held (quiet hours), failed, summary-only,
+// toggled-off and no-device pushes are not logged, so those stay in.
+// FOLLOW_DIGEST_KEEP_PUSHED = 1 lists everything again.
+//
 // Editor helpers: testFollowDigest() mails every upcoming followed show now
 // (ignores and keeps the cutoff); showFollowDigest() logs what the next digest
 // would hold; resetFollowDigest() clears the cutoff.
@@ -151,6 +157,36 @@ function ticketDigestPick_(events, follows, starred, sinceMs, todayStr) {
   return out;
 }
 
+// Pure (v2.48): leave out what already went out as its own push alert: a new
+// show whose fs matches the log's `new`, a ticket change whose timestamp (sot /
+// ra / pt) matches. A later change to the same show still counts. Returns
+// {picked, tickets, already: [{e, what: [..]}]}.
+const DIGEST_PUSH_STAMP_ = { so: 'sot', ra: 'ra', price: 'pt' };
+function digestTrimPushed_(picked, tickets, log) {
+  log = log || {};
+  const already = [], byId = {};
+  const note = function(e, w) {
+    if (!byId[e.id]) { byId[e.id] = { e: e, what: [] }; already.push(byId[e.id]); }
+    byId[e.id].what.push(w);
+  };
+  const keepPicked = (picked || []).filter(function(p) {
+    const x = log[p.e.id];
+    if (x && x.new && x.new === p.e.fs) { note(p.e, 'new show'); return false; }
+    return true;
+  });
+  const keepTix = [];
+  (tickets || []).forEach(function(p) {
+    const x = log[p.e.id] || {};
+    const left = p.changes.filter(function(c) {
+      const st = p.e[DIGEST_PUSH_STAMP_[c.k]];
+      if (st && x[c.k] === st) { note(p.e, c.k === 'so' ? 'sold out' : c.k === 'ra' ? 'tickets back' : 'price drop'); return false; }
+      return true;
+    });
+    if (left.length) keepTix.push(Object.assign({}, p, { changes: left }));
+  });
+  return { picked: keepPicked, tickets: keepTix, already: already };
+}
+
 function followDigestDayLabel_(d) {
   const p = String(d).split('-').map(Number);
   const dt = new Date(Date.UTC(p[0], p[1] - 1, p[2], 12));
@@ -213,6 +249,15 @@ function followDigestMail_(picked, opts) {
   if (n > shown.length) {
     lines.push('', '…and ' + (n - shown.length) + ' more in the app.');
     html.push('<p style="font:13px sans-serif">…and ' + (n - shown.length) + ' more in the app.</p>');
+  }
+  const al = opts.already || [];
+  if (al.length) {
+    const names = al.slice(0, 8).map(function(x) {
+      const who = (Array.isArray(x.e.a) ? x.e.a : [x.e.a]).filter(Boolean)[0] || x.e.v;
+      return who + ' (' + followDigestDayLabel_(x.e.d).replace(/^\w+ /, '') + ', ' + x.what.join(', ') + ')';
+    }).join('; ') + (al.length > 8 ? '; …' : '');
+    lines.push('', 'Already sent as push alerts: ' + names + '.');
+    html.push('<p style="font:12px sans-serif;color:#777;margin-top:16px">Already sent as push alerts: ' + followDigestEsc_(names) + '.</p>');
   }
   const foot = 'Open Bay Shows: ' + FOLLOW_DIGEST_APP_URL + '\nManage follows: ♥ Following in the app. Turn this off: Script Property FOLLOW_DIGEST_OFF = 1' +
     (nt ? ' (ticket changes only: TICKET_ALERTS_OFF = 1).' : '.');
@@ -279,12 +324,18 @@ function sendFollowDigestAfterBuild_(events, buildStartMs) {
       Logger.log('followDigest: ' + (state ? 'already ran today' : 'first run; cutoff set to ' + plan.next.at));
       return;
     }
-    const picked = follows ? followDigestPick_(events, follows, plan.since, today) : [];
-    const tickets = tixOn ? ticketDigestPick_(events, follows, starred, plan.since, today) : [];
+    let picked = follows ? followDigestPick_(events, follows, plan.since, today) : [];
+    let tickets = tixOn ? ticketDigestPick_(events, follows, starred, plan.since, today) : [];
+    let already = [];
+    if (!props.getProperty('FOLLOW_DIGEST_KEEP_PUSHED')) {
+      const t = digestTrimPushed_(picked, tickets, readPushSentLog_());
+      picked = t.picked; tickets = t.tickets; already = t.already;
+      if (already.length) Logger.log('followDigest: left out ' + already.length + ' show(s) already sent as push alerts');
+    }
     if (picked.length || tickets.length) {
       const to = buildHealthRecipient_();
       if (!to) { Logger.log('followDigest: no recipient'); return; }
-      const mail = followDigestMail_(picked, { tickets: tickets });
+      const mail = followDigestMail_(picked, { tickets: tickets, already: already });
       MailApp.sendEmail({ to: to, subject: mail.subject, body: mail.body, htmlBody: mail.htmlBody, name: 'Bay Shows' });
       Logger.log('followDigest: emailed ' + to + ': ' + mail.subject);
     } else {

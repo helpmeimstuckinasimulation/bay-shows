@@ -1,5 +1,10 @@
 /**
- * bay_shows_builder.gs  v2.47
+ * bay_shows_builder.gs  v2.48
+ *
+ * CHANGES IN v2.48:
+ *   - The daily digest leaves out shows already sent as their own push alert
+ *     (same change, same timestamp; PUSH_SENT_LOG), with one "Already sent as
+ *     alerts" line. Pushes now run before the digest. Off: FOLLOW_DIGEST_KEEP_PUSHED = 1.
  *
  * CHANGES IN v2.47:
  *   - Push alerts honor the app's per-kind choices (♥ Following > Push alerts:
@@ -235,7 +240,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.47';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.48';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1334,11 +1339,12 @@ function buildBayShows() {
   };
   checkBuildHealth_(healthCounts);
 
-  // 11c. Daily follow digest email (v2.35, Digest.js). Never throws.
-  sendFollowDigestAfterBuild_(future, buildStartMs);
-
-  // 11c'. Push alerts for followed artists' new shows (v2.45, Push.js). Never throws.
+  // 11c. Push alerts (v2.45, Push.js). Never throws. Before the digest (v2.48),
+  //      so the digest can leave out what was just pushed.
   sendPushAlertsAfterBuild_(future, buildStartMs);
+
+  // 11c'. Daily follow digest email (v2.35, Digest.js). Never throws.
+  sendFollowDigestAfterBuild_(future, buildStartMs);
 
   // 11d. Shadow log of the unapplied "same venue, same time, no shared names"
   //      duplicate rule (v2.40, DedupeShadow.js). Merges nothing. Never throws.
