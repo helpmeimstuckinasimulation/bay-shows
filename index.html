@@ -65,7 +65,7 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.27
+// BAY SHOWS PWA  v19.28
 //
 // Changes vs v19.26:
 //   - Artist pages: "Open Spotify in desktop app" checkbox (desktop only,
@@ -2817,7 +2817,10 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex,
       React.createElement(FollowButtons, { kind: 'a', name: artistName, follows, onSetFollow }),
       (() => {
         const src = artistEvents[0] || {};
-        const genreBadges = (Array.isArray(src.g) ? src.g : [src.g])
+        // The artist's own genre from the lookup (feed v2.50+ artistLinks `g`)
+        // beats the genre of its first show, which may be the headliner's.
+        const ownG = typeof mbLinks.g === 'string' && mbLinks.g ? [mbLinks.g] : null;
+        const genreBadges = (ownG || (Array.isArray(src.g) ? src.g : [src.g]))
           .filter(gRaw => gRaw && typeof gRaw === 'string' && gRaw.trim() && (() => { const k = resolveGenre(gRaw); return k !== 'other' && GENRE_KEYS_SET.has(k); })())
           .map(gRaw => ({ key: resolveGenre(gRaw), ...GENRES[resolveGenre(gRaw)] }))
           .filter((item, idx, arr) => arr.findIndex(x => x.key === item.key) === idx);

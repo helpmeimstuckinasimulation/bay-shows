@@ -18,6 +18,15 @@ API keys are read from **Script Properties** (Project Settings > Script properti
 | `TM_API_KEY` | Ticketmaster Discovery |
 | `SG_API_KEY` | SeatGeek (`client_id`) |
 | `LASTFM_API_KEY` | Last.fm artist tags |
+| `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | Optional (v2.50): Spotify artist search for missing Spotify links (`ArtistLookup.js`) |
+
+Spotify (v2.50): a Personal-tier Web API app (the owner needs Spotify Premium,
+or every call returns 403). Client Credentials only, public data, `GET /search`
+from the Personal OpenAPI spec. The dashboard asks for a redirect URI it never
+uses here: `http://127.0.0.1:8080/callback`. A 429 with reason `QUOTA_EXCEEDED`
+pauses Spotify for 24 h (`SPOTIFY_PAUSED_UNTIL`, delete it to resume sooner);
+a 403 stops Spotify for that run and logs the likely cause. Only the artist URL
+and the date checked are cached.
 
 Optional: `ALERT_EMAIL` (recipient for build health alerts; defaults to the
 account the build runs as).
