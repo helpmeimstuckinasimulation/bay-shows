@@ -1,0 +1,332 @@
+'use strict';
+// Artist lookup accuracy (Apps Script v2.50, ArtistLookup.js + mbLookup /
+// inferGenres / buildArtistLinksMap in Code.js). Cases come from the
+// 2026-12-08 audit of the live feed.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { loadScript, plain } = require('./harness');
+
+function setup(props) {
+  const ctx = loadScript({ now: '2026-12-08T20:00:00Z', scriptProperties: props || {} });
+  ctx.Utilities.sleep = () => {};
+  ctx.Utilities.base64Encode = (s) => Buffer.from(String(s)).toString('base64');
+  return ctx;
+}
+
+// Fake UrlFetchApp: routes(url, opts) -> {code, body, headers}. Records calls.
+function fakeFetch(ctx, routes) {
+  const calls = [];
+  ctx.UrlFetchApp = {
+    fetch(url, opts) {
+      calls.push(url);
+      const r = routes(url, opts || {}, calls.length) || { code: 404, body: '{}' };
+      const body = typeof r.body === 'string' ? r.body : JSON.stringify(r.body || {});
+      return { getResponseCode: () => r.code, getContentText: () => body, getHeaders: () => r.headers || {} };
+    },
+  };
+  return calls;
+}
+
+const MBID = (n) => String(n).padStart(8, '0') + '-0000-0000-0000-000000000000';
+
+test('match keys fold "the", punctuation, accents and &', () => {
+  const s = setup();
+  assert.equal(s.artistMatchKey_('The Wind-Ups'), s.artistMatchKey_('Wind Ups'));
+  assert.equal(s.artistMatchKey_('Chin Chins'), s.artistMatchKey_('The Chin Chins'));
+  assert.equal(s.artistMatchKey_('Fleetwood Macramé'), s.artistMatchKey_('Fleetwood Macrame'));
+  assert.equal(s.artistMatchKey_('Simon & Garfunkel'), s.artistMatchKey_('Simon and Garfunkel'));
+  assert.notEqual(s.artistMatchKey_('Big'), s.artistMatchKey_('Big Country'));
+});
+
+test('event titles and whole bills are not looked up; real band names are', () => {
+  const s = setup();
+  for (const t of ['Italo Frisco w/Nino MSK', 'Open To Close with Axel Boman', 'BFF.FM presents: System Exclusive',
+    'Zaarg b2b Dripit', 'Listen | Envelop SF', 'GOODBYE 55: Harjo', 'Jus Dance ft Mr. V', 'r', '+',
+    'MAXIMUM INTERVENTION DANCE PARTY', 'THE EDGETONE RECORDS INDEPENDENT MUSIC SHOWCASE',
+    'The 2026 GIBBSMO Holiday Craptacular!  Doors 6:30  Show 7:30  $20']) {
+    assert.equal(s.looksLikeEventTitle_(t), true, t);
+  }
+  for (const t of ['Three Dog Night', 'Night Moves', 'Death Valley Girls', 'Sister Nancy & The Steady Rock Band',
+    'Party Dozen', 'The Tour Guides', 'AG', 'Medeski, Martin & Wood', 'DJ Shadow', 'They Might Be Giants']) {
+    assert.equal(s.looksLikeEventTitle_(t), false, t);
+  }
+});
+
+test('genre tags map by whole words, never by substring', () => {
+  const s = setup();
+  const b = (t) => s.tagToBucket_(t);
+  // The audit's wrong mappings now map to nothing.
+  for (const t of ['american', 'dance', 'uk', 'garage', 'r', 'son', 'tech', 'seen live', 'female vocalists']) {
+    assert.equal(b(t), null, t);
+  }
+  assert.equal(b('garage rock'), 'Rock');
+  assert.equal(b('indie pop'), 'Indie/Alt');
+  assert.equal(b('alternative rock'), 'Indie/Alt');
+  assert.equal(b('folk punk'), 'Punk/HC');
+  assert.equal(b('dance-punk'), 'Punk/HC');
+  assert.equal(b('dark ambient'), 'Ambient/Classical');
+  assert.equal(b('hip-hop'), 'Hip-Hop/R&B');
+  assert.equal(b('rap'), 'Hip-Hop/R&B');
+  assert.equal(b('country'), 'Folk/Americana');
+  assert.equal(b('minimal wave'), 'Electronic/Synth');
+  assert.equal(b('deep tech house'), 'House');
+  assert.equal(b('comedy'), 'Comedy');
+  // Votes still weigh tag counts: an "american" tag no longer adds Folk.
+  assert.equal(s.tagsToGenre([{ name: 'american', count: 9 }, { name: 'punk', count: 2 }]), 'Punk/HC');
+});
+
+test('MusicBrainz candidate needs the same name; locals win ties', () => {
+  const s = setup();
+  // Quoted search scores names CONTAINING the query 100: no longer accepted.
+  assert.equal(s.mbPickCandidate_('Big', [{ id: MBID(1), name: 'Big Country', score: 100, country: 'GB' }], 85), null);
+  assert.equal(s.mbPickCandidate_('r', [{ id: MBID(2), name: 'George R. R. Martin', score: 100 }], 85), null);
+  assert.equal(s.mbPickCandidate_('Bombshell', [{ id: MBID(3), name: 'Bombshell Rocks', score: 100 }], 85), null);
+  const wind = s.mbPickCandidate_('Wind-Ups', [
+    { id: MBID(4), name: 'The Wind Ups', score: 100, country: 'US', area: { name: 'Houston' } },
+    { id: MBID(5), name: 'The Wind-Ups', score: 100, disambiguation: 'New Zealand', country: 'NZ' },
+    { id: MBID(6), name: 'The Wind-Ups', score: 100, disambiguation: 'Northern California Power pop / Punk band', area: { name: 'Chico' }, country: 'US' },
+  ], 85);
+  assert.equal(wind.artist.id, MBID(6));
+  assert.equal(wind.conf, 'tie');
+  const alias = s.mbPickCandidate_('MMW', [{ id: MBID(7), name: 'Medeski, Martin & Wood', score: 95, aliases: [{ name: 'MMW' }] }], 85);
+  assert.equal(alias.artist.id, MBID(7));
+  assert.equal(alias.conf, 'exact');
+  assert.equal(s.mbPickCandidate_('Chin Chins', [{ id: MBID(8), name: 'The Chin Chins', score: 100 }], 85).artist.id, MBID(8));
+});
+
+test('mbLookup retries MB 503s and keeps links it fetched', () => {
+  const s = setup();
+  let searchHits = 0;
+  const calls = fakeFetch(s, (url) => {
+    if (url.includes('/artist/?')) {
+      searchHits++;
+      if (searchHits < 3) return { code: 503 };
+      return { code: 200, body: { artists: [
+        { id: MBID(1), name: 'Empress Of', score: 100, country: 'US', tags: [{ name: 'synthpop', count: 3 }] }] } };
+    }
+    if (url.includes(MBID(1) + '?')) return { code: 200, body: { relations: [
+      { 'target-type': 'url', type: 'free streaming', url: { resource: 'https://open.spotify.com/artist/abc' } },
+      { 'target-type': 'url', type: 'bandcamp', url: { resource: 'https://empressof.bandcamp.com/' } }] } };
+  });
+  const r = s.mbLookup('Empress Of');
+  assert.equal(r.mbid, MBID(1));
+  assert.equal(r.links.spotify, 'https://open.spotify.com/artist/abc');
+  assert.equal(r.links.bandcamp, 'https://empressof.bandcamp.com/');
+  assert.equal(r.rp, false);
+  assert.equal(calls.filter((u) => u.includes('/artist/?')).length, 3);
+});
+
+test('mbLookup: links fetch that never lands is flagged for the next run, not dropped', () => {
+  const s = setup();
+  fakeFetch(s, (url) => {
+    if (url.includes('/artist/?')) return { code: 200, body: { artists: [{ id: MBID(2), name: 'GRiZ', score: 100 }] } };
+    return { code: 503 };
+  });
+  const r = s.mbLookup('Griz');
+  assert.equal(r.rp, true);
+  const e = s.mbCacheEntryFromResult_(r, '2026-12-08');
+  assert.equal(e.rp, 1);
+  assert.equal(e.v, 2);
+  assert.equal(s.mbNeedsRelink_(e), true);
+  // Pre-v2.50 entries are rechecked first (the match may be wrong), not relinked blind.
+  const old = { tags: [{ name: 'edm', count: 1 }], links: { musicbrainz: 'https://musicbrainz.org/artist/' + MBID(2) }, ts: '2026-10-01' };
+  assert.equal(s.mbNeedsRelink_(old), false);
+  assert.equal(s.mbHasOnlyMbLinks_(old), true);
+  assert.equal(s.mbHasOnlyMbLinks_({ links: { musicbrainz: 'm', homepage: 'https://x' } }), false);
+});
+
+test('mbLookup: MB down entirely means transient (not cached as a miss); titles are skipped', () => {
+  const s = setup();
+  const calls = fakeFetch(s, () => ({ code: 503 }));
+  assert.equal(s.mbLookup('Tove Lo').transient, true);
+  assert.equal(s.mbLookup('Italo Frisco w/Nino MSK').skip, true);
+  assert.equal(calls.length, 4, 'one search, three retries, nothing for the title');
+});
+
+test('Last.fm autocorrect to a different artist is rejected', () => {
+  const s = setup({ LASTFM_API_KEY: 'k' });
+  let name = 'Knives Out';
+  fakeFetch(s, () => ({ code: 200, body: { artist: { name, url: 'https://www.last.fm/music/x', tags: { tag: [{ name: 'rock' }] } } } }));
+  assert.equal(s.lastfmLookup('Knives'), null);
+  name = 'Knives';
+  assert.equal(s.lastfmLookup('Knives').tags[0].name, 'rock');
+});
+
+function spotifyRoutes(searchReply) {
+  return (url) => {
+    if (url.includes('accounts.spotify.com')) return { code: 200, body: { access_token: 'tok', expires_in: 3600 } };
+    if (url.includes('api.spotify.com/v1/search')) return searchReply(url);
+  };
+}
+
+test('Spotify: off without a key', () => {
+  const s = setup();
+  const calls = fakeFetch(s, () => ({ code: 500 }));
+  assert.equal(s.spotifySearchArtist_('Xander Hayden').status, 'stopped');
+  assert.equal(calls.length, 0);
+});
+
+test('Spotify: one exact-name artist is linked; two are ambiguous and skipped', () => {
+  const s = setup({ SPOTIFY_CLIENT_ID: 'id', SPOTIFY_CLIENT_SECRET: 'secret' });
+  fakeFetch(s, spotifyRoutes((url) => {
+    if (url.includes('Xander')) return { code: 200, body: { artists: { items: [
+      { id: 'x1', name: 'Xander Hayden', external_urls: { spotify: 'https://open.spotify.com/artist/x1' } },
+      { id: 'h1', name: 'Hayden' }] } } };
+    return { code: 200, body: { artists: { items: [{ id: 'w1', name: 'The Wind Ups' }, { id: 'w2', name: 'the Wind-Ups' }] } } };
+  }));
+  assert.deepEqual(plain(s.spotifySearchArtist_('Xander Hayden')), { status: 'found', url: 'https://open.spotify.com/artist/x1' });
+  assert.deepEqual(plain(s.spotifySearchArtist_('Wind-Ups')), { status: 'ambiguous', n: 2 });
+  const e = { tags: [], links: {}, ts: '2026-12-01' };
+  assert.equal(s.spotifyEnrichEntry_(e, 'Xander Hayden', '2026-12-08'), true);
+  assert.equal(e.links.spotify, 'https://open.spotify.com/artist/x1');
+  assert.equal(e.spAt, '2026-12-08');
+  // Checked recently: no new request.
+  const e2 = { tags: [], links: {}, spAt: '2026-12-01' };
+  assert.equal(s.spotifyEnrichEntry_(e2, 'Wind-Ups', '2026-12-08'), false);
+});
+
+test('Spotify: 429 QUOTA_EXCEEDED stops with no retry and pauses 24 h', () => {
+  const props = { SPOTIFY_CLIENT_ID: 'id', SPOTIFY_CLIENT_SECRET: 'secret' };
+  const s = setup(props);
+  const calls = fakeFetch(s, spotifyRoutes(() => ({ code: 429, body: { error: { status: 429 }, reason: 'QUOTA_EXCEEDED' } })));
+  assert.equal(s.spotifySearchArtist_('Anyone').status, 'stopped');
+  assert.equal(calls.filter((u) => u.includes('/v1/search')).length, 1);
+  const until = Number(s.PropertiesService.getScriptProperties().getProperty('SPOTIFY_PAUSED_UNTIL'));
+  assert.ok(until > new Date('2026-12-08T20:00:00Z').getTime() + 23 * 3600 * 1000);
+  // Later calls in the run make no requests.
+  assert.equal(s.spotifySearchArtist_('Someone Else').status, 'stopped');
+  assert.equal(calls.filter((u) => u.includes('/v1/search')).length, 1);
+});
+
+test('Spotify: other 429s wait Retry-After and retry; 403 stops the run', () => {
+  const s = setup({ SPOTIFY_CLIENT_ID: 'id', SPOTIFY_CLIENT_SECRET: 'secret' });
+  const slept = [];
+  s.Utilities.sleep = (ms) => slept.push(ms);
+  let n = 0;
+  fakeFetch(s, spotifyRoutes(() => (++n === 1
+    ? { code: 429, headers: { 'Retry-After': '3' }, body: { error: { status: 429 } } }
+    : { code: 200, body: { artists: { items: [{ id: 'a', name: 'Dutch Interior' }] } } })));
+  assert.equal(s.spotifySearchArtist_('Dutch Interior').status, 'found');
+  assert.ok(slept.includes(3000));
+
+  const s2 = setup({ SPOTIFY_CLIENT_ID: 'id', SPOTIFY_CLIENT_SECRET: 'secret' });
+  const calls = fakeFetch(s2, spotifyRoutes(() => ({ code: 403, body: { error: { status: 403 } } })));
+  assert.equal(s2.spotifySearchArtist_('A').status, 'stopped');
+  assert.equal(s2.spotifySearchArtist_('B').status, 'stopped');
+  assert.equal(calls.filter((u) => u.includes('/v1/search')).length, 1);
+  assert.ok(s2.logs.some((l) => /403/.test(l) && /Premium/.test(l)));
+});
+
+test('Spotify: an expired token is refreshed once', () => {
+  const s = setup({ SPOTIFY_CLIENT_ID: 'id', SPOTIFY_CLIENT_SECRET: 'secret' });
+  let n = 0;
+  const calls = fakeFetch(s, spotifyRoutes(() => (++n === 1 ? { code: 401 } : { code: 200, body: { artists: { items: [] } } })));
+  assert.equal(s.spotifySearchArtist_('Nobody Here').status, 'none');
+  assert.equal(calls.filter((u) => u.includes('accounts.spotify.com')).length, 2);
+});
+
+test('override links: JSON, plain URLs, or "none"', () => {
+  const s = setup();
+  assert.deepEqual(plain(s.parseOverrideLinks_('{"spotify":"https://open.spotify.com/artist/z"}')), { links: { spotify: 'https://open.spotify.com/artist/z' }, clear: false });
+  assert.deepEqual(plain(s.parseOverrideLinks_('https://open.spotify.com/artist/z, https://band.bandcamp.com/ https://band.example')),
+    { links: { spotify: 'https://open.spotify.com/artist/z', bandcamp: 'https://band.bandcamp.com/', homepage: 'https://band.example' }, clear: false });
+  assert.deepEqual(plain(s.parseOverrideLinks_('none')), { links: {}, clear: true });
+  assert.deepEqual(plain(s.mergeArtistLinks_({ musicbrainz: 'm', spotify: 'wrong' }, { links: { spotify: 'right' } })), { musicbrainz: 'm', spotify: 'right' });
+  assert.deepEqual(plain(s.mergeArtistLinks_({ musicbrainz: 'm' }, { links: {}, clearLinks: true })), {});
+});
+
+test('bill genre: headliner first, plus a genre two other acts share', () => {
+  const s = setup();
+  const cache = {
+    'dj shadow': { tags: [{ name: 'hip hop', count: 5 }, { name: 'trip hop', count: 3 }] },
+    'metal band': { tags: [{ name: 'death metal', count: 4 }] },
+    'punk one': { tags: [{ name: 'hardcore punk', count: 2 }] },
+    'punk two': { tags: [{ name: 'punk', count: 2 }] },
+  };
+  assert.deepEqual(plain(s.inferGenres([], 'Somewhere', ['DJ Shadow', 'Metal Band'], cache, {}, {}, null)), ['Hip-Hop/R&B']);
+  assert.deepEqual(plain(s.inferGenres([], 'Somewhere', ['Metal Band', 'Punk One', 'Punk Two'], cache, {}, {}, null)), ['Metal', 'Punk/HC']);
+  // Name keywords ("DJ " -> House) now come after the lookup.
+  assert.deepEqual(plain(s.inferGenres([], 'Somewhere', ['DJ Unknown'], cache, {}, {}, null)), ['House']);
+  // Source tags still win, by whole words.
+  assert.deepEqual(plain(s.inferGenres(['uk garage'], 'Somewhere', ['DJ Shadow'], cache, {}, {}, null)), ['Bass Music']);
+  assert.deepEqual(plain(s.inferGenres(['american'], 'Somewhere', ['Metal Band'], cache, {}, {}, null)), ['Metal']);
+});
+
+test('venue registry genre is the last fallback', () => {
+  const s = setup();
+  const registry = { 'bottom of the hill': { genre: 'Indie/Alt', regionOverride: 'SF', location: null, website: null, display: null } };
+  assert.deepEqual(plain(s.inferGenres([], 'Bottom of the Hill', ['Nobody Known'], {}, registry, {}, null)), ['Indie/Alt']);
+  assert.deepEqual(plain(s.inferGenres([], 'Bottom of the Hill', ['Punk Two'], { 'punk two': { tags: [{ name: 'punk', count: 1 }] } }, registry, {}, null)), ['Punk/HC']);
+});
+
+test('feed artist links carry override links and each artist\'s own genre', () => {
+  const s = setup();
+  const cache = {
+    'cursive': { tags: [{ name: 'emo', count: 3 }, { name: 'indie rock', count: 2 }], links: { musicbrainz: 'https://musicbrainz.org/artist/' + MBID(9) } },
+    'big': { tags: [{ name: 'new wave', count: 3 }], links: { musicbrainz: 'https://musicbrainz.org/artist/' + MBID(1) } },
+  };
+  const overrides = { artists: {
+    'big': { tags: [], genre: 'Punk/HC', links: {}, clearLinks: true },
+    'protoje': { tags: ['reggae'], genre: 'Reggae/Ska', links: { spotify: 'https://open.spotify.com/artist/p' } },
+  }, venues: {} };
+  const events = [{ a: ['Cursive', 'Big'] }, { a: ['Protoje'] }, { a: ['Nobody'] }];
+  const map = plain(s.buildArtistLinksMap(cache, events, overrides, null));
+  assert.equal(map.cursive.g, 'Punk/HC');
+  assert.equal(map.cursive.musicbrainz, 'https://musicbrainz.org/artist/' + MBID(9));
+  assert.deepEqual(map.big, { g: 'Punk/HC' });
+  assert.deepEqual(map.protoje, { spotify: 'https://open.spotify.com/artist/p', g: 'Reggae/Ska' });
+  assert.equal(map.nobody, undefined);
+  const v2 = plain(s.buildArtistLinksV2_(map, 't'));
+  assert.equal(v2.artistLinks.cursive.g, 'Punk/HC');
+  assert.equal(v2.artistLinks.protoje.spotify, 'p');
+});
+
+test('backfill: looks up new artists, relinks, rechecks old matches, skips titles, then Spotify', () => {
+  const s = setup({ SPOTIFY_CLIENT_ID: 'id', SPOTIFY_CLIENT_SECRET: 'secret' });
+  const oldBig = { tags: [{ name: 'new wave', count: 5 }], links: { musicbrainz: 'https://musicbrainz.org/artist/' + MBID(1) }, ts: '2026-11-20', score: 100, manual: false };
+  const oldGriz = { tags: [{ name: 'edm', count: 2 }], links: { musicbrainz: 'https://musicbrainz.org/artist/' + MBID(2) }, ts: '2026-11-20', score: 100, manual: false };
+  const oldCursive = { tags: [{ name: 'emo', count: 2 }], links: { musicbrainz: 'https://musicbrainz.org/artist/' + MBID(3), homepage: 'https://cursive.example' }, ts: '2026-11-20', score: 100, manual: false };
+  const manual = { tags: [{ name: 'reggae', count: 1 }], links: {}, ts: '2026-01-01', manual: true };
+  const cache = { big: oldBig, griz: oldGriz, cursive: oldCursive, protoje: manual };
+  let saved = null;
+  s.loadMbCache = () => cache;
+  s.saveMbCache = (c) => { saved = c; };
+  s.fetchListRaw = () => [{ bands: ['Big', 'Griz', 'Cursive', 'Protoje', 'Xander Hayden', 'Italo Frisco w/Nino MSK'] }];
+  s.fetchUrl = () => '';
+  s.fetchEventim = () => [];
+  s.fetchDice = () => [];
+  s.ebApplyDjFlags = () => {};
+  const calls = fakeFetch(s, (url) => {
+    if (url.includes('accounts.spotify.com')) return { code: 200, body: { access_token: 't', expires_in: 3600 } };
+    if (url.includes('api.spotify.com')) {
+      if (url.includes('Xander')) return { code: 200, body: { artists: { items: [{ id: 'x1', name: 'Xander Hayden', external_urls: { spotify: 'https://open.spotify.com/artist/x1' } }] } } };
+      return { code: 200, body: { artists: { items: [] } } };
+    }
+    if (url.includes('/artist/?')) {
+      if (url.includes('Big')) return { code: 200, body: { artists: [{ id: MBID(1), name: 'Big Country', score: 100 }] } };
+      if (url.includes('Griz')) return { code: 200, body: { artists: [{ id: MBID(2), name: 'GRiZ', score: 100 }] } };
+      if (url.includes('Cursive')) return { code: 200, body: { artists: [{ id: MBID(3), name: 'Cursive', score: 100, country: 'US' }] } };
+      return { code: 200, body: { artists: [] } };
+    }
+    if (url.includes(MBID(2) + '?')) return { code: 200, body: { relations: [{ 'target-type': 'url', type: 'free streaming', url: { resource: 'https://open.spotify.com/artist/griz' } }] } };
+    return { code: 404 };
+  });
+  s.backfillMusicBrainz();
+  assert.ok(saved, 'cache saved');
+  // New artist: no MB match, Spotify finds it.
+  assert.equal(saved['xander hayden'].links.spotify, 'https://open.spotify.com/artist/x1');
+  assert.equal(saved['xander hayden'].v, 2);
+  // Rechecked + relinked: MB match kept, Spotify link from url-rels.
+  assert.equal(saved.griz.links.spotify, 'https://open.spotify.com/artist/griz');
+  assert.deepEqual(plain(saved.griz.tags), [{ name: 'edm', count: 2 }]);
+  // Recheck: Big Country no longer accepted for "Big".
+  assert.equal(saved.big.mbid, undefined);
+  assert.equal((saved.big.links || {}).musicbrainz, undefined);
+  // Recheck: same winner, entry kept and marked.
+  assert.equal(saved.cursive.v, 2);
+  assert.equal(saved.cursive.links.homepage, 'https://cursive.example');
+  // Manual entries untouched; the event title was never searched.
+  assert.equal(saved.protoje, manual);
+  assert.ok(!calls.some((u) => /Italo|Frisco/.test(decodeURIComponent(u))));
+  assert.ok(s.logs.some((l) => /recheck: "Big" no longer matches/.test(l)));
+});

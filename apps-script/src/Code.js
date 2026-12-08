@@ -1,5 +1,23 @@
 /**
- * bay_shows_builder.gs  v2.49
+ * bay_shows_builder.gs  v2.50
+ *
+ * CHANGES IN v2.50 (artist lookup accuracy; ArtistLookup.js):
+ *   - MusicBrainz: 503s retried with backoff; a failed links fetch is retried on
+ *     the next backfill (was dropped for 90 days). Matches need the same name
+ *     (or an MB alias); same-name artists prefer Bay Area/California/US. Event
+ *     titles ("X w/ Y", "presents:", b2b) are not looked up. Entries from before
+ *     v2.50 are rechecked (search only; replaced if another artist wins).
+ *     Last.fm autocorrect must keep the name.
+ *   - Optional Spotify search (Script Properties SPOTIFY_CLIENT_ID and
+ *     SPOTIFY_CLIENT_SECRET) adds a Spotify link when exactly one artist on
+ *     Spotify has the name. QUOTA_EXCEEDED pauses it 24 h; 403 stops the run.
+ *   - Genres: tags map by whole words (no more "american" -> Folk, "uk" ->
+ *     Bass Music); a bill takes the headliner's genre plus any genre two acts
+ *     share (was every act's); lookup tags now beat name keywords; venue
+ *     registry genre is the last fallback. Feed artistLinks carry each artist's
+ *     own genre as `g` for the artist page.
+ *   - bay_shows_overrides > Artists column D links are used (JSON, plain URLs,
+ *     or "none" to hide wrong-artist links). Rows match accented names.
  *
  * CHANGES IN v2.49:
  *   - Eventbrite shows away from the organizer's home venue get Eventbrite's own
@@ -245,7 +263,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.49';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.50';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -583,6 +601,11 @@ const SG2G = {
   'folk':'Folk/Americana','bluegrass':'Folk/Americana','americana':'Folk/Americana',
   'singer-songwriter':'Folk/Americana','jam':'Folk/Americana',
   'rock':'Rock','electronic rock':'Rock','nerdcore':'Rock',
+  // v2.50: common MusicBrainz/Last.fm genres that matched nothing (or the
+  // wrong bucket by substring) before.
+  'rap':'Hip-Hop/R&B','country':'Folk/Americana','alt country':'Folk/Americana',
+  'minimal wave':'Electronic/Synth','cold wave':'Electronic/Synth',
+  'comedy':'Comedy','stand up comedy':'Comedy',
 };
 
 // ─── Tier 2: Artist name keyword heuristics ───────────────────────────────────
@@ -973,7 +996,7 @@ function styleHeader(sheet,numCols){var r=sheet.getRange(1,1,1,numCols);r.setBac
 
 function setupOverridesSheet(){const folder=DriveApp.getFolderById(FOLDER_ID);const iter=folder.getFilesByName(OVERRIDES_SHEET_NAME);var ss;if(iter.hasNext()){ss=SpreadsheetApp.openById(iter.next().getId());}else{ss=SpreadsheetApp.create(OVERRIDES_SHEET_NAME);const file=DriveApp.getFileById(ss.getId());folder.addFile(file);try{DriveApp.getRootFolder().removeFile(file);}catch(e){}}var artistSheet=ss.getSheets()[0];artistSheet.setName('Artists');var ah=['Artist Name','Tags (comma-separated)','Top-Level Genre','Links (JSON)','Notes'];artistSheet.getRange(1,1,1,ah.length).setValues([ah]);styleHeader(artistSheet,ah.length);[220,280,160,280,200].forEach(function(w,i){artistSheet.setColumnWidth(i+1,w);});var validGenres=Object.values(SG2G).filter(function(v,i,a){return a.indexOf(v)===i;}).sort();artistSheet.getRange(2,3,500,1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(validGenres,true).setAllowInvalid(true).build());var venueSheet=ss.getSheetByName('Venues')||ss.insertSheet('Venues');var vh=['Venue Name','Genre','Region Override','Notes'];venueSheet.getRange(1,1,1,vh.length).setValues([vh]);styleHeader(venueSheet,vh.length);[240,160,180,260].forEach(function(w,i){venueSheet.setColumnWidth(i+1,w);});venueSheet.getRange(2,2,500,1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(validGenres,true).setAllowInvalid(true).build());venueSheet.getRange(2,3,500,1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(validRegions(),true).setAllowInvalid(false).build());Logger.log('setupOverridesSheet complete: '+ss.getUrl());}
 
-function loadOverrides(){var overrides={artists:{},venues:{}};const folder=DriveApp.getFolderById(FOLDER_ID);const iter=folder.getFilesByName(OVERRIDES_SHEET_NAME);if(!iter.hasNext())return overrides;const ss=SpreadsheetApp.openById(iter.next().getId());try{var aSheet=ss.getSheetByName('Artists');if(aSheet){var aData=aSheet.getDataRange().getValues();for(var i=1;i<aData.length;i++){var name=String(aData[i][0]||'').trim().toLowerCase();if(!name)continue;var tags=String(aData[i][1]||'').split(',').map(function(t){return t.trim();}).filter(Boolean);var genre=String(aData[i][2]||'').trim();var linksRaw=String(aData[i][3]||'').trim();var links={};if(linksRaw){try{links=JSON.parse(linksRaw);}catch(e){}}overrides.artists[name]={tags:tags,genre:genre,links:links};}}}catch(e){Logger.log('Error loading artist overrides: '+e);}try{var vSheet=ss.getSheetByName('Venues');if(vSheet){var vData=vSheet.getDataRange().getValues();for(var i=1;i<vData.length;i++){var vname=String(vData[i][0]||'').trim().toLowerCase();if(!vname)continue;overrides.venues[vname]={genre:String(vData[i][1]||'').trim(),regionOverride:String(vData[i][2]||'').trim()||null};}}}catch(e){Logger.log('Error loading venue overrides: '+e);}Logger.log('Loaded overrides: '+Object.keys(overrides.artists).length+' artists, '+Object.keys(overrides.venues).length+' venues');return overrides;}
+function loadOverrides(){var overrides={artists:{},venues:{}};const folder=DriveApp.getFolderById(FOLDER_ID);const iter=folder.getFilesByName(OVERRIDES_SHEET_NAME);if(!iter.hasNext())return overrides;const ss=SpreadsheetApp.openById(iter.next().getId());try{var aSheet=ss.getSheetByName('Artists');if(aSheet){var aData=aSheet.getDataRange().getValues();for(var i=1;i<aData.length;i++){var name=artistCacheKey(String(aData[i][0]||''));if(!name)continue;var tags=String(aData[i][1]||'').split(',').map(function(t){return t.trim();}).filter(Boolean);var genre=String(aData[i][2]||'').trim();var pl=parseOverrideLinks_(aData[i][3]);overrides.artists[name]={tags:tags,genre:genre,links:pl.links,clearLinks:pl.clear};}}}catch(e){Logger.log('Error loading artist overrides: '+e);}try{var vSheet=ss.getSheetByName('Venues');if(vSheet){var vData=vSheet.getDataRange().getValues();for(var i=1;i<vData.length;i++){var vname=String(vData[i][0]||'').trim().toLowerCase();if(!vname)continue;overrides.venues[vname]={genre:String(vData[i][1]||'').trim(),regionOverride:String(vData[i][2]||'').trim()||null};}}}catch(e){Logger.log('Error loading venue overrides: '+e);}Logger.log('Loaded overrides: '+Object.keys(overrides.artists).length+' artists, '+Object.keys(overrides.venues).length+' venues');return overrides;}
 
 function setupTaxonomySheet(){const folder=DriveApp.getFolderById(FOLDER_ID);const iter=folder.getFilesByName(TAXONOMY_SHEET_NAME);var ss;if(iter.hasNext()){ss=SpreadsheetApp.openById(iter.next().getId());}else{ss=SpreadsheetApp.create(TAXONOMY_SHEET_NAME);const file=DriveApp.getFileById(ss.getId());folder.addFile(file);try{DriveApp.getRootFolder().removeFile(file);}catch(e){}}var sheet=ss.getSheets()[0];sheet.setName('Taxonomy');var headers=['Subgenre Tag','Top-Level Genre','Source','Notes'];sheet.getRange(1,1,1,headers.length).setValues([headers]);styleHeader(sheet,headers.length);sheet.setFrozenRows(1);[220,180,100,260].forEach(function(w,i){sheet.setColumnWidth(i+1,w);});var existingTags={};var lastRow=sheet.getLastRow();if(lastRow>1){var existing=sheet.getRange(2,1,lastRow-1,1).getValues();existing.forEach(function(r){if(r[0])existingTags[String(r[0]).toLowerCase().trim()]=true;});}var rows=[];Object.keys(SG2G).forEach(function(tag){if(!existingTags[tag])rows.push([tag,SG2G[tag],'sg2g','']);});try{var cacheText=readJsonFile(MB_CACHE_DOC_NAME);if(cacheText){var cache=JSON.parse(cacheText);Object.values(cache).forEach(function(entry){(entry.tags||[]).forEach(function(t){var name=typeof t==='object'?t.name:t;if(!name)return;var k=name.toLowerCase().trim();if(!SG2G[k]&&!existingTags[k]){rows.push([k,'','mb_cache','Seen in MB data']);existingTags[k]=true;}});});}}catch(e){}if(rows.length>0)sheet.getRange(lastRow+1,1,rows.length,4).setValues(rows);var validGenres=Object.values(SG2G).filter(function(v,i,a){return a.indexOf(v)===i;}).sort();sheet.getRange(2,2,Math.max(sheet.getLastRow(),500),1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(validGenres,true).setAllowInvalid(true).build());Logger.log('setupTaxonomySheet complete: '+ss.getUrl());}
 
@@ -1323,7 +1346,7 @@ function buildBayShows() {
     },
     taxonomy: taxonomyLists && taxonomyLists.tops.length ? taxonomyLists : undefined,
     regions:  regionList,
-    artistLinks: buildArtistLinksMap(mbCache, future),
+    artistLinks: buildArtistLinksMap(mbCache, future, overrides, taxonomy),
     venueAliases: venueAliases,
     events: future,
   };
@@ -1828,10 +1851,45 @@ var TAG_TO_SUBGENRE={'soul':'R&B/Soul','r&b':'R&B/Soul','rnb':'R&B/Soul','neo so
 function mbDerivedSubgenre(tags){if(!tags||!tags.length)return null;var sorted=tags.slice().sort(function(a,b){return(tagCount(b)||0)-(tagCount(a)||0);});for(var i=0;i<sorted.length;i++){var t=tagName(sorted[i]);if(!t)continue;if(TAG_TO_SUBGENRE[t])return TAG_TO_SUBGENRE[t];var keys=Object.keys(TAG_TO_SUBGENRE);for(var j=0;j<keys.length;j++){if(t.indexOf(keys[j])!==-1||keys[j].indexOf(t)!==-1)return TAG_TO_SUBGENRE[keys[j]];}}return null;}
 
 // ─── Artist links map ─────────────────────────────────────────────────────────
-function buildArtistLinksMap(mbCache,events){var activeKeys={};(events||[]).forEach(function(ev){(ev.a||[]).forEach(function(a){if(a)activeKeys[artistCacheKey(a)]=true;});});var map={};Object.keys(activeKeys).forEach(function(key){var entry=mbCache[key];if(!entry||!entry.links)return;var links=entry.links;if(!links||typeof links!=='object')return;var hasLinks=Object.keys(links).some(function(k){return links[k];});if(!hasLinks)return;map[key]=links;});Logger.log('buildArtistLinksMap: '+Object.keys(map).length+' artists with links');return map;}
+// v2.50: overrides sheet links are merged in (column D was loaded but never used),
+// and each artist carries its own genre as `g` for the artist page.
+function buildArtistLinksMap(mbCache,events,overrides,taxonomy){
+  var activeKeys={};
+  (events||[]).forEach(function(ev){(ev.a||[]).forEach(function(a){if(a&&String(a).trim())activeKeys[artistCacheKey(a)]=a;});});
+  var ovArtists=(overrides&&overrides.artists)||{},map={},withLinks=0;
+  Object.keys(activeKeys).forEach(function(key){
+    var entry=mbCache[key]||{};
+    var links=mergeArtistLinks_(entry.links&&typeof entry.links==='object'?entry.links:{},ovArtists[key]);
+    var hasLinks=Object.keys(links).length>0;
+    var g=artistOwnGenre_(activeKeys[key],mbCache,overrides,taxonomy||SG2G);
+    if(!hasLinks&&!g)return;
+    if(hasLinks)withLinks++;
+    if(g)links.g=g;
+    map[key]=links;
+  });
+  Logger.log('buildArtistLinksMap: '+withLinks+' artists with links, '+Object.keys(map).length+' entries');
+  return map;
+}
 
 // ─── Four-tier genre inference ────────────────────────────────────────────────
-function inferGenres(tags,venue,artists,mbCache,venueRegistry,overrides,taxonomy){const buckets={};var tx=taxonomy||SG2G;if(overrides&&overrides.artists&&artists&&artists.length){artists.forEach(function(artist){if(!artist)return;var ov=overrides.artists[artistCacheKey(artist)];if(!ov)return;if(ov.genre){buckets[ov.genre]=true;return;}if(ov.tags&&ov.tags.length){var g=tagsToGenreWithTaxonomy(ov.tags.map(function(t){return{name:t,count:1};}),tx);if(g)buckets[g]=true;}});}if(Object.keys(buckets).length)return Object.keys(buckets);tags.forEach(function(tag){const t=tag.toLowerCase().trim();if(tx[t]){buckets[tx[t]]=true;return;}const keys=Object.keys(tx);for(var i=0;i<keys.length;i++){if(t.indexOf(keys[i])!==-1||keys[i].indexOf(t)!==-1){buckets[tx[keys[i]]]=true;break;}}});if(Object.keys(buckets).length)return Object.keys(buckets);if(artists&&artists.length){artists.forEach(function(artist){if(!artist)return;const kg=classifyByArtistName(artist);if(kg)buckets[kg]=true;});}if(Object.keys(buckets).length)return Object.keys(buckets);if(artists&&artists.length){artists.forEach(function(artist){if(!artist)return;const entry=mbCache[artistCacheKey(artist)];if(!entry)return;var g=null;if(entry.manual&&entry.tags&&entry.tags.length)g=tagsToGenreWithTaxonomy(entry.tags,taxonomy||SG2G);else if(entry.tags&&entry.tags.length)g=tagsToGenre(entry.tags);if(g)buckets[g]=true;});}if(Object.keys(buckets).length)return Object.keys(buckets);if(overrides&&overrides.venues){var vl=(venue||'').toLowerCase().trim();var vov=overrides.venues[vl];if(!vov){var ovKeys=Object.keys(overrides.venues);for(var oi=0;oi<ovKeys.length;oi++){if(vl.indexOf(ovKeys[oi])!==-1){vov=overrides.venues[ovKeys[oi]];break;}}}if(vov&&vov.genre)return[vov.genre];}return[];}
+// v2.50 order: artist overrides > source tags > the acts' own genres (headliner
+// first, see billGenresFromArtists_) > name keywords > overrides Venues tab >
+// venue registry genre. Tags match whole words (tagToBucket_), no substrings.
+// Name keywords moved below the lookup: "DJ " -> House beat DJ Shadow's tags.
+function inferGenres(tags,venue,artists,mbCache,venueRegistry,overrides,taxonomy){
+  const buckets={};var tx=taxonomy||SG2G;
+  if(overrides&&overrides.artists&&artists&&artists.length){artists.forEach(function(artist){if(!artist)return;var ov=overrides.artists[artistCacheKey(artist)];if(!ov)return;if(ov.genre){buckets[ov.genre]=true;return;}if(ov.tags&&ov.tags.length){var g=tagsToGenreWithTaxonomy(ov.tags.map(function(t){return{name:t,count:1};}),tx);if(g)buckets[g]=true;}});}
+  if(Object.keys(buckets).length)return Object.keys(buckets);
+  (tags||[]).forEach(function(tag){var b=tagToBucket_(tag,tx);if(b)buckets[b]=true;});
+  if(Object.keys(buckets).length)return Object.keys(buckets);
+  var bill=billGenresFromArtists_(artists,mbCache||{},overrides,tx);
+  if(bill.length)return bill;
+  if(artists&&artists.length){artists.forEach(function(artist){if(!artist)return;const kg=classifyByArtistName(artist);if(kg)buckets[kg]=true;});}
+  if(Object.keys(buckets).length)return Object.keys(buckets);
+  if(overrides&&overrides.venues){var vl=(venue||'').toLowerCase().trim();var vov=overrides.venues[vl];if(!vov){var ovKeys=Object.keys(overrides.venues);for(var oi=0;oi<ovKeys.length;oi++){if(vl.indexOf(ovKeys[oi])!==-1){vov=overrides.venues[ovKeys[oi]];break;}}}if(vov&&vov.genre)return[vov.genre];}
+  if(venue&&venueRegistry&&typeof venueRegistryMatch_==='function'){var vh=venueRegistryMatch_(venue,venueRegistry);if(vh&&vh.entry&&vh.entry.genre)return[vh.entry.genre];}
+  return[];
+}
 
 function splitGenreTags(titleStr){const m=titleStr.match(/\)([^)]+)$/);if(!m)return[];return m[1].split(',').map(function(s){return s.trim();}).filter(Boolean);}
 
@@ -1839,7 +1897,7 @@ function splitGenreTags(titleStr){const m=titleStr.match(/\)([^)]+)$/);if(!m)ret
 var DIACRITIC_MAP={'ø':'o','Ø':'o','å':'a','Å':'a','æ':'ae','Æ':'ae','ð':'d','Ð':'d','þ':'th','Þ':'th','ß':'ss','ł':'l','Ł':'l','œ':'oe','Œ':'oe','ı':'i'};
 function artistCacheKey(name){if(!name)return'';var s=String(name).toLowerCase().trim();var mapped='';for(var i=0;i<s.length;i++){var ch=s[i];mapped+=(DIACRITIC_MAP.hasOwnProperty(ch)?DIACRITIC_MAP[ch]:ch);}if(mapped.normalize)mapped=mapped.normalize('NFD').replace(/[̀-ͯ]/g,'');return mapped;}
 
-const MB_SEARCH_BASE='https://musicbrainz.org/ws/2/artist/?fmt=json&limit=3&query=artist:';
+const MB_SEARCH_BASE='https://musicbrainz.org/ws/2/artist/?fmt=json&limit=8&query=artist:';  // v2.50: 8 (was 3) so same-name artists can be compared
 const MB_LOOKUP_BASE='https://musicbrainz.org/ws/2/artist/';
 const MB_MAX_NEW_PER_RUN=12;
 const MB_RETRY_DAYS=30;
@@ -1862,16 +1920,16 @@ function loadMbCache(){const text=readJsonFile(MB_CACHE_DOC_NAME);if(!text)retur
 function saveMbCache(cache){writeJsonFile(MB_CACHE_DOC_NAME,JSON.stringify(cache));}
 function mbNeedsLookup(entry,retryDate,refreshDate){if(!entry)return true;if(entry.manual)return false;if(!entry.tags||!entry.tags.length)return!entry.ts||entry.ts<=retryDate;return entry.ts&&entry.ts<=refreshDate;}
 
-function enrichWithMusicBrainz(appEvents,mbCache){var lookups=0;const today=formatLocalDate(new Date());const retryDate=offsetDate(-MB_RETRY_DAYS),refreshDate=offsetDate(-MB_REFRESH_DAYS);appEvents.forEach(function(ev){if(lookups>=MB_MAX_NEW_PER_RUN)return;(ev.a||[]).forEach(function(artist){if(!artist||!artist.trim()||lookups>=MB_MAX_NEW_PER_RUN)return;const key=artistCacheKey(artist),entry=mbCache[key];if(!mbNeedsLookup(entry,retryDate,refreshDate)){if(entry&&entry.tags&&entry.tags.length&&ev.g&&ev.g[0]==='Indie/Alt'){var g=tagsToGenreWithTaxonomy(entry.tags,SG2G);if(g)ev.g=[g];}return;}const result=mbLookup(artist);lookups++;mbCache[key]=result?{tags:result.tags,links:result.links||{},ts:today,score:result.score||null,manual:false,_src:result._src||undefined}:{tags:[],links:{},ts:today,score:null,manual:false};if(result&&result.tags.length&&ev.g&&ev.g[0]==='Indie/Alt'){var g=tagsToGenre(result.tags);if(g)ev.g=[g];}});});Logger.log('MB nightly: '+lookups+' lookups, cache: '+Object.keys(mbCache).length);}
+function enrichWithMusicBrainz(appEvents,mbCache){var lookups=0;const today=formatLocalDate(new Date());const retryDate=offsetDate(-MB_RETRY_DAYS),refreshDate=offsetDate(-MB_REFRESH_DAYS);appEvents.forEach(function(ev){if(lookups>=MB_MAX_NEW_PER_RUN)return;(ev.a||[]).forEach(function(artist){if(!artist||!artist.trim()||lookups>=MB_MAX_NEW_PER_RUN)return;const key=artistCacheKey(artist),entry=mbCache[key];if(!mbNeedsLookup(entry,retryDate,refreshDate)){if(entry&&entry.tags&&entry.tags.length&&ev.g&&ev.g[0]==='Indie/Alt'){var g=tagsToGenreWithTaxonomy(entry.tags,SG2G);if(g)ev.g=[g];}return;}const result=mbLookupCompat_(artist);lookups++;mbCache[key]=result?{tags:result.tags,links:result.links||{},ts:today,score:result.score||null,manual:false,_src:result._src||undefined}:{tags:[],links:{},ts:today,score:null,manual:false};if(result&&result.tags.length&&ev.g&&ev.g[0]==='Indie/Alt'){var g=tagsToGenre(result.tags);if(g)ev.g=[g];}});});Logger.log('MB nightly: '+lookups+' lookups, cache: '+Object.keys(mbCache).length);}
 
-function enrichCommunityArtists(appEvents,mbCache){var lookups=0,MAX=20,today=formatLocalDate(new Date());var retryDate=offsetDate(-MB_RETRY_DAYS),refreshDate=offsetDate(-MB_REFRESH_DAYS);appEvents.forEach(function(ev){if(!ev.community)return;if(lookups>=MAX)return;(ev.a||[]).forEach(function(artist){if(!artist||!artist.trim()||lookups>=MAX)return;var key=artistCacheKey(artist),entry=mbCache[key];if(!mbNeedsLookup(entry,retryDate,refreshDate))return;var result=mbLookup(artist);lookups++;mbCache[key]=result?{tags:result.tags,links:result.links||{},ts:today,score:result.score||null,manual:false,_src:result._src||undefined}:{tags:[],links:{},ts:today,score:null,manual:false};Logger.log('enrichCommunityArtists: "'+artist+'" — '+(result?(result.tags.length+' tags, '+Object.keys(result.links||{}).length+' links'):'no result'));});});Logger.log('enrichCommunityArtists: '+lookups+' lookups');}
+function enrichCommunityArtists(appEvents,mbCache){var lookups=0,MAX=20,today=formatLocalDate(new Date());var retryDate=offsetDate(-MB_RETRY_DAYS),refreshDate=offsetDate(-MB_REFRESH_DAYS);appEvents.forEach(function(ev){if(!ev.community)return;if(lookups>=MAX)return;(ev.a||[]).forEach(function(artist){if(!artist||!artist.trim()||lookups>=MAX)return;var key=artistCacheKey(artist),entry=mbCache[key];if(!mbNeedsLookup(entry,retryDate,refreshDate))return;var result=mbLookupCompat_(artist);lookups++;mbCache[key]=result?{tags:result.tags,links:result.links||{},ts:today,score:result.score||null,manual:false,_src:result._src||undefined}:{tags:[],links:{},ts:today,score:null,manual:false};Logger.log('enrichCommunityArtists: "'+artist+'" — '+(result?(result.tags.length+' tags, '+Object.keys(result.links||{}).length+' links'):'no result'));});});Logger.log('enrichCommunityArtists: '+lookups+' lookups');}
 
-function enrichEbArtists(appEvents,mbCache){var ebSources={};EB_ORGANIZERS.forEach(function(o){ebSources[o.source]=true;});var lookups=0,MAX=30,today=formatLocalDate(new Date());var retryDate=offsetDate(-MB_RETRY_DAYS),refreshDate=offsetDate(-MB_REFRESH_DAYS);appEvents.forEach(function(ev){if(!ebSources[ev.s])return;if(lookups>=MAX)return;(ev.a||[]).forEach(function(artist){if(!artist||!artist.trim()||lookups>=MAX)return;var key=artistCacheKey(artist),entry=mbCache[key];if(!mbNeedsLookup(entry,retryDate,refreshDate))return;var result=mbLookup(artist);lookups++;mbCache[key]=result?{tags:result.tags,links:result.links||{},ts:today,score:result.score||null,manual:false,_src:result._src||undefined}:{tags:[],links:{},ts:today,score:null,manual:false};});});Logger.log('enrichEbArtists: '+lookups+' lookups');}
+function enrichEbArtists(appEvents,mbCache){var ebSources={};EB_ORGANIZERS.forEach(function(o){ebSources[o.source]=true;});var lookups=0,MAX=30,today=formatLocalDate(new Date());var retryDate=offsetDate(-MB_RETRY_DAYS),refreshDate=offsetDate(-MB_REFRESH_DAYS);appEvents.forEach(function(ev){if(!ebSources[ev.s])return;if(lookups>=MAX)return;(ev.a||[]).forEach(function(artist){if(!artist||!artist.trim()||lookups>=MAX)return;var key=artistCacheKey(artist),entry=mbCache[key];if(!mbNeedsLookup(entry,retryDate,refreshDate))return;var result=mbLookupCompat_(artist);lookups++;mbCache[key]=result?{tags:result.tags,links:result.links||{},ts:today,score:result.score||null,manual:false,_src:result._src||undefined}:{tags:[],links:{},ts:today,score:null,manual:false};});});Logger.log('enrichEbArtists: '+lookups+' lookups');}
 
 // ─── backfillMusicBrainz (v2.22) ─────────────────────────────────────────────
 // Collects artists from ALL sources. Runs every 4 hours via setupBackfillTrigger().
 function backfillMusicBrainz() {
-  Logger.log('backfillMusicBrainz v2.22: starting');
+  Logger.log('backfillMusicBrainz v2.50: starting');
   const startMs = Date.now(), cutoffMs = MB_BACKFILL_CUTOFF * 1000;
   const today = formatLocalDate(new Date());
   const retryDate = offsetDate(-MB_RETRY_DAYS), refreshDate = offsetDate(-MB_REFRESH_DAYS);
@@ -1903,36 +1961,98 @@ function backfillMusicBrainz() {
   var diceBackfill = fetchDice();
   diceBackfill.forEach(function(ev) { addArtists(ev.bands); });
 
+  // v2.50: four kinds of work, in priority order, under one time budget:
+  //   1. lookups due (new artists, empty entries after 30 days, refresh after 90)
+  //   2. relink: MB matched but the url-rels fetch failed (503), so no links
+  //   3. recheck: entries from before v2.50, whose match had no name check;
+  //      a search-only pass keeps the entry if the same MB artist still wins
+  //   4. Spotify search for artists still without a Spotify link (optional)
+  // Event titles ("X w/ Y", "presents:") are not looked up.
+  const isTitle = {};
+  Object.keys(allArtists).forEach(function(k) { if (looksLikeEventTitle_(allArtists[k])) isTitle[k] = true; });
   const todo = Object.keys(allArtists).filter(function(k) {
-    return mbNeedsLookup(mbCache[k], retryDate, refreshDate);
+    return !isTitle[k] && mbNeedsLookup(mbCache[k], retryDate, refreshDate);
   });
-  Logger.log('backfillMusicBrainz: ' + Object.keys(allArtists).length +
-             ' total artists, ' + todo.length + ' need lookup');
+  const relink = Object.keys(allArtists).filter(function(k) {
+    return !isTitle[k] && todo.indexOf(k) === -1 && mbNeedsRelink_(mbCache[k]);
+  });
+  const recheck = Object.keys(allArtists).filter(function(k) {
+    var e = mbCache[k];
+    return !isTitle[k] && e && !e.manual && !(e.v >= ARTIST_LOOKUP_VERSION) && todo.indexOf(k) === -1 && relink.indexOf(k) === -1;
+  });
+  Logger.log('backfillMusicBrainz: ' + Object.keys(allArtists).length + ' total artists (' +
+             Object.keys(isTitle).length + ' event titles skipped), ' + todo.length + ' need lookup, ' +
+             relink.length + ' need links, ' + recheck.length + ' to recheck');
 
-  var done = 0, resolved = 0, lfmHits = 0;
-  for (var i = 0; i < todo.length; i++) {
-    if (Date.now() - startMs > cutoffMs) {
-      Logger.log('backfillMusicBrainz: time limit after ' + done + ' lookups. Re-run to continue.');
-      break;
-    }
+  // With a Spotify key, MusicBrainz stops 60 s early so Spotify always gets a
+  // slice (the v2.50 recheck backlog would otherwise use every run for days).
+  const spotifyOn = !!spotifyCreds_();
+  const mbCutoffMs = spotifyOn ? cutoffMs - 60000 : cutoffMs;
+  function timeUp() { return Date.now() - startMs > mbCutoffMs; }
+  function spotifyTimeUp() { return Date.now() - startMs > cutoffMs; }
+  var done = 0, resolved = 0, lfmHits = 0, transient = 0, relinked = 0, rechecked = 0, replaced = 0, spFound = 0, spTried = 0;
+  for (var i = 0; i < todo.length && !timeUp(); i++) {
     var key = todo[i], result = mbLookup(allArtists[key]);
-    if (result && result.tags && result.tags.length) {
-      mbCache[key] = { tags: result.tags, links: result.links || {}, ts: today,
-                       score: result.score || null, manual: false, _src: result._src || undefined };
-      resolved++;
-      if (result._src === 'lastfm') lfmHits++;
-    } else if (result) {
-      mbCache[key] = { tags: [], links: result.links || {}, ts: today, score: result.score || null, manual: false };
-    } else {
-      mbCache[key] = { tags: [], links: {}, ts: today, score: null, manual: false };
-    }
+    if (result && (result.transient || result.skip)) { if (result.transient) transient++; continue; }
+    var prevSp = mbCache[key] && mbCache[key].spAt;
+    mbCache[key] = mbCacheEntryFromResult_(result, today);
+    if (prevSp) mbCache[key].spAt = prevSp;
+    if (result && result.tags && result.tags.length) { resolved++; if (result._src === 'lastfm') lfmHits++; }
     done++;
     if (done % 20 === 0) Logger.log('backfillMusicBrainz: ' + done + '/' + todo.length + ' (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm)');
   }
+  for (var j = 0; j < relink.length && !timeUp(); j++) {
+    var rk = relink[j], re = mbCache[rk], lr = mbFetchLinks_(mbIdFromEntry_(re));
+    if (!lr) { transient++; continue; }
+    var merged = {};
+    Object.keys(re.links || {}).forEach(function(k) { merged[k] = re.links[k]; });
+    Object.keys(lr.links).forEach(function(k) { if (!merged[k]) merged[k] = lr.links[k]; });
+    re.links = merged; delete re.rp; re.relinkedAt = today;
+    if (!re.mbid) re.mbid = mbIdFromEntry_(re);
+    relinked++;
+  }
+  for (var m = 0; m < recheck.length && !timeUp(); m++) {
+    var ck = recheck[m], old = mbCache[ck], oldId = mbIdFromEntry_(old), name = allArtists[ck];
+    if (oldId) {
+      // Search only: same winner -> keep the entry as is.
+      var q = normalizeArtistForLookup(name), sr = q ? mbSearchCandidates_('"' + q + '"') : { ok: false };
+      if (!sr.ok) { if (sr.transient) transient++; continue; }
+      var pk = mbPickCandidate_(q, sr.candidates, MB_MIN_SCORE);
+      if (pk && pk.artist.id === oldId) {
+        old.v = ARTIST_LOOKUP_VERSION; old.mbid = oldId; old.mbName = pk.artist.name; old.conf = pk.conf;
+        if (mbHasOnlyMbLinks_(old)) {
+          // Pre-v2.50 entries whose links fetch hit a 503 (466 on 2026-12-08).
+          var kl = mbFetchLinks_(oldId);
+          if (kl) { Object.keys(kl.links).forEach(function(k) { if (!old.links[k]) old.links[k] = kl.links[k]; }); relinked++; }
+          else old.rp = 1;
+        }
+        rechecked++; continue;
+      }
+    }
+    var nr = mbLookup(name);
+    if (nr && (nr.transient || nr.skip)) { if (nr.transient) transient++; continue; }
+    if (oldId) Logger.log('recheck: "' + name + '" no longer matches MB ' + oldId + (nr && nr.mbName ? '; now "' + nr.mbName + '"' : '; now no match'));
+    var keepSp = old.spAt;
+    mbCache[ck] = mbCacheEntryFromResult_(nr, today);
+    if (keepSp && !(old.links && old.links.spotify)) mbCache[ck].spAt = keepSp;
+    replaced++; rechecked++;
+  }
+  if (spotifyOn) {
+    Object.keys(allArtists).forEach(function(k) {
+      if (isTitle[k] || spotifyTimeUp() || spotifyState_.stopped) return;
+      var e = mbCache[k];
+      if (!e) return;  // looked up first; Spotify on the next run
+      if (spotifyEnrichEntry_(e, allArtists[k], today)) { spTried++; if (e.links && e.links.spotify) spFound++; }
+    });
+  }
+  if (timeUp()) Logger.log('backfillMusicBrainz: time limit reached. The next run continues.');
+  Logger.log('backfillMusicBrainz v2.50: ' + done + ' lookups (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm), ' +
+             relinked + ' relinked, ' + rechecked + ' rechecked (' + replaced + ' replaced), ' + transient + ' MB busy (retry next run), ' +
+             'Spotify ' + (spotifyOn ? spFound + '/' + spTried + ' found' + (spotifyState_.stopped ? ' (' + spotifyState_.stopReason + ')' : '') : 'off (no key)'));
 
   mbCache = pruneMbCache(mbCache, allArtists);
   saveMbCache(mbCache);
-  Logger.log('backfillMusicBrainz: done. ' + done + ' lookups, ' + resolved + ' resolved (' + lfmHits + ' via Last.fm). Cache: ' + Object.keys(mbCache).length + ' entries.');
+  Logger.log('backfillMusicBrainz: done. Cache: ' + Object.keys(mbCache).length + ' entries.');
 }
 
 // Usage: run once after fixing a typo in riotlist/source data.
@@ -1949,12 +2069,10 @@ function forceRebackfillByKey(wrongName, correctName) {
   // Force lookup for the correct name
   var result = mbLookup(correctName);
   var today = formatLocalDate(new Date());
-  if (result && result.tags && result.tags.length) {
-    mbCache[newKey] = {
-      tags: result.tags, links: result.links || {},
-      ts: today, score: result.score || null, manual: false,
-      _src: result._src || undefined
-    };
+  if (result && (result.transient || result.skip)) {
+    Logger.log('forceRebackfillByKey: ' + (result.skip ? 'looks like an event title, not looked up' : 'MusicBrainz busy, try again'));
+  } else if (result && result.tags && result.tags.length) {
+    mbCache[newKey] = mbCacheEntryFromResult_(result, today);
     Logger.log('forceRebackfillByKey: "' + correctName + '" → ' +
                result.tags.length + ' tags, ' +
                Object.keys(result.links || {}).length + ' links');
@@ -1994,7 +2112,7 @@ function startBackfillTrigger(){stopBackfillTrigger();ScriptApp.newTrigger(BACKF
 function stopBackfillTrigger(){var removed=0;ScriptApp.getProjectTriggers().forEach(function(t){if(t.getHandlerFunction()===BACKFILL_TRIGGER_FN){ScriptApp.deleteTrigger(t);removed++;}});if(removed>0)Logger.log('stopBackfillTrigger: removed '+removed+' trigger(s).');PropertiesService.getScriptProperties().deleteProperty(BACKFILL_RUN_COUNT_KEY);}
 function runBackfillStep(){var props=PropertiesService.getScriptProperties();var runCount=parseInt(props.getProperty(BACKFILL_RUN_COUNT_KEY)||'0',10)+1;props.setProperty(BACKFILL_RUN_COUNT_KEY,String(runCount));Logger.log('runBackfillStep: run '+runCount+' of max '+MAX_BACKFILL_TRIGGER_RUNS);if(runCount>=MAX_BACKFILL_TRIGGER_RUNS){Logger.log('runBackfillStep: reached safety cap.');stopBackfillTrigger();return;}backfillMusicBrainz();}
 
-function lastfmLookup(artist){if(!LASTFM_API_KEY)return null;try{Utilities.sleep(300);var url=LASTFM_BASE+'&api_key='+encodeURIComponent(LASTFM_API_KEY)+'&artist='+encodeURIComponent(artist)+'&autocorrect=1';var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200)return null;var data=JSON.parse(resp.getContentText());if(!data||!data.artist||data.error)return null;var lfmArtist=data.artist,rawTags=[];try{var tagList=lfmArtist.tags&&lfmArtist.tags.tag?lfmArtist.tags.tag:[];if(!Array.isArray(tagList))tagList=[tagList];rawTags=tagList.slice(0,LASTFM_MAX_TAGS).map(function(t,i){return{name:String(t.name||'').toLowerCase().trim(),count:LASTFM_MAX_TAGS-i};}).filter(function(t){return t.name&&t.name.length>0;});}catch(e){}if(!rawTags.length)return null;var links={};if(lfmArtist.url)links['lastfm']=lfmArtist.url;return{tags:rawTags,links:links};}catch(e){Logger.log('Last.fm lookup failed for "'+artist+'": '+e);return null;}}
+function lastfmLookup(artist){if(!LASTFM_API_KEY)return null;try{Utilities.sleep(300);var url=LASTFM_BASE+'&api_key='+encodeURIComponent(LASTFM_API_KEY)+'&artist='+encodeURIComponent(artist)+'&autocorrect=1';var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200)return null;var data=JSON.parse(resp.getContentText());if(!data||!data.artist||data.error)return null;var lfmArtist=data.artist;if(artistMatchKey_(lfmArtist.name||'')!==artistMatchKey_(artist)){Logger.log('Last.fm autocorrect rejected: "'+artist+'" -> "'+lfmArtist.name+'"');return null;}var rawTags=[];try{var tagList=lfmArtist.tags&&lfmArtist.tags.tag?lfmArtist.tags.tag:[];if(!Array.isArray(tagList))tagList=[tagList];rawTags=tagList.slice(0,LASTFM_MAX_TAGS).map(function(t,i){return{name:String(t.name||'').toLowerCase().trim(),count:LASTFM_MAX_TAGS-i};}).filter(function(t){return t.name&&t.name.length>0;});}catch(e){}if(!rawTags.length)return null;var links={};if(lfmArtist.url)links['lastfm']=lfmArtist.url;return{tags:rawTags,links:links};}catch(e){Logger.log('Last.fm lookup failed for "'+artist+'": '+e);return null;}}
 
 function pruneMbCache(cache,activeArtistNames){var active=activeArtistNames||{},ttlThreshold=offsetDate(-MB_PRUNE_TTL_DAYS);var before=Object.keys(cache).length,pruned={},removedStale=0,removedEmpty=0;Object.keys(cache).forEach(function(key){if(active[key]||(cache[key]&&cache[key].manual)){pruned[key]=cache[key];return;}var entry=cache[key];if(!entry)return;var ts=entry.ts||'2000-01-01',hasContent=(entry.tags&&entry.tags.length>0)||(entry.links&&Object.keys(entry.links).length>0);if(ts<=ttlThreshold){removedStale++;return;}if(!hasContent&&ts<=offsetDate(-MB_RETRY_DAYS)){removedEmpty++;return;}pruned[key]=entry;});Logger.log('pruneMbCache: '+before+' → '+Object.keys(pruned).length+' entries. Removed '+removedStale+' stale + '+removedEmpty+' empty.');return pruned;}
 
@@ -2009,13 +2127,67 @@ function normalizeArtistForLookup(artist){if(!artist)return null;var name=artist
 
 function preNormalizeArtistForFuzzy(artist){if(!artist)return null;var s=artist.trim();var b2bParts=s.split(/\s+(?:b2b|b\s+2\s+b|vs\.?|versus)\s+/i);if(b2bParts.length>1)s=b2bParts[0].trim();s=s.replace(/^(?:host|w\/|of\s+the|&|\+)\s+/i,'').trim();var trailingNoise=[/\s*&\s*friends\s*$/i,/\s*\+\s*(?:more|friends)\s*$/i,/\s*\((?:live|tribute|comedian|a\/v\s+tour|vinyl\s+release|[^)]{0,30})\)\s*$/i,/\s+afterparty\s*$/i,/\s+day\s+party\s*$/i,/\s+block\s+party\s*$/i,/\s+boat\s+party\s*$/i,/\s+rooftop\s+party\s*$/i,/\s+presents\s*$/i,/\s+pres\.\s*$/i,/\s+tour\s*$/i];var prev;do{prev=s;trailingNoise.forEach(function(re){s=s.replace(re,'').trim();});}while(s!==prev);s=s.replace(/\s*\([^)]*\)\s*$/,'').trim();if(!s||s.length<2)return null;var djStripped=s.replace(/^dj\s+/i,'').trim();if(djStripped&&djStripped!==s&&!/\s/.test(djStripped))s=djStripped;return{query:s,simName:s};}
 
-function mbLookup(artist){try{var queryName=normalizeArtistForLookup(artist);if(!queryName)return null;var nameLower=queryName.toLowerCase().trim(),stripped=nameLower.replace(/^the\s+/,'');var a=mbSearchArtist('"'+queryName+'"',MB_MIN_SCORE);if(!a&&stripped!==nameLower)a=mbSearchArtist('"'+stripped+'"',MB_MIN_SCORE);if(a&&MB_FUZZY_BLOCKLIST[(a.name||'').toLowerCase().trim()]){Logger.log('MB blocked (exact matched blocklist): "'+artist+'" → "'+a.name+'"');a=null;}var lfmResult=null;if(!a&&LASTFM_API_KEY)lfmResult=lastfmLookup(queryName);var usedFuzzy=false;if(!a){var preNorm=preNormalizeArtistForFuzzy(queryName);if(preNorm){var fuzzyQuery=preNorm.query.toLowerCase().replace(/^the\s+/,''),fuzzySimName=preNorm.simName;var fuzzyCandidate=mbSearchArtist(fuzzyQuery,MB_FUZZY_MIN_SCORE);if(fuzzyCandidate){var resultName=(fuzzyCandidate.name||'').toLowerCase().trim();if(MB_FUZZY_BLOCKLIST[resultName]){Logger.log('MB fuzzy blocked: "'+artist+'" → "'+fuzzyCandidate.name+'"');}else{var sim=mbNameSimilarity(fuzzySimName,fuzzyCandidate.name||'');if(sim>=0.6){a=fuzzyCandidate;usedFuzzy=true;Logger.log('MB fuzzy: "'+artist+'" → "'+fuzzyCandidate.name+'" score='+fuzzyCandidate.score+' sim='+sim.toFixed(2));}else{Logger.log('MB fuzzy rejected (sim='+sim.toFixed(2)+'): "'+artist+'" → "'+fuzzyCandidate.name+'"');}}}}}if(!a&&lfmResult&&lfmResult.tags&&lfmResult.tags.length)return{tags:lfmResult.tags,links:lfmResult.links,score:null,mbid:null,_src:'lastfm'};if(!a)return null;var score=a.score||0;var tags=(a.tags||[]).sort(function(x,y){return(y.count||0)-(x.count||0);}).slice(0,MB_MAX_TAGS).map(function(t){return{name:t.name.toLowerCase(),count:t.count||0};});if(!tags.length&&(a.type==='Orchestra'||a.type==='Choir'))tags.push({name:'classical',count:1});if(!tags.length&&lfmResult&&lfmResult.tags&&lfmResult.tags.length)tags=lfmResult.tags;var links={},mbid=a.id;if(mbid){try{Utilities.sleep(1100);var lookupResp=UrlFetchApp.fetch(MB_LOOKUP_BASE+mbid+'?fmt=json&inc=url-rels',{muteHttpExceptions:true,headers:{'User-Agent':'BayShowsApp/2.22 (helpmeimstuckinasimulation.github.io)'}});if(lookupResp.getResponseCode()===200){var lookupData=JSON.parse(lookupResp.getContentText());(lookupData.relations||[]).forEach(function(rel){if(rel['target-type']!=='url'||!rel.url||!rel.url.resource)return;var url=rel.url.resource;var lkey=MB_LINK_TYPES[rel.type]||mbLinkKeyFromUrl(url);if(lkey&&!links[lkey])links[lkey]=url;});}}catch(e2){Logger.log('MB link lookup failed for '+artist+': '+e2);}}if(lfmResult&&lfmResult.links)Object.keys(lfmResult.links).forEach(function(k){if(!links[k])links[k]=lfmResult.links[k];});if(mbid&&!links['musicbrainz'])links['musicbrainz']='https://musicbrainz.org/artist/'+mbid;return{tags:tags,links:links,score:score,mbid:mbid||null};}catch(e){Logger.log('MB lookup failed for '+artist+': '+e);return null;}}
+// v2.50: exact-name match (mbPickCandidate_), retries on MB 503, strict fuzzy
+// path, Last.fm only on a same-name hit. Returns null (no match), {skip:true}
+// (event title), {transient:true} (MB never answered; don't cache), or
+// {tags, links, score, mbid, mbName, conf, rp, _src}.
+function mbLookup(artist){
+  try{
+    if(looksLikeEventTitle_(artist))return{skip:true};
+    var queryName=normalizeArtistForLookup(artist);if(!queryName)return null;
+    var stripped=queryName.replace(/^the\s+/i,'');
+    var sr=mbSearchCandidates_('"'+queryName+'"');if(!sr.ok&&sr.transient)return{transient:true};
+    var pick=mbPickCandidate_(queryName,sr.candidates,MB_MIN_SCORE);
+    if(!pick&&stripped!==queryName){var sr2=mbSearchCandidates_('"'+stripped+'"');if(!sr2.ok&&sr2.transient)return{transient:true};pick=mbPickCandidate_(stripped,sr2.candidates,MB_MIN_SCORE);}
+    var a=pick&&pick.artist,conf=pick?pick.conf:null;
+    if(a&&MB_FUZZY_BLOCKLIST[(a.name||'').toLowerCase().trim()]){Logger.log('MB blocked: "'+artist+'" -> "'+a.name+'"');a=null;}
+    if(!a){
+      // Fuzzy: strip "& friends", "(live)", "DJ " etc., then still require the same name.
+      var preNorm=preNormalizeArtistForFuzzy(queryName);
+      if(preNorm&&artistMatchKey_(preNorm.query)!==artistMatchKey_(queryName)){
+        var fr=mbSearchCandidates_('"'+preNorm.query+'"');
+        if(!fr.ok&&fr.transient)return{transient:true};
+        var fp=mbPickCandidate_(preNorm.query,fr.candidates,MB_FUZZY_MIN_SCORE);
+        if(fp&&!MB_FUZZY_BLOCKLIST[(fp.artist.name||'').toLowerCase().trim()]){a=fp.artist;conf='fuzzy';Logger.log('MB fuzzy: "'+artist+'" -> "'+a.name+'"');}
+      }
+    }
+    var lfmResult=null;
+    if(!a){lfmResult=LASTFM_API_KEY?lastfmLookup(queryName):null;if(lfmResult&&lfmResult.tags&&lfmResult.tags.length)return{tags:lfmResult.tags,links:lfmResult.links,score:null,mbid:null,conf:'lastfm',_src:'lastfm'};return null;}
+    var score=a.score||0;
+    var tags=(a.tags||[]).sort(function(x,y){return(y.count||0)-(x.count||0);}).slice(0,MB_MAX_TAGS).map(function(t){return{name:t.name.toLowerCase(),count:t.count||0};});
+    if(!tags.length&&(a.type==='Orchestra'||a.type==='Choir'))tags.push({name:'classical',count:1});
+    if(!tags.length&&LASTFM_API_KEY){lfmResult=lastfmLookup(queryName);if(lfmResult&&lfmResult.tags&&lfmResult.tags.length)tags=lfmResult.tags;}
+    var links={},mbid=a.id,rp=false;
+    if(mbid){var lr=mbFetchLinks_(mbid);if(lr)links=lr.links;else rp=true;}
+    if(lfmResult&&lfmResult.links)Object.keys(lfmResult.links).forEach(function(k){if(!links[k])links[k]=lfmResult.links[k];});
+    if(mbid&&!links['musicbrainz'])links['musicbrainz']='https://musicbrainz.org/artist/'+mbid;
+    return{tags:tags,links:links,score:score,mbid:mbid||null,mbName:a.name||'',conf:conf,rp:rp};
+  }catch(e){Logger.log('MB lookup failed for '+artist+': '+e);return{transient:true};}
+}
 
-function mbSearchArtist(queryStr,minScore){try{Utilities.sleep(1100);var resp=UrlFetchApp.fetch(MB_SEARCH_BASE+encodeURIComponent(queryStr),{muteHttpExceptions:true,headers:{'User-Agent':'BayShowsApp/2.22 (helpmeimstuckinasimulation.github.io)'}});if(resp.getResponseCode()!==200)return null;var data=JSON.parse(resp.getContentText());if(!data||!data.artists||!data.artists.length)return null;for(var i=0;i<data.artists.length;i++){var c=data.artists[i];if((c.score||0)>=minScore)return c;}return null;}catch(e){Logger.log('mbSearchArtist error for "'+queryStr+'": '+e);return null;}}
+// Old callers (pre-v2.22 enrich*, test helpers) expect null or {tags,...}.
+function mbLookupCompat_(artist){var r=mbLookup(artist);return r&&(r.transient||r.skip)?null:r;}
+
+// v2.50 cache entry from an mbLookup result (callers handle transient/skip).
+function mbCacheEntryFromResult_(result,today){
+  if(!result)return{tags:[],links:{},ts:today,score:null,manual:false,v:ARTIST_LOOKUP_VERSION};
+  var e={tags:result.tags||[],links:result.links||{},ts:today,score:result.score||null,manual:false,v:ARTIST_LOOKUP_VERSION};
+  if(result._src)e._src=result._src;
+  if(result.mbid)e.mbid=result.mbid;
+  if(result.mbName)e.mbName=result.mbName;
+  if(result.conf)e.conf=result.conf;
+  if(result.rp)e.rp=1;
+  return e;
+}
+
+// v2.50: returns {ok, candidates} (transient: MB never answered) instead of the
+// first candidate over minScore; mbPickCandidate_ chooses by name.
+function mbSearchCandidates_(queryStr){var r=mbFetchJson_(MB_SEARCH_BASE+encodeURIComponent(queryStr));if(!r.ok)return{ok:false,transient:!!r.transient,candidates:[]};return{ok:true,candidates:(r.data&&r.data.artists)||[]};}
 
 function tagsToGenre(tags){return _tagsToGenreWithMap(tags,SG2G);}
 function tagsToGenreWithTaxonomy(tags,tx){return _tagsToGenreWithMap(tags,tx||SG2G);}
-function _tagsToGenreWithMap(tags,txMap){if(!tags||!tags.length)return null;if(!txMap)txMap=SG2G;var bucketVotes={},bucketBestTag={},txKeys=Object.keys(txMap);tags.forEach(function(tag){var t=tagName(tag);if(!t)return;var weight=(tagCount(tag)||0)+1;var bucket=null;if(txMap[t])bucket=txMap[t];else{for(var j=0;j<txKeys.length;j++){if(t.indexOf(txKeys[j])!==-1||txKeys[j].indexOf(t)!==-1){bucket=txMap[txKeys[j]];break;}}}if(bucket){bucketVotes[bucket]=(bucketVotes[bucket]||0)+weight;bucketBestTag[bucket]=Math.max(bucketBestTag[bucket]||0,tagCount(tag)||0);}});if(!Object.keys(bucketVotes).length)return null;var winner=null,bestVotes=0,bestSingle=-1;Object.keys(bucketVotes).forEach(function(b){var v=bucketVotes[b],s=bucketBestTag[b]||0;if(v>bestVotes||(v===bestVotes&&s>bestSingle)){winner=b;bestVotes=v;bestSingle=s;}});return winner;}
+// v2.50: per-tag bucket via tagToBucket_ (whole words, ArtistLookup.js).
+function _tagsToGenreWithMap(tags,txMap){if(!tags||!tags.length)return null;if(!txMap)txMap=SG2G;var bucketVotes={},bucketBestTag={};tags.forEach(function(tag){var t=tagName(tag);if(!t)return;var weight=(tagCount(tag)||0)+1;var bucket=tagToBucket_(t,txMap);if(bucket){bucketVotes[bucket]=(bucketVotes[bucket]||0)+weight;bucketBestTag[bucket]=Math.max(bucketBestTag[bucket]||0,tagCount(tag)||0);}});if(!Object.keys(bucketVotes).length)return null;var winner=null,bestVotes=0,bestSingle=-1;Object.keys(bucketVotes).forEach(function(b){var v=bucketVotes[b],s=bucketBestTag[b]||0;if(v>bestVotes||(v===bestVotes&&s>bestSingle)){winner=b;bestVotes=v;bestSingle=s;}});return winner;}
 function tagName(tag){if(!tag)return'';return(typeof tag==='object'?(tag.name||''):String(tag)).toLowerCase().trim();}
 function tagCount(tag){if(!tag)return 0;return typeof tag==='object'?(tag.count||0):0;}
 function offsetDate(days){const d=new Date();d.setDate(d.getDate()+days);return formatLocalDate(d);}
@@ -3616,7 +3788,7 @@ function apiWindowStartUtc_(now){
 }
 
 // ─── Test helpers ─────────────────────────────────────────────────────────────
-function testEbParseAndLookup(){var testOrg=EB_ORGANIZERS[0];var fakeEv={start:{local:'2026-06-01T21:00:00'},venue:{name:'Test Venue',address:{address_1:'123 Main',city:'San Francisco',region:'CA'}},name:{text:'SET: Hernan Cattaneo (Sudbeat) 360 Experience All Night Long'},ticket_classes:[],url:'https://eventbrite.com/test',is_sold_out:false};var parsed=ebParseEvent(fakeEv,testOrg,'organizer');Logger.log('SET test — bands: '+JSON.stringify(parsed?parsed.bands:null));var names=['Hernan Cattaneo (Sudbeat) 360 Experience All Night Long','JOHN DIGWEED (Bedrock) in SF','Bounce SF pres: Bárbara Lago','The Glitch Mob'];names.forEach(function(n){var normalized=normalizeArtistForLookup(n);Logger.log('normalize: "'+n+'" → "'+normalized+'"');});Logger.log('--- MB lookup test ---');['Hernan Cattaneo (Sudbeat) 360 Experience All Night Long','JOHN DIGWEED (Bedrock) in SF'].forEach(function(n){var result=mbLookup(n);Logger.log('"'+n+'" → '+(result?result.tags.map(function(t){return t.name;}).join(', '):'no result'));});}
+function testEbParseAndLookup(){var testOrg=EB_ORGANIZERS[0];var fakeEv={start:{local:'2026-06-01T21:00:00'},venue:{name:'Test Venue',address:{address_1:'123 Main',city:'San Francisco',region:'CA'}},name:{text:'SET: Hernan Cattaneo (Sudbeat) 360 Experience All Night Long'},ticket_classes:[],url:'https://eventbrite.com/test',is_sold_out:false};var parsed=ebParseEvent(fakeEv,testOrg,'organizer');Logger.log('SET test — bands: '+JSON.stringify(parsed?parsed.bands:null));var names=['Hernan Cattaneo (Sudbeat) 360 Experience All Night Long','JOHN DIGWEED (Bedrock) in SF','Bounce SF pres: Bárbara Lago','The Glitch Mob'];names.forEach(function(n){var normalized=normalizeArtistForLookup(n);Logger.log('normalize: "'+n+'" → "'+normalized+'"');});Logger.log('--- MB lookup test ---');['Hernan Cattaneo (Sudbeat) 360 Experience All Night Long','JOHN DIGWEED (Bedrock) in SF'].forEach(function(n){var result=mbLookupCompat_(n);Logger.log('"'+n+'" → '+(result?result.tags.map(function(t){return t.name;}).join(', '):'no result'));});}
 
 function resetEbArtistCache(){var mbCache=loadMbCache();var ebSources={};EB_ORGANIZERS.forEach(function(o){ebSources[o.source]=true;});var ebEvents=fetchEventbrite();ebApplyDjFlags(ebEvents,mbCache);var venueRegistry=loadVenueRegistry(),overrides=loadOverrides(),taxonomy=loadTaxonomy(),meta=loadMeta();var appEvents=ebEvents.map(function(ev){return classifyEvent(ev,meta,mbCache,venueRegistry,overrides,taxonomy);});var reset=0;appEvents.forEach(function(ev){if(!ebSources[ev.s])return;(ev.a||[]).forEach(function(artist){if(!artist||!artist.trim())return;var key=artistCacheKey(artist),entry=mbCache[key];if(!entry||entry.manual)return;var hasContent=(entry.tags&&entry.tags.length>0)||(entry.links&&Object.keys(entry.links).length>0);if(!hasContent){entry.ts='2000-01-01';reset++;Logger.log('reset: "'+artist+'"');}});});saveMbCache(mbCache);Logger.log('resetEbArtistCache: backdated '+reset+' empty entries.');}
 

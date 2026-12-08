@@ -1,0 +1,372 @@
+// ─── Artist lookup accuracy (v2.50) ───────────────────────────────────────────
+// Helpers for mbLookup / backfillMusicBrainz / inferGenres in Code.js. The
+// 2026-12-08 audit (3,153 upcoming artists: 54% linked, 26% Spotify) found:
+//   - MusicBrainz answers 503 to about a third of calls; the url-rels fetch
+//     dropped links silently and the entry was not retried for 90 days.
+//   - The search took the first candidate scoring >= 85 with no name check, and
+//     a quoted search scores any name CONTAINING the query 100 ("Big" -> Big
+//     Country, "r" -> George R. R. Martin).
+//   - Genre tags matched by substring in both directions ("american" -> Folk via
+//     "americana", "uk" -> Bass Music via "uk garage", "dance" -> Club/Global).
+//   - Most small local acts are not in MusicBrainz at all; Spotify search
+//     (optional, SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET) finds many of them.
+// Tests: apps-script/test/artist-lookup.test.js.
+
+var ARTIST_LOOKUP_VERSION = 2;  // cache entries written by this code carry v: 2
+
+// ── Name matching ────────────────────────────────────────────────────────────
+// Looser than artistCacheKey: also folds "&"/"and", punctuation and a leading
+// "the", so "Chin Chins" = "The Chin Chins" and "Wind-Ups" = "The Wind Ups".
+function artistMatchKey_(name) {
+  var s = artistCacheKey(name || '');
+  s = s.replace(/&/g, ' and ').replace(/[‘’'`".]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  s = s.replace(/^the\s+/, '');
+  return s;
+}
+
+// Names that are an event title or a whole bill, not one act. Looking these up
+// only finds wrong artists ("Funhouse Tour 2: Rizo"), so they are skipped.
+// Deliberately narrow: "night", "party", "tour" alone are real band words.
+var EVENT_TITLE_RES_ = [
+  /\bw\/|\swith\s/i, /\bpresents?\b|\bpres\.\s/i, /\bb2b\b|\sb\s?2\s?b\s|\svs\.?\s/i, /\|/,
+  /\bdance\s+party\b|\bkaraoke\b|\bopen\s+mic\b|\bshowcase\b|\banniversary\b|\bhappy\s+hour\b|\bafter\s?party\b/i,
+  /:/, /\bfeat\.?\s|\bft\.?\s/i, /\bdoors\s+\d|\$\d/i
+];
+function looksLikeEventTitle_(name) {
+  var s = String(name || '').trim();
+  if (artistMatchKey_(s).replace(/\s/g, '').length < 2) return true;  // "r", "+"
+  if (s.length > 45) return true;
+  for (var i = 0; i < EVENT_TITLE_RES_.length; i++) if (EVENT_TITLE_RES_[i].test(s)) return true;
+  return false;
+}
+
+// ── MusicBrainz ──────────────────────────────────────────────────────────────
+var MB_UA_ = { 'User-Agent': 'BayShowsApp/2.50 (helpmeimstuckinasimulation.github.io)' };
+var MB_RETRY_WAITS_MS_ = [2500, 6000, 12000];
+
+// GET a MusicBrainz URL with the 1 req/s pacing, retrying 503/429 (MB's "slow
+// down") with backoff. Returns {ok, data} on 200, {ok:false, notFound} on 404,
+// {ok:false, transient:true} when it never got through.
+function mbFetchJson_(url) {
+  for (var attempt = 0; attempt <= MB_RETRY_WAITS_MS_.length; attempt++) {
+    Utilities.sleep(attempt === 0 ? 1100 : MB_RETRY_WAITS_MS_[attempt - 1]);
+    var resp;
+    try { resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true, headers: MB_UA_ }); }
+    catch (e) { continue; }
+    var code = resp.getResponseCode();
+    if (code === 200) {
+      try { return { ok: true, data: JSON.parse(resp.getContentText()) }; }
+      catch (e2) { return { ok: false, transient: true }; }
+    }
+    if (code === 404) return { ok: false, notFound: true };
+    if (code !== 503 && code !== 429 && code < 500) return { ok: false };
+  }
+  return { ok: false, transient: true };
+}
+
+// Prefer Bay Area / California / US acts among same-name artists. Checks the
+// MB area, begin-area, country and the disambiguation text.
+var MB_LOCAL_RE_ = /\b(san francisco|oakland|berkeley|san jose|bay area|california|sacramento|santa cruz|chico|davis|richmond|alameda|vallejo|petaluma|santa rosa|palo alto|san mateo|fremont|hayward|los angeles|san diego|norcal|socal|sf)\b/i;
+function mbGeoScore_(c) {
+  var text = [c.area && c.area.name, c['begin-area'] && c['begin-area'].name, c.disambiguation].filter(Boolean).join(' | ');
+  if (MB_LOCAL_RE_.test(text)) return 2;
+  if (c.country === 'US' || (c.area && c.area.name === 'United States')) return 1;
+  return 0;
+}
+
+function mbCandidateNames_(c) {
+  var names = [c.name || ''];
+  (c.aliases || []).forEach(function(a) { if (a && a.name) names.push(a.name); });
+  return names;
+}
+
+// Pick the MB artist whose name (or an alias) matches `query` exactly after
+// artistMatchKey_. Among several: local first, then the one MB tags most
+// (a rough stand-in for "known"), then MB's own order. conf: 'exact' when only
+// one matched, 'tie' otherwise.
+function mbPickCandidate_(query, candidates, minScore) {
+  var qk = artistMatchKey_(query);
+  if (!qk) return null;
+  var hits = [];
+  (candidates || []).forEach(function(c, i) {
+    if ((c.score || 0) < minScore) return;
+    var match = mbCandidateNames_(c).some(function(n) { return artistMatchKey_(n) === qk; });
+    if (!match) return;
+    var tagWeight = (c.tags || []).reduce(function(s, t) { return s + (t.count || 0); }, 0);
+    hits.push({ c: c, geo: mbGeoScore_(c), tagWeight: tagWeight, i: i });
+  });
+  if (!hits.length) return null;
+  hits.sort(function(a, b) { return (b.geo - a.geo) || (b.tagWeight - a.tagWeight) || (a.i - b.i); });
+  return { artist: hits[0].c, conf: hits.length === 1 ? 'exact' : 'tie' };
+}
+
+// url-rels for one MB artist -> {links} (keys as mbLinkKeyFromUrl), or null if
+// MusicBrainz never answered (caller keeps the entry marked rp: 1 for retry).
+function mbFetchLinks_(mbid) {
+  var r = mbFetchJson_(MB_LOOKUP_BASE + mbid + '?fmt=json&inc=url-rels');
+  if (!r.ok) return r.notFound ? { links: {} } : null;
+  var links = {};
+  (r.data.relations || []).forEach(function(rel) {
+    if (rel['target-type'] !== 'url' || !rel.url || !rel.url.resource) return;
+    var url = rel.url.resource;
+    var k = MB_LINK_TYPES[rel.type] || mbLinkKeyFromUrl(url);
+    if (k && !links[k]) links[k] = url;
+  });
+  return { links: links };
+}
+
+// The old-cache entry's MB id, from its musicbrainz link.
+function mbIdFromEntry_(entry) {
+  if (!entry) return null;
+  if (entry.mbid) return entry.mbid;
+  var u = entry.links && entry.links.musicbrainz;
+  var m = u && String(u).match(/artist\/([0-9a-f-]{36})/i);
+  return m ? m[1].toLowerCase() : null;
+}
+
+// True when a v2.50 entry's url-rels fetch never landed (rp flag). Older
+// entries go through the recheck first, which fetches links for a kept match
+// that has none (mbHasOnlyMbLinks_), so a wrong match is never relinked.
+function mbNeedsRelink_(entry) {
+  if (!entry || entry.manual || !mbIdFromEntry_(entry)) return false;
+  return !!entry.rp && entry.v >= ARTIST_LOOKUP_VERSION;
+}
+
+function mbHasOnlyMbLinks_(entry) {
+  var keys = Object.keys((entry && entry.links) || {}).filter(function(k) { return k !== 'lastfm' && k !== 'musicbrainz'; });
+  return keys.length === 0;
+}
+
+// ── Spotify (optional) ───────────────────────────────────────────────────────
+// Personal-tier Web API app, Client Credentials (public data only), GET /search
+// (in the Personal OpenAPI spec; limit max 10). Off unless both Script
+// Properties are set. The cache stores only the artist URL (needed to show the
+// link) and the date checked; no Spotify names, images or metadata.
+// 429 with reason QUOTA_EXCEEDED pauses Spotify for 24 h (SPOTIFY_PAUSED_UNTIL)
+// with no retry; other 429s wait Retry-After (max 2 retries). 403 stops Spotify
+// for the run and logs the likely causes.
+var SPOTIFY_SEARCH_URL_ = 'https://api.spotify.com/v1/search';
+var SPOTIFY_TOKEN_URL_ = 'https://accounts.spotify.com/api/token';
+var SPOTIFY_RECHECK_DAYS = 30;
+var spotifyState_ = { token: null, expires: 0, stopped: false, stopReason: '' };
+
+function spotifyCreds_() {
+  var p = PropertiesService.getScriptProperties();
+  var id = p.getProperty('SPOTIFY_CLIENT_ID'), secret = p.getProperty('SPOTIFY_CLIENT_SECRET');
+  return id && secret ? { id: id, secret: secret } : null;
+}
+
+function spotifyAvailable_() {
+  if (spotifyState_.stopped || !spotifyCreds_()) return false;
+  var until = PropertiesService.getScriptProperties().getProperty('SPOTIFY_PAUSED_UNTIL');
+  if (until && Date.now() < Number(until)) { spotifyStop_('paused until ' + new Date(Number(until)).toISOString() + ' (quota)'); return false; }
+  return true;
+}
+
+function spotifyStop_(reason) {
+  if (!spotifyState_.stopped) Logger.log('Spotify lookups stopped for this run: ' + reason);
+  spotifyState_.stopped = true;
+  spotifyState_.stopReason = reason;
+}
+
+function spotifyToken_(force) {
+  if (!force && spotifyState_.token && Date.now() < spotifyState_.expires) return spotifyState_.token;
+  var c = spotifyCreds_();
+  if (!c) return null;
+  var resp;
+  try {
+    resp = UrlFetchApp.fetch(SPOTIFY_TOKEN_URL_, {
+      method: 'post', muteHttpExceptions: true,
+      payload: { grant_type: 'client_credentials' },
+      headers: { Authorization: 'Basic ' + Utilities.base64Encode(c.id + ':' + c.secret) },
+    });
+  } catch (e) { Logger.log('Spotify token request failed: ' + e); return null; }
+  var code = resp.getResponseCode();
+  if (code !== 200) {
+    spotifyStop_('token request returned ' + code + (code === 400 || code === 401 ? ' (check SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET)' : ''));
+    return null;
+  }
+  var data = JSON.parse(resp.getContentText());
+  spotifyState_.token = data.access_token;
+  spotifyState_.expires = Date.now() + Math.max(60, (data.expires_in || 3600) - 60) * 1000;
+  return spotifyState_.token;
+}
+
+function spotifyHeader_(resp, name) {
+  var h = resp.getHeaders ? resp.getHeaders() : {};
+  for (var k in h) if (k.toLowerCase() === name.toLowerCase()) return h[k];
+  return null;
+}
+
+// -> {status: 'found', url} | {status: 'none'} | {status: 'ambiguous', n} |
+//    {status: 'error'} | {status: 'stopped'}
+function spotifySearchArtist_(name) {
+  if (!spotifyAvailable_()) return { status: 'stopped' };
+  var qk = artistMatchKey_(name);
+  if (!qk) return { status: 'none' };
+  var url = SPOTIFY_SEARCH_URL_ + '?type=artist&limit=10&q=' + encodeURIComponent(String(name).slice(0, 200));
+  var retried401 = false;
+  for (var attempt = 0; attempt < 3; attempt++) {
+    var token = spotifyToken_(false);
+    if (!token) return { status: 'stopped' };
+    var resp;
+    try { resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + token } }); }
+    catch (e) { Logger.log('Spotify search failed for "' + name + '": ' + e); return { status: 'error' }; }
+    var code = resp.getResponseCode();
+    if (code === 200) {
+      var items = ((JSON.parse(resp.getContentText()).artists || {}).items) || [];
+      var hits = items.filter(function(a) { return a && artistMatchKey_(a.name) === qk; });
+      if (!hits.length) return { status: 'none' };
+      var ids = {};
+      hits.forEach(function(a) { ids[a.id] = a; });
+      var uniq = Object.keys(ids);
+      if (uniq.length > 1) return { status: 'ambiguous', n: uniq.length };
+      var a = ids[uniq[0]];
+      return { status: 'found', url: (a.external_urls && a.external_urls.spotify) || ('https://open.spotify.com/artist/' + a.id) };
+    }
+    if (code === 401 && !retried401) { retried401 = true; spotifyToken_(true); attempt--; continue; }
+    if (code === 429) {
+      var reason = '';
+      try { reason = (JSON.parse(resp.getContentText()) || {}).reason || ''; } catch (e) {}
+      if (String(reason).toUpperCase() === 'QUOTA_EXCEEDED') {
+        PropertiesService.getScriptProperties().setProperty('SPOTIFY_PAUSED_UNTIL', String(Date.now() + 24 * 3600 * 1000));
+        spotifyStop_('429 QUOTA_EXCEEDED; paused 24 h, no retry');
+        return { status: 'stopped' };
+      }
+      var wait = Number(spotifyHeader_(resp, 'Retry-After')) || 2;
+      if (wait > 30) { spotifyStop_('429 rate limit, Retry-After ' + wait + ' s'); return { status: 'stopped' }; }
+      Utilities.sleep(wait * 1000);
+      continue;
+    }
+    if (code === 403) {
+      spotifyStop_('403 forbidden. Likely: the app owner\'s Spotify Premium lapsed, or the app was disabled in the developer dashboard');
+      return { status: 'stopped' };
+    }
+    if (code >= 500) { Utilities.sleep(1000); continue; }
+    Logger.log('Spotify search "' + name + '" returned ' + code);
+    return { status: 'error' };
+  }
+  return { status: 'error' };
+}
+
+// Adds a Spotify link to a cache entry when it has none and is due a check.
+// Returns true if it made a request.
+function spotifyEnrichEntry_(entry, name, today) {
+  if (!entry || entry.manual || (entry.links && entry.links.spotify)) return false;
+  if (entry.spAt && entry.spAt > offsetDate(-SPOTIFY_RECHECK_DAYS)) return false;
+  if (looksLikeEventTitle_(name)) return false;
+  var r = spotifySearchArtist_(name);
+  if (r.status === 'stopped' || r.status === 'error') return r.status === 'error';
+  entry.spAt = today;
+  if (r.status === 'found') { entry.links = entry.links || {}; entry.links.spotify = r.url; }
+  return true;
+}
+
+// ── Genre tags -> top genre ──────────────────────────────────────────────────
+// Tags that are places or listening notes, never genres.
+var GENRE_TAG_STOPLIST_ = {
+  'american': 1, 'british': 1, 'uk': 1, 'usa': 1, 'us': 1, 'english': 1, 'canadian': 1, 'australian': 1,
+  'california': 1, 'bay area': 1, 'san francisco': 1, 'oakland': 1, 'seen live': 1,
+  'male vocalists': 1, 'female vocalists': 1, 'favorites': 1, 'favourites': 1, 'live': 1
+};
+var tagBucketMemo_ = { tx: null, map: {}, keys: null };
+
+function genreTagNorm_(t) {
+  return String(t || '').toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+// One tag -> taxonomy bucket. Exact match first; otherwise the longest taxonomy
+// key contained in the tag as whole words ("garage rock" -> rock, "indie pop" ->
+// indie), ties to the rightmost ("folk punk" -> punk). Never the other way round
+// (a short tag is not matched to a longer key: "uk" is not "uk garage").
+function tagToBucket_(tag, tx) {
+  tx = tx || SG2G;
+  if (tagBucketMemo_.tx !== tx) {
+    tagBucketMemo_ = { tx: tx, map: {}, keys: Object.keys(tx).map(function(k) { return { k: k, n: genreTagNorm_(k) }; }) };
+  }
+  var raw = String(tag || '').toLowerCase().trim();
+  if (!raw) return null;
+  if (raw in tagBucketMemo_.map) return tagBucketMemo_.map[raw];
+  var t = genreTagNorm_(raw), out = null;
+  if (tx[raw]) out = tx[raw];
+  else if (!GENRE_TAG_STOPLIST_[t]) {
+    var padded = ' ' + t + ' ', best = null;
+    tagBucketMemo_.keys.forEach(function(e) {
+      if (!e.n) return;
+      if (e.n === t) { best = { b: tx[e.k], len: 1e9, pos: 0 }; return; }
+      var pos = padded.lastIndexOf(' ' + e.n + ' ');
+      if (pos === -1) return;
+      var cand = { b: tx[e.k], len: e.n.length, pos: pos + e.n.length };
+      if (!best || cand.len > best.len || (cand.len === best.len && cand.pos > best.pos)) best = cand;
+    });
+    out = best ? best.b : null;
+  }
+  tagBucketMemo_.map[raw] = out;
+  return out;
+}
+
+// An artist's own genre: override sheet first, then its cached lookup tags.
+function artistOwnGenre_(name, mbCache, overrides, tx) {
+  var key = artistCacheKey(name);
+  var ov = overrides && overrides.artists && overrides.artists[key];
+  if (ov && ov.genre) return ov.genre;
+  if (ov && ov.tags && ov.tags.length) {
+    var g0 = _tagsToGenreWithMap(ov.tags.map(function(t) { return { name: t, count: 1 }; }), tx);
+    if (g0) return g0;
+  }
+  var entry = mbCache && mbCache[key];
+  if (!entry || !entry.tags || !entry.tags.length) return null;
+  return _tagsToGenreWithMap(entry.tags, tx);
+}
+
+// Genres for a bill from the acts' own genres: the headliner's (first act with
+// one), plus any other genre at least two acts share. Max 2. Replaces the old
+// union of every act, which gave DJ nights "Electronic/Metal/Punk".
+function billGenresFromArtists_(artists, mbCache, overrides, tx) {
+  var per = [];
+  (artists || []).forEach(function(a) {
+    if (!a) return;
+    var g = artistOwnGenre_(a, mbCache, overrides, tx);
+    if (g) per.push(g);
+  });
+  if (!per.length) return [];
+  var out = [per[0]], counts = {};
+  per.slice(1).forEach(function(g) { counts[g] = (counts[g] || 0) + 1; });
+  Object.keys(counts).sort(function(a, b) { return counts[b] - counts[a]; }).forEach(function(g) {
+    if (out.length < 2 && out.indexOf(g) === -1 && counts[g] >= 2) out.push(g);
+  });
+  return out;
+}
+
+// ── Manual overrides: links column ───────────────────────────────────────────
+// bay_shows_overrides > Artists, column D. Accepts a JSON object
+// ({"spotify": "https://..."}), or plain URLs separated by spaces, commas or
+// new lines (sorted by host), or "none" to hide every looked-up link for a
+// wrong-artist match. Returns {links, clear}.
+function parseOverrideLinks_(raw) {
+  var s = String(raw || '').trim();
+  if (!s) return { links: {}, clear: false };
+  if (/^none$/i.test(s)) return { links: {}, clear: true };
+  if (s.charAt(0) === '{') {
+    try {
+      var o = JSON.parse(s), links = {};
+      Object.keys(o).forEach(function(k) { if (o[k]) links[k] = String(o[k]); });
+      return { links: links, clear: false };
+    } catch (e) { return { links: {}, clear: false }; }
+  }
+  var out = {};
+  s.split(/[\s,]+/).forEach(function(u) {
+    if (!/^https?:\/\//i.test(u)) return;
+    var k = mbLinkKeyFromUrl(u) || (/musicbrainz\.org/i.test(u) ? 'musicbrainz' : /last\.fm/i.test(u) ? 'lastfm' : 'homepage');
+    if (!out[k]) out[k] = u;
+  });
+  return { links: out, clear: false };
+}
+
+// Looked-up links with the sheet's links on top. clear: drop the looked-up ones.
+function mergeArtistLinks_(cacheLinks, ov) {
+  var out = {};
+  if (!(ov && ov.clearLinks)) Object.keys(cacheLinks || {}).forEach(function(k) { if (cacheLinks[k]) out[k] = cacheLinks[k]; });
+  if (ov && ov.links) Object.keys(ov.links).forEach(function(k) { if (ov.links[k]) out[k] = ov.links[k]; });
+  return out;
+}

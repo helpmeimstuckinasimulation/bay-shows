@@ -142,6 +142,8 @@ function buildArtistLinksV2_(artistLinks, builtAt) {
       o[k] = pre && url.indexOf(pre) === 0 && url.length > pre.length ? url.slice(pre.length) : url;
       any = true;
     });
+    // v2.50: the artist's own genre (not a link; the artist page shows it).
+    if (src.g) { o.g = String(src.g); any = true; }
     if (any) out[artist] = o;
   });
   return { _meta: { built_at: builtAt, format: 2 }, prefixes: ARTIST_LINK_PREFIXES, artistLinks: out };
