@@ -65,7 +65,14 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.26
+// BAY SHOWS PWA  v19.27
+//
+// Changes vs v19.26:
+//   - Artist pages: "Open Spotify in desktop app" checkbox (desktop only,
+//     this device only, localStorage bay-spotify-app-v1, not Drive-synced so a
+//     computer without Spotify can stay on the web player). When on, the
+//     Spotify link becomes a spotify:<type>:<id> app link (SPOTIFY block).
+//     Phones are left alone: iOS already hands open.spotify.com to the app.
 //
 // Changes vs v19.25:
 //   - Push alerts: choose which alerts you get (♥ Following > Push alerts):
@@ -809,6 +816,28 @@ const lsGet = (key, fallback = null) => {
   try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
 };
 const lsSet = (key, val) => { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} };
+// SPOTIFY_BEGIN: open Spotify links in the desktop app (v19.27; tested by apps-script/test/spotify.test.js)
+const SPOTIFY_APP_KEY = 'bay-spotify-app-v1';
+const SPOTIFY_TYPES = ['artist', 'album', 'track', 'playlist', 'show', 'episode', 'user'];
+// https://open.spotify.com/[intl-xx/]<type>/<id>[?si=...] -> spotify:<type>:<id>, else null.
+function spotifyAppUri(url) {
+  let u;
+  try { u = new URL(String(url || '')); } catch { return null; }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+  if (!/^(open|play)\.spotify\.com$/i.test(u.hostname)) return null;
+  const parts = u.pathname.split('/').filter(Boolean);
+  if (parts[0] && /^intl-[a-z-]+$/i.test(parts[0])) parts.shift();
+  if (parts.length !== 2) return null;
+  const type = parts[0].toLowerCase(), id = parts[1];
+  if (!SPOTIFY_TYPES.includes(type) || !/^[A-Za-z0-9._-]+$/.test(id)) return null;
+  return `spotify:${type}:${id}`;
+}
+// Link props for a Spotify URL. App links get no target: a new tab would be left blank.
+function spotifyLinkProps(url, appOn, coarse) {
+  const app = appOn && !coarse ? spotifyAppUri(url) : null;
+  return app ? { href: app } : { href: url, target: '_blank', rel: 'noopener' };
+}
+// SPOTIFY_END
 // PUSH_BEGIN: push alerts for followed artists (v19.23; tested by apps-script/test/push-client.test.js)
 // The Worker keeps this device's push subscription (POST /push, session auth)
 // and the build (Apps Script Push.js) asks it to send when a followed artist
@@ -2763,6 +2792,9 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex,
     .replace(/[łŁ]/g, 'l').replace(/[œŒ]/g, 'oe')
     .normalize('NFD').replace(/[̀-ͯ]/g, '');
   const mbLinks = (artistLinks && artistLinks[normalizeKey(artistName)]) || {};
+  const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+  const [spotifyApp, setSpotifyApp] = useState(() => lsGet(SPOTIFY_APP_KEY, false) === true);
+  const toggleSpotifyApp = () => { const v = !spotifyApp; setSpotifyApp(v); lsSet(SPOTIFY_APP_KEY, v); };
 
   useEffect(() => {
     const h = e => { if (e.key === 'Escape') onClose(); };
@@ -2809,8 +2841,7 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex,
         ].filter(({ key }) => mbLinks[key]).map(({ key, label, color }) =>
           React.createElement("a", {
             key,
-            href: mbLinks[key],
-            target: '_blank', rel: 'noopener',
+            ...(key === 'spotify' ? spotifyLinkProps(mbLinks[key], spotifyApp, coarse) : { href: mbLinks[key], target: '_blank', rel: 'noopener' }),
             style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: `1px solid ${color}44`, color, background: `${color}11`, textDecoration: 'none' }
           }, label + ' ↗')
         ),
@@ -2824,6 +2855,13 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex,
           target: '_blank', rel: 'noopener',
           style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid #d5100744', color: '#d51007', background: '#d5100711', textDecoration: 'none' }
         }, "Last.fm ↗")
+      ),
+      mbLinks.spotify && !coarse && React.createElement("label", {
+        style: { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '10px', color: 'var(--text3)', marginBottom: '8px', cursor: 'pointer' },
+        title: 'This device only. Leave off on a computer without the Spotify app.'
+      },
+        React.createElement("input", { type: 'checkbox', checked: spotifyApp, onChange: toggleSpotifyApp, style: { accentColor: '#1db954', margin: 0 } }),
+        "Open Spotify links in desktop app (this device)"
       ),
       artistEvents.length > 0 && React.createElement("div", null,
         React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', letterSpacing: '0.1em', marginBottom: '8px' } },
