@@ -723,6 +723,13 @@ const SHARE_TICKET_HOSTS = [
   'ticketsauce.com', 'venuepilot.co', 'ra.co', 'shotgun.live', 'posh.vip', 'fever.us',
 ];
 const SHARE_FIELDS = { t: 200, v: 100, w: 80, c: 80 };
+// Preview image: one static brand card served by GitHub Pages (og-card.png,
+// from assets/og-card.svg), not a per-show render. Messages, WhatsApp and
+// Slack don't take SVG, and rasterising text per show in the Worker (satori/
+// resvg WASM) costs far more than the free plan's 10 ms CPU. The show's own
+// name, date and venue are in og:title/og:description under the image.
+// Bump ?v= when the card changes: apps cache previews by image URL.
+const SHARE_IMAGE = { url: SHARE_APP_URL + 'og-card.png?v=1', w: 1200, h: 630, alt: 'Bay Shows: Bay Area live shows' };
 
 function escHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -786,9 +793,15 @@ function handleShare(request, rawId, nowMs) {
 <meta property="og:title" content="${escHtml(title)}">
 <meta property="og:description" content="${escHtml(desc)}">
 <meta property="og:url" content="${escHtml(url.href)}">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="${escHtml(SHARE_IMAGE.url)}">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="${SHARE_IMAGE.w}">
+<meta property="og:image:height" content="${SHARE_IMAGE.h}">
+<meta property="og:image:alt" content="${escHtml(SHARE_IMAGE.alt)}">
+<meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="${escHtml(title)}">
 <meta name="twitter:description" content="${escHtml(desc)}">
+<meta name="twitter:image" content="${escHtml(SHARE_IMAGE.url)}">
 <meta name="theme-color" content="#0a0a0f">
 </head>
 <body style="margin:0;padding:24px 18px;background:#0a0a0f;color:#e8e8f0;font:15px/1.5 ui-monospace,Menlo,Consolas,monospace">

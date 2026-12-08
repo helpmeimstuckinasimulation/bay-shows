@@ -287,6 +287,15 @@ async function checkWorker() {
 console.log(`App ${APP_URL}\nWorker ${WORKER_URL}\nExpecting index v${expected.app}, sw ${expected.sw.app}/${expected.sw.cache}\n`);
 await checkWorker();
 await check('deploy', 'live site serves this commit\'s versions', checkDeployedVersion);
+await check('worker', 'GET /s/<id> preview points at a live og:image', async () => {
+  const r = await get(`${WORKER_URL}/s/smoke-test?d=${b64url(JSON.stringify({ t: 'Smoke test', d: '2099-01-01' }))}`);
+  must(r.status === 200, `HTTP ${r.status}`);
+  const img = (r.text.match(/<meta property="og:image" content="([^"]+)"/) || [])[1];
+  if (!img) return 'no og:image on this Worker deploy yet';
+  const i = await get(img.replace(/&amp;/g, '&'));
+  must(i.status === 200 && /^image\/png/.test(i.headers.get('content-type') || ''), `${img}: HTTP ${i.status} ${i.headers.get('content-type')}`);
+  return img;
+});
 await checkApp().catch((e) => record('app', 'browser run', false, String(e && e.message || e)));
 
 const failed = results.filter((r) => !r.ok);
