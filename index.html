@@ -9,6 +9,18 @@
   <meta name="apple-mobile-web-app-title" content="Bay Shows">
   <meta name="description" content="Bay Area live music — daily-updated shows from riotlist + 19hz">
   <title>Bay Shows</title>
+  <!-- Link preview for the app's own URL (v19.24). Shared shows get the same
+       card from the Worker's /s/<id> page; see SHARE_IMAGE there. -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Bay Shows">
+  <meta property="og:title" content="Bay Shows">
+  <meta property="og:description" content="Bay Area live shows, updated daily">
+  <meta property="og:url" content="https://helpmeimstuckinasimulation.github.io/bay-shows/">
+  <meta property="og:image" content="https://helpmeimstuckinasimulation.github.io/bay-shows/og-card.png?v=1">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Bay Shows: Bay Area live shows">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="manifest" href="/bay-shows/manifest.json">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -55,10 +67,12 @@
 // ─────────────────────────────────────────────────────────────────
 // BAY SHOWS PWA  v19.25
 //
-// Changes vs v19.23:
+// Changes vs v19.24:
 //   - Push alerts box copy: alerts now also cover ticket changes (Apps Script
 //     v2.46): a starred or followed-artist show selling out, getting tickets
 //     back, or dropping in price. No code change.
+//
+// v19.24: share link previews get a brand card image (og-card.png).
 //
 // Changes vs v19.22:
 //   - Push alerts: ♥ Following > "Alert me about new shows" turns on web push
