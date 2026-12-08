@@ -108,10 +108,30 @@ test('MusicBrainz candidate needs the same name; locals win ties', () => {
     { id: MBID(14), name: '11', score: 92, disambiguation: 'Korean singer/songwriter', country: 'KR' },
     { id: MBID(15), name: '11', score: 89, disambiguation: 'Serbian group', country: 'RS' }], 85), null);
   assert.equal(s.mbPickCandidate_('311', [{ id: MBID(16), name: '311', score: 100, country: 'US' }], 85).artist.id, MBID(16));
-  const alias = s.mbPickCandidate_('MMW', [{ id: MBID(7), name: 'Medeski, Martin & Wood', score: 95, aliases: [{ name: 'MMW' }] }], 85);
+});
+
+test('weak same-name matches are refused (v2.53, cases from the v2.52 recheck)', () => {
+  const s = setup();
+  const pick = (q, c) => s.mbPickCandidate_(q, c, 85);
+  // Foreign, barely tagged, no Bay Area mention.
+  assert.equal(pick('Big Boy', [{ id: MBID(20), name: 'Big Boy', score: 100, country: 'PR', disambiguation: 'Latin rap and reggaeton artist', tags: [{ name: 'reggaeton', count: 1 }] }]), null);
+  assert.equal(pick('Meadow', [{ id: MBID(21), name: 'Meadow', score: 100, country: 'NO', disambiguation: 'Norwegian contemporary jazz trio' }]), null);
+  assert.equal(pick('Basic', [{ id: MBID(22), name: 'Basic', score: 100, country: 'IL', tags: [{ name: 'edm', count: 1 }] }]), null);
+  // Alias-only, barely tagged ("Yam" -> "Yam Yam", alias "Yam").
+  assert.equal(pick('Yam', [{ id: MBID(23), name: 'Yam Yam', score: 100, aliases: [{ name: 'Yam' }] }]), null);
+  // No country or area at all on a short name.
+  assert.equal(pick('Rabbit', [{ id: MBID(24), name: 'Rabbit!', score: 100, tags: [{ name: 'pop', count: 1 }] }]), null);
+  // Kept: Bay Area mention, a US act, area but no country (kuru), well-tagged foreign act.
+  assert.equal(pick('Owl', [{ id: MBID(25), name: 'Owl', score: 100, country: 'US', disambiguation: 'metal/rock/stoner band from Oakland' }]).artist.id, MBID(25));
+  assert.equal(pick('Drugs', [{ id: MBID(26), name: 'Drugs', score: 100, country: 'US' }]).artist.id, MBID(26));
+  assert.equal(pick('Kuru', [{ id: MBID(10), name: 'kuru', score: 100, area: { name: 'Washington, D.C.' }, tags: [{ name: 'digicore', count: 1 }] }]).artist.id, MBID(10));
+  assert.equal(pick('Kraftwerk', [{ id: MBID(27), name: 'Kraftwerk', score: 100, country: 'DE', tags: [{ name: 'electronic', count: 30 }] }]).artist.id, MBID(27));
+  // A weak homonym doesn't block a good same-name candidate.
+  assert.equal(pick('Owl', [{ id: MBID(28), name: 'Owl', score: 100, country: 'GB' }, { id: MBID(25), name: 'Owl', score: 99, area: { name: 'Oakland' } }]).artist.id, MBID(25));
+  const alias = s.mbPickCandidate_('MMW', [{ id: MBID(7), name: 'Medeski, Martin & Wood', score: 95, country: 'US', tags: [{ name: 'jazz', count: 9 }], aliases: [{ name: 'MMW' }] }], 85);
   assert.equal(alias.artist.id, MBID(7));
   assert.equal(alias.conf, 'exact');
-  assert.equal(s.mbPickCandidate_('Chin Chins', [{ id: MBID(8), name: 'The Chin Chins', score: 100 }], 85).artist.id, MBID(8));
+  assert.equal(s.mbPickCandidate_('Chin Chins', [{ id: MBID(8), name: 'The Chin Chins', score: 100, country: 'US' }], 85).artist.id, MBID(8));
 });
 
 test('mbLookup retries MB 503s and keeps links it fetched', () => {
@@ -139,14 +159,14 @@ test('mbLookup retries MB 503s and keeps links it fetched', () => {
 test('mbLookup: links fetch that never lands is flagged for the next run, not dropped', () => {
   const s = setup();
   fakeFetch(s, (url) => {
-    if (url.includes('/artist/?')) return { code: 200, body: { artists: [{ id: MBID(2), name: 'GRiZ', score: 100 }] } };
+    if (url.includes('/artist/?')) return { code: 200, body: { artists: [{ id: MBID(2), name: 'GRiZ', score: 100, country: 'US' }] } };
     return { code: 503 };
   });
   const r = s.mbLookup('Griz');
   assert.equal(r.rp, true);
   const e = s.mbCacheEntryFromResult_(r, '2026-12-08');
   assert.equal(e.rp, 1);
-  assert.equal(e.v, 2);
+  assert.equal(e.v, 3);
   assert.equal(s.mbNeedsRelink_(e), true);
   // Pre-v2.50 entries are rechecked first (the match may be wrong), not relinked blind.
   const old = { tags: [{ name: 'edm', count: 1 }], links: { musicbrainz: 'https://musicbrainz.org/artist/' + MBID(2) }, ts: '2026-10-01' };
@@ -312,10 +332,12 @@ test('backfill: looks up new artists, relinks, rechecks old matches, skips title
   s.loadMbCache = () => cache;
   s.saveMbCache = (c) => { saved = c; };
   s.readJsonFile = (name) => (name === 'bay_shows_merged' ? JSON.stringify({ _meta: { built_at: 't' }, events: [
-    { d: '2026-12-10', a: ['Big', 'Griz', 'Cursive'] }, { d: '2026-12-11', a: ['Protoje', 'Xander Hayden', 'Italo Frisco w/Nino MSK', 'Kuru'] },
+    { d: '2026-12-10', a: ['Big', 'Griz', 'Cursive', 'Big Boy'] }, { d: '2026-12-11', a: ['Protoje', 'Xander Hayden', 'Italo Frisco w/Nino MSK', 'Kuru'] },
     { d: '2026-11-01', a: ['Past Act'] }] }) : '');
   s.fetchListRaw = () => { throw new Error('sources must not be fetched when the feed is readable'); };
   // Kuru was swapped by v2.50's tie-break: looked up again.
+  // v2.52 replacement that fails the weak rule: looked up again, now no match.
+  cache['big boy'] = { tags: [{ name: 'reggaeton', count: 1 }], links: { musicbrainz: 'https://musicbrainz.org/artist/' + MBID(20) }, ts: '2026-12-08', v: 2, conf: 'exact', mbid: MBID(20), mbName: 'Big Boy' };
   cache.kuru = { tags: [{ name: 'death metal', count: 1 }], links: { musicbrainz: 'https://musicbrainz.org/artist/' + MBID(12) }, ts: '2026-12-08', v: 2, conf: 'tie', mbid: MBID(12) };
   const calls = fakeFetch(s, (url) => {
     if (url.includes('accounts.spotify.com')) return { code: 200, body: { access_token: 't', expires_in: 3600 } };
@@ -325,10 +347,11 @@ test('backfill: looks up new artists, relinks, rechecks old matches, skips title
     }
     if (url.includes('arid')) {
       const q = decodeURIComponent(url);
-      const known = { [MBID(1)]: 'Big Country', [MBID(2)]: 'GRiZ', [MBID(3)]: 'Cursive' };
-      return { code: 200, body: { artists: Object.keys(known).filter((id) => q.includes(id)).map((id) => ({ id, name: known[id], score: 100 })) } };
+      const known = { [MBID(1)]: 'Big Country', [MBID(2)]: 'GRiZ', [MBID(3)]: 'Cursive', [MBID(20)]: 'Big Boy' };
+      return { code: 200, body: { artists: Object.keys(known).filter((id) => q.includes(id)).map((id) => ({ id, name: known[id], score: 100, country: id === MBID(20) ? 'PR' : 'US' })) } };
     }
     if (url.includes('/artist/?')) {
+      if (url.includes('Big%20Boy')) return { code: 200, body: { artists: [{ id: MBID(20), name: 'Big Boy', score: 100, country: 'PR', tags: [{ name: 'reggaeton', count: 1 }] }] } };
       if (url.includes('Kuru')) return { code: 200, body: { artists: [
         { id: MBID(10), name: 'kuru', score: 100, area: { name: 'Washington, D.C.' } },
         { id: MBID(12), name: 'Kuru', score: 93, area: { name: 'Sacramento' } }] } };
@@ -344,7 +367,7 @@ test('backfill: looks up new artists, relinks, rechecks old matches, skips title
   assert.ok(saved, 'cache saved');
   // New artist: no MB match, Spotify finds it.
   assert.equal(saved['xander hayden'].links.spotify, 'https://open.spotify.com/artist/x1');
-  assert.equal(saved['xander hayden'].v, 2);
+  assert.equal(saved['xander hayden'].v, 3);
   // Rechecked + relinked: MB match kept, Spotify link from url-rels.
   assert.equal(saved.griz.links.spotify, 'https://open.spotify.com/artist/griz');
   assert.deepEqual(plain(saved.griz.tags), [{ name: 'edm', count: 2 }]);
@@ -352,13 +375,15 @@ test('backfill: looks up new artists, relinks, rechecks old matches, skips title
   assert.equal(saved.big.mbid, undefined);
   assert.equal((saved.big.links || {}).musicbrainz, undefined);
   // Recheck: same winner, entry kept and marked.
-  assert.equal(saved.cursive.v, 2);
+  assert.equal(saved.cursive.v, 3);
   assert.equal(saved.cursive.links.homepage, 'https://cursive.example');
   // Manual entries untouched; the event title was never searched.
   assert.equal(saved.protoje, manual);
   assert.ok(!calls.some((u) => /Italo|Frisco/.test(decodeURIComponent(u))));
   assert.ok(s.logs.some((l) => /recheck: "Big" was MB .* \(different name\); now no match/.test(l)));
   assert.equal(saved.kuru.mbid, MBID(10));
+  assert.equal(saved['big boy'].mbid, undefined);
+  assert.ok(s.logs.some((l) => /recheck: "Big Boy" was MB .*\(weak match\); now no match/.test(l)));
   assert.equal(saved.kuru.conf, 'top');
   // v2.52: the batched name check is the first MusicBrainz call of the run.
   assert.ok(calls.find((u) => u.includes('musicbrainz')).includes('arid'), 'name check runs before lookups and relinks');
@@ -375,4 +400,30 @@ test('MB busy breaker: after 6 failed calls in a row the run stops calling Music
   assert.equal(calls.length, 6 * 3, 'six calls of 1 try + 2 retries, then nothing');
   assert.equal(s.mbTooBusy_(), true);
   assert.ok(s.logs.some((l) => /busy on 6 calls in a row/.test(l)));
+});
+
+test('Spotify (v2.53): long Retry-After pauses across runs; per-run and daily caps; 1 s spacing', () => {
+  const NOW = new Date('2026-12-08T20:00:00Z').getTime();
+  const s = setup({ SPOTIFY_CLIENT_ID: 'id', SPOTIFY_CLIENT_SECRET: 'secret' });
+  fakeFetch(s, spotifyRoutes(() => ({ code: 429, headers: { 'retry-after': '81039' }, body: { error: { status: 429 } } })));
+  assert.equal(s.spotifySearchArtist_('A').status, 'stopped');
+  const until = Number(s.PropertiesService.getScriptProperties().getProperty('SPOTIFY_PAUSED_UNTIL'));
+  assert.equal(until, NOW + 81039 * 1000);
+
+  // Per-run cap and spacing.
+  const s2 = setup({ SPOTIFY_CLIENT_ID: 'id', SPOTIFY_CLIENT_SECRET: 'secret' });
+  const calls = fakeFetch(s2, spotifyRoutes(() => ({ code: 200, body: { artists: { items: [] } } })));
+  for (let i = 0; i < 60; i++) s2.spotifySearchArtist_('Act ' + i);
+  assert.equal(calls.filter((u) => u.includes('/v1/search')).length, 40);
+  assert.equal(s2.PropertiesService.getScriptProperties().getProperty('SPOTIFY_DAY_COUNT'), '2026-12-08:40');
+
+  // Daily cap carries across runs (new script load, same day).
+  const s3 = setup({ SPOTIFY_CLIENT_ID: 'id', SPOTIFY_CLIENT_SECRET: 'secret', SPOTIFY_DAY_COUNT: '2026-12-08:200' });
+  const c3 = fakeFetch(s3, spotifyRoutes(() => ({ code: 200, body: { artists: { items: [] } } })));
+  assert.equal(s3.spotifySearchArtist_('Anyone').status, 'stopped');
+  assert.equal(c3.length, 0);
+  // A new Pacific day resets it.
+  const s4 = setup({ SPOTIFY_CLIENT_ID: 'id', SPOTIFY_CLIENT_SECRET: 'secret', SPOTIFY_DAY_COUNT: '2026-12-07:200' });
+  fakeFetch(s4, spotifyRoutes(() => ({ code: 200, body: { artists: { items: [] } } })));
+  assert.equal(s4.spotifySearchArtist_('Anyone').status, 'none');
 });
