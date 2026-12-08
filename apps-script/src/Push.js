@@ -25,11 +25,64 @@
 // hours and retry as new shows; the change times (sot/ra/pt) are the build start,
 // so a change goes out once. Up to 3 = one alert each, more = one summary.
 // TICKET_PUSH_OFF = 1 turns off just this part. testTicketPushAlert().
+//
+// v2.47: the app's ♥ Following > Push alerts has a checkbox per kind (new shows
+// from followed artists, sold out, tickets back, price drops), saved to
+// bay_shows_push_prefs.json in the owner's Drive and read here before each
+// send. A kind that is off is dropped, not held: the cutoff still advances, so
+// turning it back on doesn't bring a backlog. The Script Properties above stay
+// as master switches. Unreadable file = defaults (everything on).
 
 var PUSH_SEND_URL = 'https://bay-shows-auth.dranahan.workers.dev/push/send';
 var PUSH_STATE_PROP = 'PUSH_ALERTS';
 var PUSH_APP_URL = 'https://helpmeimstuckinasimulation.github.io/bay-shows/';
-var PUSH_MAX_SINGLE = 3;   // more new shows than this in one build = one summary alert
+var PUSH_MAX_SINGLE = 3;
+var PUSH_PREFS_FILE_NAME = 'bay_shows_push_prefs.json';
+
+// PUSH_PREFS_BEGIN: which push alerts to send (v19.26). Copied verbatim into
+// apps-script/src/Push.js (push-prefs.test.js checks they match). Stored per
+// account in Drive as {kind: {on, t}}; a kind with no entry uses its default.
+// Keys this version doesn't know are kept, so a newer app's setting survives
+// an older app writing the file.
+const PUSH_PREF_DEFAULTS = { new: true, so: true, ra: true, drop: true };
+function pushPrefsResolve(prefs) {
+  const out = {};
+  for (const k of Object.keys(PUSH_PREF_DEFAULTS)) {
+    const r = prefs && prefs[k];
+    out[k] = r && typeof r === 'object' && typeof r.on === 'boolean' ? r.on : PUSH_PREF_DEFAULTS[k];
+  }
+  return out;
+}
+function mergePushPrefs(a, b) {
+  const out = {}, x = a && typeof a === 'object' ? a : {}, y = b && typeof b === 'object' ? b : {};
+  const ok = r => r && typeof r === 'object' && typeof r.on === 'boolean';
+  const ts = r => (typeof r.t === 'number' && isFinite(r.t) ? r.t : 0);
+  for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) {
+    const p = ok(x[k]) ? x[k] : null, q = ok(y[k]) ? y[k] : null;
+    const w = p && q ? (ts(q) > ts(p) ? q : p) : (p || q);
+    if (w) out[k] = { on: w.on, t: ts(w) };
+  }
+  return out;
+}
+// PUSH_PREFS_END
+
+// Pure: ticket picks narrowed to the change kinds that are on
+// (so = sold out, ra = tickets back, drop = price down).
+function pushTicketFilter_(picked, prefs) {
+  var on = { so: prefs.so, ra: prefs.ra, price: prefs.drop };
+  var out = [];
+  picked.forEach(function(p) {
+    var changes = p.changes.filter(function(c) { return on[c.k]; });
+    if (changes.length) out.push(Object.assign({}, p, { changes: changes }));
+  });
+  return out;
+}
+
+// The owner's alert choices, resolved to {new, so, ra, drop}; defaults if unreadable.
+function readPushPrefs_() {
+  try { return pushPrefsResolve(readOwnerJson_(PUSH_PREFS_FILE_NAME)); }
+  catch (e) { Logger.log('push: could not read ' + PUSH_PREFS_FILE_NAME + ' (' + e + '); using defaults'); return pushPrefsResolve(null); }
+}   // more new shows than this in one build = one summary alert
 
 // Pure: new upcoming shows (fs after sinceMs; null = any) with a followed artist on the bill.
 // [{e, artists: [followed names on the bill]}], by date.
@@ -189,8 +242,9 @@ function sendPushAlertsAfterBuild_(events, buildStartMs) {
   try {
     var props = PropertiesService.getScriptProperties();
     if (props.getProperty('PUSH_ALERTS_OFF')) return;
+    var prefs = readPushPrefs_();
     var follows = readFollowsFile_();
-    var tixOn = !props.getProperty('TICKET_PUSH_OFF');
+    var tixOn = !props.getProperty('TICKET_PUSH_OFF') && (prefs.so || prefs.ra || prefs.drop);
     var starred = tixOn ? readStarredIds_() : null;
     if (!follows && !starred) return;
     var state = null;
@@ -203,8 +257,8 @@ function sendPushAlertsAfterBuild_(events, buildStartMs) {
       return;
     }
     var today = followDigestToday_();
-    var picked = follows ? pushPick_(events, follows, plan.since, today) : [];
-    var tix = tixOn ? pushTicketPick_(events, follows, starred, plan.since, today) : [];
+    var picked = follows && prefs.new ? pushPick_(events, follows, plan.since, today) : [];
+    var tix = tixOn ? pushTicketFilter_(pushTicketPick_(events, follows, starred, plan.since, today), prefs) : [];
     var msgs = pushMessages_(picked).concat(pushTicketMessages_(tix));
     if (msgs.length && !pushSend_(msgs)) {
       Logger.log('push: send failed; will retry these ' + picked.length + ' show(s) and ' + tix.length + ' ticket change(s) next build');
