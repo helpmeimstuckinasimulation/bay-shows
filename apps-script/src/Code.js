@@ -1,5 +1,10 @@
 /**
- * bay_shows_builder.gs  v2.48
+ * bay_shows_builder.gs  v2.49
+ *
+ * CHANGES IN v2.49:
+ *   - Eventbrite shows away from the organizer's home venue get Eventbrite's own
+ *     venue coordinates and maps link (15Utah's San Jose "WAREHOUSE" shows had
+ *     no pin and a maps link to 15 Utah St SF). Registry coordinates still win.
  *
  * CHANGES IN v2.48:
  *   - The daily digest leaves out shows already sent as their own push alert
@@ -240,7 +245,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.48';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.49';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1815,7 +1820,7 @@ var finalPrice = priceRef.value || price;
   var rawTitle = isHz ? (ev.title || '') : artists.join(' · ');
   var et = inferEventType(rawTitle, artists, venue, ev);
 
-  return{id:id,d:date,v:venue,c:city,r: (lookupVenueMeta(venue, venueRegistry).region) || cityToRegion(city),p:finalPrice,t:time,t_show:t_show,te:timeEnd,age:age,et:et,so:ticketRawSoldOut_(ev),pit:false,a:artists.length?artists:[''],g:inferGenres(dedupedTags,venue,artists,mbCache||{},venueRegistry||{},overrides||{},taxonomy||SG2G),s:source,sg:finalSg,lk:flatLk,ln:ln,pr:pr,links:Object.keys(links).length?links:undefined,n:[],da:mentry.da||null,dm:mentry.dm||null,fs:mentry.fs||undefined,aka:ev._aka&&ev._aka.length?ev._aka.slice():undefined,rec:!!ev._recurring,dj:!!(ev._ebIsDJ),community:isCommunity||false,submittedBy:isCommunity?(ev._submittedBy||''):undefined,_pending:isCommunity?(ev._pending||false):undefined,maps_url: ev.maps_url || '',...lookupVenueMeta(venue,venueRegistry)};}
+  return{id:id,d:date,v:venue,c:city,r: (lookupVenueMeta(venue, venueRegistry).region) || cityToRegion(city),p:finalPrice,t:time,t_show:t_show,te:timeEnd,age:age,et:et,so:ticketRawSoldOut_(ev),pit:false,a:artists.length?artists:[''],g:inferGenres(dedupedTags,venue,artists,mbCache||{},venueRegistry||{},overrides||{},taxonomy||SG2G),s:source,sg:finalSg,lk:flatLk,ln:ln,pr:pr,links:Object.keys(links).length?links:undefined,n:[],da:mentry.da||null,dm:mentry.dm||null,fs:mentry.fs||undefined,aka:ev._aka&&ev._aka.length?ev._aka.slice():undefined,rec:!!ev._recurring,dj:!!(ev._ebIsDJ),community:isCommunity||false,submittedBy:isCommunity?(ev._submittedBy||''):undefined,_pending:isCommunity?(ev._pending||false):undefined,maps_url: ev.maps_url || '',...withSourceVenueLoc_(lookupVenueMeta(venue,venueRegistry),ev._venueLoc)};}
 
 // ─── MB-derived subgenre ──────────────────────────────────────────────────────
 var TAG_TO_SUBGENRE={'soul':'R&B/Soul','r&b':'R&B/Soul','rnb':'R&B/Soul','neo soul':'R&B/Soul','neo-soul':'R&B/Soul','contemporary r&b':'R&B/Soul','alternative r&b':'R&B/Soul','motown':'R&B/Soul','quiet storm':'R&B/Soul','smooth soul':'R&B/Soul','blue-eyed soul':'R&B/Soul','pop soul':'R&B/Soul','psychedelic soul':'R&B/Soul','northern soul':'R&B/Soul','southern soul':'R&B/Soul','deep soul':'R&B/Soul','memphis soul':'R&B/Soul','chicago soul':'R&B/Soul','new jack swing':'R&B/Soul','funk soul':'R&B/Soul','hip hop soul':'R&B/Soul','trap soul':'R&B/Soul','doo-wop':'R&B/Soul','r&b/soul':'R&B/Soul','soul music':'R&B/Soul','retro-soul':'R&B/Soul','electro-soul':'R&B/Soul','british soul':'R&B/Soul','jazz':'Jazz','bebop':'Jazz','fusion':'Jazz','smooth jazz':'Jazz','free jazz':'Jazz','latin jazz':'Jazz','acid jazz':'Jazz','hard bop':'Jazz','contemporary jazz':'Jazz','modal jazz':'Jazz','cool jazz':'Jazz','swing':'Jazz','big band':'Jazz','jazz fusion':'Jazz','gospel':'Gospel','blues':'Blues','electric blues':'Blues','chicago blues':'Blues','delta blues':'Blues','hip hop':'Hip-Hop','hip-hop':'Hip-Hop','rap':'Hip-Hop','boom bap':'Hip-Hop','alternative hip hop':'Hip-Hop','conscious hip hop':'Hip-Hop','east coast hip hop':'Hip-Hop','west coast hip hop':'Hip-Hop','southern hip hop':'Hip-Hop','underground hip hop':'Hip-Hop','reggae':'Reggae/Dancehall','dancehall':'Reggae/Dancehall','roots reggae':'Reggae/Dancehall','lovers rock':'Reggae/Dancehall','conscious reggae':'Reggae/Dancehall','dub':'Dub','ska':'Ska','punk':'Punk','hardcore':'Hardcore','post-punk':'Post-punk/Goth Rock','emo':'Post-Hardcore/Emo','post-hardcore':'Post-Hardcore/Emo','metal':'Prog/Power Metal','black metal':'Black/Death Metal','death metal':'Black/Death Metal','doom':'Doom/Sludge/Stoner','thrash':'Thrash','metalcore':'Metalcore/Deathcore','folk':'Folk','country':'Americana/Country','americana':'Americana/Country','bluegrass':'Bluegrass/Roots','singer-songwriter':'Singer-Songwriter','house':'House','techno':'Techno','trance':'Trance/Hard Dance','dubstep':'Bass','drum and bass':'Bass','disco':'Disco/Funk','funk':'Disco/Funk','synthpop':'Synthwave/EBM','new wave':'Synthwave/EBM','cumbia':'Cumbia','salsa':'Cumbia','reggaeton':'Reggaeton/Perreo'};
@@ -2623,15 +2628,49 @@ function ebParseEvent(eventObj,source,sourceType){
   var iso=startLocal.substring(0,10);
   if(!/^\d{4}-\d{2}-\d{2}$/.test(iso))return null;
   var timeStr='';
-  if(startLocal.length>=16){var tp=startLocal.substring(11,16),hr=parseInt(tp.split(':')[0],10),mn=tp.split(':')[1]||'00';var ampm=hr>=12?'pm':'am';hr=hr>12?hr-12:(hr===0?12:hr);timeStr=hr+(mn!=='00'?':'+mn:'')+ampm;}var venue=eventObj.venue||{},venueName=(venue.name||source.name_hint||'Unknown').trim(),address=venue.address||{},mapsUrl=source.maps||'';
+  if(startLocal.length>=16){var tp=startLocal.substring(11,16),hr=parseInt(tp.split(':')[0],10),mn=tp.split(':')[1]||'00';var ampm=hr>=12?'pm':'am';hr=hr>12?hr-12:(hr===0?12:hr);timeStr=hr+(mn!=='00'?':'+mn:'')+ampm;}var venue=eventObj.venue||{},venueName=(venue.name||source.name_hint||'Unknown').trim(),address=venue.address||{},atHome=ebAtOrgHome_(venueName,address,source),mapsUrl=atHome?(source.maps||''):'';
   if(!mapsUrl&&address.address_1){mapsUrl='https://maps.google.com/?q='+encodeURIComponent(address.address_1+' '+(address.city||'')+' '+(address.region||'')+' '+(address.postal_code||''));}var rawTitle=((eventObj.name&&eventObj.name.text)||'').trim();
   if(!rawTitle)return null;
   var title=rawTitle;
   if(/^SET[:\s]/i.test(title))title=title.replace(/^SET[:\s]+/i,'');var parenTags=[],parenRe=/\(([^)]+)\)/g,parenMatch;while((parenMatch=parenRe.exec(title))!==null){var inner=parenMatch[1].trim().toLowerCase();
   if(inner.length>1&&inner.length<40)parenTags.push(inner);}title=title.replace(/\([^)]+\)/g,'').trim();var suffixPatterns=[/\s*[-–]\s*$/,/\s+360\s+experience.*$/i,/\s+all\s+night\s+long\s*$/i,/\s+afterparty\s*$/i,/\s+day\s+party\s*$/i,/\s+block\s+party\s*$/i,/\s+boat\s+party\s*$/i,/\s+rooftop\s+party\s*$/i,/\s+presents.*$/i,/\s+pres\.\s*.*$/i,/\s+tour\s*$/i,/\s+live\s+at.*$/i,/\s+in\s+sf\s*$/i,/\s+in\s+san\s+francisco\s*$/i,/\s+in\s+oakland\s*$/i,/\s*-\s*open\s+to\s+all\s+ages.*$/i,/\s*[-–]\s*free\s+entry.*$/i,/\s+w\/\s+special\s+guests?.*$/i,/\s+w\/\s+friends.*$/i,/\s+\+\s*more\s*$/i,/\s+\+\s*friends\s*$/i,/\s+&\s+friends\s*$/i,/\s+special\s+guests?.*$/i];suffixPatterns.forEach(function(re){title=title.replace(re,'').trim();});var bands=title.split(/\s*(?:,|\/|\+|w\/|feat\.?|ft\.?|with|&)\s*/i).map(function(b){return b.trim();}).filter(function(b){return b.length>1;});if(!bands.length)bands=[title];var JUNK_BANDS={'sf':true,'san francisco':true,'oakland':true,'bay area':true,'tba':true,'tbd':true,'special guest':true,'special guests':true,'more':true,'and more':true,'and friends':true};bands=bands.filter(function(b){return!JUNK_BANDS[b.toLowerCase()];});if(!bands.length)return null;var price='';if(eventObj.is_free)price='free';else if(eventObj.ticket_classes&&eventObj.ticket_classes.length){var minCents=null;eventObj.ticket_classes.forEach(function(tc){if(tc.cost&&tc.cost.value&&(minCents===null||tc.cost.value<minCents))minCents=tc.cost.value;});if(minCents!==null)price='$'+(minCents/100).toFixed(0);}var ticketUrl=eventObj.url||'';
-return{date:iso,venue:venueName,maps_url:mapsUrl,_city:address.city||source.city||'',meta:timeStr+(price?' · '+price:''),bands:bands,lk:ticketUrl,so:!!eventObj.is_sold_out,age:'',_source:source.source,_ebDefaultType:source.default_type||'mixed',_ebParenTags:parenTags};
+return{date:iso,venue:venueName,maps_url:mapsUrl,_city:address.city||source.city||'',meta:timeStr+(price?' · '+price:''),bands:bands,lk:ticketUrl,so:!!eventObj.is_sold_out,age:'',_source:source.source,_ebDefaultType:source.default_type||'mixed',_ebParenTags:parenTags,_venueLoc:ebVenueLoc_(address)};
 }
 
+// v2.49: Eventbrite gives each event's own venue address with coordinates.
+// An organizer can sell a show away from its home room (15Utah's "WAREHOUSE"
+// is 344 Tully Rd, San Jose), so:
+//   - the org's fixed maps link is used only when the show is at the org's
+//     home venue (same city, venue name contains name_hint); otherwise the
+//     link is built from Eventbrite's address;
+//   - the address and coordinates ride along as _venueLoc, and classifyEvent
+//     uses them only when the venue registry has no coordinates for the venue.
+//     The registry always wins; geocoding then has nothing left to do.
+function ebAtOrgHome_(venueName,address,source){
+  if(!source||!source.maps)return false;
+  var c=String(address&&address.city||'').toLowerCase().trim(),oc=String(source.city||'').toLowerCase().trim();
+  if(c&&oc&&c!==oc)return false;
+  var hint=String(source.name_hint||'').toLowerCase().trim(),vn=String(venueName||'').toLowerCase();
+  return !hint||!vn||vn.indexOf(hint)!==-1;
+}
+function ebVenueLoc_(address){
+  if(!address)return undefined;
+  var lat=parseFloat(address.latitude),lng=parseFloat(address.longitude);
+  if(!isFinite(lat)||!isFinite(lng)||(lat===0&&lng===0))return undefined;
+  if(typeof GEOCODE_BOX!=='undefined'&&(lat<GEOCODE_BOX.s||lat>GEOCODE_BOX.n||lng<GEOCODE_BOX.w||lng>GEOCODE_BOX.e))return undefined;
+  var loc={lat:Math.round(lat*1e5)/1e5,lng:Math.round(lng*1e5)/1e5};
+  if(address.address_1)loc.addr=String(address.address_1).trim();
+  return loc;
+}
+// Registry fields win; source coordinates fill in only when the registry has none.
+function withSourceVenueLoc_(vm,loc){
+  vm=vm||{};
+  if(!loc||(vm.lat!=null&&vm.lat!==''&&vm.lng!=null&&vm.lng!==''))return vm;
+  var out={};Object.keys(vm).forEach(function(k){out[k]=vm[k];});
+  out.lat=loc.lat;out.lng=loc.lng;
+  if(!out.addr&&loc.addr)out.addr=loc.addr;
+  return out;
+}
 function testEbFetch(){var allEvents=fetchEventbrite();Logger.log('Total EB events fetched: '+allEvents.length);allEvents.slice(0,5).forEach(function(ev){Logger.log(ev.date+' | '+ev.venue+' | '+(ev.bands||[]).join(', ')+' | '+ev._source);});}
 function testEventimFetch(){var events=fetchEventim();Logger.log('Total Eventim events fetched: '+events.length);events.slice(0,15).forEach(function(ev){Logger.log(ev.date+' | '+ev.venue+' | '+(ev.bands||[]).join(', ')+' | sg='+(ev._tmSg||'-')+' | lk='+(ev.lk||'').substring(0,70));});var venueCounts={};events.forEach(function(ev){venueCounts[ev.venue]=(venueCounts[ev.venue]||0)+1;});Logger.log('--- Venue distribution ---');Object.keys(venueCounts).sort(function(a,b){return venueCounts[b]-venueCounts[a];}).forEach(function(v){Logger.log('  '+venueCounts[v]+'  '+v);});}
 
