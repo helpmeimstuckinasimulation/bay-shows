@@ -32,12 +32,21 @@
 // send. A kind that is off is dropped, not held: the cutoff still advances, so
 // turning it back on doesn't bring a backlog. The Script Properties above stay
 // as master switches. Unreadable file = defaults (everything on).
+//
+// v2.48: each show that got its OWN alert (not one inside a summary alert) and
+// reached at least one device (Worker says sent >= 1) is logged in Script
+// Property PUSH_SENT_LOG as {id: {d, new: fs, so: sot, ra: ra, price: pt}}:
+// which change was alerted, by that change's own timestamp. The daily digest
+// (Digest.js) leaves those out, so a later change to the same show still makes
+// the email. The build now runs this step before the digest.
 
 var PUSH_SEND_URL = 'https://bay-shows-auth.dranahan.workers.dev/push/send';
 var PUSH_STATE_PROP = 'PUSH_ALERTS';
 var PUSH_APP_URL = 'https://helpmeimstuckinasimulation.github.io/bay-shows/';
 var PUSH_MAX_SINGLE = 3;
 var PUSH_PREFS_FILE_NAME = 'bay_shows_push_prefs.json';
+var PUSH_SENT_LOG_PROP = 'PUSH_SENT_LOG';
+var PUSH_SENT_LOG_MAX = 150;   // entries; ~70 bytes each, under the 9 KB property cap
 
 // PUSH_PREFS_BEGIN: which push alerts to send (v19.26). Copied verbatim into
 // apps-script/src/Push.js (push-prefs.test.js checks they match). Stored per
@@ -185,6 +194,48 @@ function pushTicketMessages_(picked) {
   }];
 }
 
+// Pure: for each message pushMessages_(picked).concat(pushTicketMessages_(tix))
+// would send, what it alerts about: [{id, d, new|so|ra|price: change stamp}],
+// empty for a summary alert (a list of names isn't the show's details).
+function pushSentEntries_(picked, tix) {
+  var a = picked.length <= PUSH_MAX_SINGLE
+    ? picked.map(function(p) { return [{ id: p.e.id, d: p.e.d, new: p.e.fs }]; })
+    : picked.length ? [[]] : [];
+  var stamp = { so: 'sot', ra: 'ra', price: 'pt' };
+  var b = tix.length <= PUSH_MAX_SINGLE
+    ? tix.map(function(p) {
+        var x = { id: p.e.id, d: p.e.d };
+        p.changes.forEach(function(c) { x[c.k] = p.e[stamp[c.k]]; });
+        return [x];
+      })
+    : tix.length ? [[]] : [];
+  return a.concat(b);
+}
+
+// Pure: log with `entries` added (stamps merged per show), past shows dropped,
+// capped at PUSH_SENT_LOG_MAX by show date (soonest kept).
+function pushSentLogAdd_(log, entries, todayStr) {
+  var out = {};
+  Object.keys(log || {}).forEach(function(id) { if (log[id] && log[id].d >= todayStr) out[id] = log[id]; });
+  (entries || []).forEach(function(x) {
+    if (!x || !x.id || !(x.d >= todayStr)) return;
+    var cur = Object.assign({}, out[x.id] || {});
+    Object.keys(x).forEach(function(k) { if (k !== 'id' && x[k]) cur[k] = x[k]; });
+    out[x.id] = cur;
+  });
+  var ids = Object.keys(out);
+  if (ids.length > PUSH_SENT_LOG_MAX) {
+    ids.sort(function(p, q) { return out[p].d < out[q].d ? -1 : out[p].d > out[q].d ? 1 : 0; })
+      .slice(PUSH_SENT_LOG_MAX).forEach(function(id) { delete out[id]; });
+  }
+  return out;
+}
+
+function readPushSentLog_() {
+  try { var o = JSON.parse(PropertiesService.getScriptProperties().getProperty(PUSH_SENT_LOG_PROP) || '{}'); return o && typeof o === 'object' ? o : {}; }
+  catch (e) { return {}; }
+}
+
 // Pure: is `hour` (0-23, Pacific) inside spec "22-8"? "off"/blank = never.
 function pushQuiet_(spec, hour) {
   var m = String(spec == null ? '22-8' : spec).trim().match(/^(\d{1,2})\s*-\s*(\d{1,2})$/);
@@ -216,8 +267,15 @@ function pushOwnerSub_() {
 
 // Sends messages through the Worker. Returns true when every request got a 200.
 function pushSend_(messages) {
+  var r = pushSendAll_(messages);
+  return !!r && r.every(function(x) { return x.ok; });
+}
+
+// Sends messages through the Worker: per message {ok: HTTP 200, sent: devices
+// it reached}, or null when there is no secret.
+function pushSendAll_(messages) {
   var secret = String(PropertiesService.getScriptProperties().getProperty('FEED_PUSH_SECRET') || '').trim();
-  if (!secret) { Logger.log('push: FEED_PUSH_SECRET not set; skipped'); return false; }
+  if (!secret) { Logger.log('push: FEED_PUSH_SECRET not set; skipped'); return null; }
   var sub = pushOwnerSub_();
   var resps = UrlFetchApp.fetchAll(messages.map(function(m) {
     return {
@@ -226,13 +284,12 @@ function pushSend_(messages) {
       headers: { Authorization: 'Bearer ' + secret }, muteHttpExceptions: true,
     };
   }));
-  var ok = true;
-  resps.forEach(function(r, i) {
-    var code = r.getResponseCode();
-    Logger.log('push "' + messages[i].title + '": HTTP ' + code + ' ' + r.getContentText().slice(0, 200));
-    if (code !== 200) ok = false;
+  return resps.map(function(r, i) {
+    var code = r.getResponseCode(), text = r.getContentText(), sent = 0;
+    Logger.log('push "' + messages[i].title + '": HTTP ' + code + ' ' + text.slice(0, 200));
+    try { sent = +JSON.parse(text).sent || 0; } catch (e) {}
+    return { ok: code === 200, sent: code === 200 ? sent : 0 };
   });
-  return ok;
 }
 
 function pushHourPT_() { return +Utilities.formatDate(new Date(), 'America/Los_Angeles', 'H'); }
@@ -260,7 +317,13 @@ function sendPushAlertsAfterBuild_(events, buildStartMs) {
     var picked = follows && prefs.new ? pushPick_(events, follows, plan.since, today) : [];
     var tix = tixOn ? pushTicketFilter_(pushTicketPick_(events, follows, starred, plan.since, today), prefs) : [];
     var msgs = pushMessages_(picked).concat(pushTicketMessages_(tix));
-    if (msgs.length && !pushSend_(msgs)) {
+    var res = msgs.length ? pushSendAll_(msgs) : [];
+    if (res && res.length) {
+      var entries = [], about = pushSentEntries_(picked, tix);
+      res.forEach(function(r, i) { if (r.sent > 0) entries = entries.concat(about[i] || []); });
+      if (entries.length) props.setProperty(PUSH_SENT_LOG_PROP, JSON.stringify(pushSentLogAdd_(readPushSentLog_(), entries, today)));
+    }
+    if (msgs.length && !(res && res.every(function(r) { return r.ok; }))) {
       Logger.log('push: send failed; will retry these ' + picked.length + ' show(s) and ' + tix.length + ' ticket change(s) next build');
       return;
     }
