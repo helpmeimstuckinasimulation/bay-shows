@@ -1,5 +1,10 @@
 /**
- * bay_shows_builder.gs  v2.51
+ * bay_shows_builder.gs  v2.52
+ *
+ * CHANGES IN v2.52:
+ *   - backfillMusicBrainz runs the batched name check before new lookups and
+ *     relinks. Relinks (~5 s each) used the whole budget and left 836 entries
+ *     unchecked for several runs.
  *
  * CHANGES IN v2.51 (artist lookup follow-up, after the first v2.50 backfill
  * finished 12 of 3,148 rechecks in a run and swapped two right artists):
@@ -277,7 +282,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.51';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.52';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1986,7 +1991,7 @@ function backfillArtistsFromSources_(mbCache) {
 
 // Collects artists from ALL sources. Runs every 4 hours via setupBackfillTrigger().
 function backfillMusicBrainz() {
-  Logger.log('backfillMusicBrainz v2.51: starting');
+  Logger.log('backfillMusicBrainz v2.52: starting');
   mbBusyState_.streak = 0;
   const startMs = Date.now(), cutoffMs = MB_BACKFILL_CUTOFF * 1000;
   const today = formatLocalDate(new Date());
@@ -2031,26 +2036,8 @@ function backfillMusicBrainz() {
   function timeUp() { return Date.now() - startMs > mbCutoffMs; }
   function spotifyTimeUp() { return Date.now() - startMs > cutoffMs; }
   var done = 0, resolved = 0, lfmHits = 0, transient = 0, relinked = 0, rechecked = 0, replaced = 0, spFound = 0, spTried = 0;
-  for (var i = 0; i < todo.length && !timeUp() && !mbTooBusy_(); i++) {
-    var key = todo[i], result = mbLookup(allArtists[key]);
-    if (result && (result.transient || result.skip)) { if (result.transient) transient++; continue; }
-    var prevSp = mbCache[key] && mbCache[key].spAt;
-    mbCache[key] = mbCacheEntryFromResult_(result, today);
-    if (prevSp) mbCache[key].spAt = prevSp;
-    if (result && result.tags && result.tags.length) { resolved++; if (result._src === 'lastfm') lfmHits++; }
-    done++;
-    if (done % 20 === 0) Logger.log('backfillMusicBrainz: ' + done + '/' + todo.length + ' (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm)');
-  }
-  for (var j = 0; j < relink.length && !timeUp() && !mbTooBusy_(); j++) {
-    var rk = relink[j], re = mbCache[rk], lr = mbFetchLinks_(mbIdFromEntry_(re));
-    if (!lr) { transient++; continue; }
-    var merged = {};
-    Object.keys(re.links || {}).forEach(function(k) { merged[k] = re.links[k]; });
-    Object.keys(lr.links).forEach(function(k) { if (!merged[k]) merged[k] = lr.links[k]; });
-    re.links = merged; delete re.rp; re.relinkedAt = today;
-    if (!re.mbid) re.mbid = mbIdFromEntry_(re);
-    relinked++;
-  }
+  // v2.52: the batched name check runs first. It costs ~1 MB call per 40
+  // entries, and relinks (~5 s each) used to take every run before it got a turn.
   // v2.51 recheck: entries with an MB id are name-checked in batches of 40
   // (mbNamesByIds_); only a name mismatch costs a full lookup. Entries without
   // an id (misses, Last.fm-only) are just marked: their normal 30/90-day
@@ -2076,6 +2063,16 @@ function backfillMusicBrainz() {
       }
     });
   }
+  for (var i = 0; i < todo.length && !timeUp() && !mbTooBusy_(); i++) {
+    var key = todo[i], result = mbLookup(allArtists[key]);
+    if (result && (result.transient || result.skip)) { if (result.transient) transient++; continue; }
+    var prevSp = mbCache[key] && mbCache[key].spAt;
+    mbCache[key] = mbCacheEntryFromResult_(result, today);
+    if (prevSp) mbCache[key].spAt = prevSp;
+    if (result && result.tags && result.tags.length) { resolved++; if (result._src === 'lastfm') lfmHits++; }
+    done++;
+    if (done % 20 === 0) Logger.log('backfillMusicBrainz: ' + done + '/' + todo.length + ' (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm)');
+  }
   for (var m = 0; m < redo.length && !timeUp() && !mbTooBusy_(); m++) {
     var ck = redo[m], old = mbCache[ck], oldId = mbIdFromEntry_(old), name = allArtists[ck];
     var nr = mbLookup(name);
@@ -2086,6 +2083,16 @@ function backfillMusicBrainz() {
     mbCache[ck] = mbCacheEntryFromResult_(nr, today);
     if (keepSp && !(old.links && old.links.spotify)) mbCache[ck].spAt = keepSp;
     replaced++; rechecked++;
+  }
+  for (var j = 0; j < relink.length && !timeUp() && !mbTooBusy_(); j++) {
+    var rk = relink[j], re = mbCache[rk], lr = mbFetchLinks_(mbIdFromEntry_(re));
+    if (!lr) { transient++; continue; }
+    var merged = {};
+    Object.keys(re.links || {}).forEach(function(k) { merged[k] = re.links[k]; });
+    Object.keys(lr.links).forEach(function(k) { if (!merged[k]) merged[k] = lr.links[k]; });
+    re.links = merged; delete re.rp; re.relinkedAt = today;
+    if (!re.mbid) re.mbid = mbIdFromEntry_(re);
+    relinked++;
   }
   // Relinks flagged by the recheck above run in this same pass while time lasts.
   for (var r2 = 0; r2 < recheck.length && !timeUp() && !mbTooBusy_(); r2++) {
@@ -2105,7 +2112,7 @@ function backfillMusicBrainz() {
     });
   }
   if (timeUp()) Logger.log('backfillMusicBrainz: time limit reached. The next run continues.');
-  Logger.log('backfillMusicBrainz v2.51: ' + done + ' lookups (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm), ' +
+  Logger.log('backfillMusicBrainz v2.52: ' + done + ' lookups (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm), ' +
              relinked + ' relinked, ' + rechecked + ' rechecked (' + replaced + ' replaced), ' + transient + ' MB busy (retry next run), ' +
              (mbTooBusy_() ? 'MB stopped early (busy), ' : '') + 'Spotify ' + (spotifyOn ? spFound + '/' + spTried + ' found' + (spotifyState_.stopped ? ' (' + spotifyState_.stopReason + ')' : '') : 'off (no key)'));
 

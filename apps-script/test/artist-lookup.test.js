@@ -360,6 +360,8 @@ test('backfill: looks up new artists, relinks, rechecks old matches, skips title
   assert.ok(s.logs.some((l) => /recheck: "Big" was MB .* \(different name\); now no match/.test(l)));
   assert.equal(saved.kuru.mbid, MBID(10));
   assert.equal(saved.kuru.conf, 'top');
+  // v2.52: the batched name check is the first MusicBrainz call of the run.
+  assert.ok(calls.find((u) => u.includes('musicbrainz')).includes('arid'), 'name check runs before lookups and relinks');
   // Batched: one name-check search for the three cached ids, not one each.
   assert.equal(calls.filter((u) => u.includes('arid')).length, 1);
   assert.ok(!calls.some((u) => u.includes('musicbrainz') && /Cursive/.test(decodeURIComponent(u))), 'kept match needs no MB search');
