@@ -12,7 +12,7 @@
 //     (optional, SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET) finds many of them.
 // Tests: apps-script/test/artist-lookup.test.js.
 
-var ARTIST_LOOKUP_VERSION = 2;  // cache entries written by this code carry v: 2
+var ARTIST_LOOKUP_VERSION = 3;  // v2.53: 3 (weak-match rule); v2.50-v2.52 wrote 2
 
 // ── Name matching ────────────────────────────────────────────────────────────
 // Looser than artistCacheKey: also folds "&"/"and", punctuation and a leading
@@ -42,7 +42,7 @@ function looksLikeEventTitle_(name) {
 }
 
 // ── MusicBrainz ──────────────────────────────────────────────────────────────
-var MB_UA_ = { 'User-Agent': 'BayShowsApp/2.51 (helpmeimstuckinasimulation.github.io)' };
+var MB_UA_ = { 'User-Agent': 'BayShowsApp/2.53 (helpmeimstuckinasimulation.github.io)' };
 // v2.51: shorter waits (was 2.5/6/12 s). A call that still fails is retried on
 // the next run, and after MB_BUSY_LIMIT_ calls in a row fail the run stops
 // asking MusicBrainz (the first v2.50 run spent most of its time waiting).
@@ -107,7 +107,7 @@ function mbPickCandidate_(query, candidates, minScore) {
   (candidates || []).forEach(function(c, i) {
     if ((c.score || 0) < minScore) return;
     var match = mbCandidateNames_(c).some(function(n) { return artistMatchKey_(n) === qk; });
-    if (match) hits.push({ c: c, score: c.score || 0, geo: mbGeoScore_(c), i: i });
+    if (match && !mbWeakMatch_(c, query)) hits.push({ c: c, score: c.score || 0, geo: mbGeoScore_(c), i: i });
   });
   if (!hits.length) return null;
   if (hits.length === 1) return { artist: hits[0].c, conf: 'exact' };
@@ -119,19 +119,40 @@ function mbPickCandidate_(query, candidates, minScore) {
   return { artist: near[0].c, conf: near[0].geo && !near.every(function(h) { return h.geo; }) ? 'local' : 'top' };
 }
 
+// v2.53: a same-name MB artist that nothing ties to this show. The v2.52
+// recheck rightly dropped containment matches (Arthur "Big Boy" Crudup, Dead
+// Meadow, Owl City) but then took the only same-name MB artist, usually a
+// foreign act nobody tags: "Big Boy" on a 924 Gilman hardcore bill -> a Puerto
+// Rican reggaeton artist, "Meadow" -> a Norwegian jazz trio, "Basic" -> Israeli
+// psytrance. Weak = no Bay Area mention, under 3 tag votes, and either matched
+// only through an alias, or from outside the US, or with no country or area at
+// all on a one- or two-word name. Well-tagged touring acts and local acts pass.
+function mbWeakMatch_(c, query) {
+  if (!c || mbGeoScore_(c)) return false;
+  var tagWeight = (c.tags || []).reduce(function(s, t) { return s + (t.count || 0); }, 0);
+  if (tagWeight >= 3) return false;
+  var qk = artistMatchKey_(query);
+  if (artistMatchKey_(c.name || '') !== qk) return true;  // alias-only ("Yam" -> "Yam Yam")
+  var country = c.country || (c.area && c.area.name === 'United States' ? 'US' : '');
+  if (country && country !== 'US') return true;
+  if (!country && !c.area && qk.split(' ').length <= 2) return true;
+  return false;
+}
+
 // v2.51 recheck of pre-v2.50 entries in batches: one MB search returns up to
 // 100 artists by id (arid:(a OR b ...)). An entry is kept when its MB artist has
 // the artist's name or an alias; otherwise it gets a full new lookup. The old
 // same-name pick is kept as is (no re-ranking), so a recheck only drops the
-// "Big" -> Big Country kind of match. Returns {ok, names: {mbid: [names]}}.
+// "Big" -> Big Country kind of match. Returns {ok, names: {mbid: [names]},
+// artists: {mbid: search result}} (v2.53: the artist, for mbWeakMatch_).
 var MB_RECHECK_BATCH = 40;
 function mbNamesByIds_(ids) {
   var q = 'arid:(' + ids.join(' OR ') + ')';
   var r = mbFetchJson_('https://musicbrainz.org/ws/2/artist/?fmt=json&limit=100&query=' + encodeURIComponent(q));
   if (!r.ok) return { ok: false, transient: !!r.transient };
-  var names = {};
-  ((r.data && r.data.artists) || []).forEach(function(a) { names[a.id] = mbCandidateNames_(a); });
-  return { ok: true, names: names };
+  var names = {}, artists = {};
+  ((r.data && r.data.artists) || []).forEach(function(a) { names[a.id] = mbCandidateNames_(a); artists[a.id] = a; });
+  return { ok: true, names: names, artists: artists };
 }
 
 // url-rels for one MB artist -> {links} (keys as mbLinkKeyFromUrl), or null if
@@ -182,7 +203,28 @@ function mbHasOnlyMbLinks_(entry) {
 var SPOTIFY_SEARCH_URL_ = 'https://api.spotify.com/v1/search';
 var SPOTIFY_TOKEN_URL_ = 'https://accounts.spotify.com/api/token';
 var SPOTIFY_RECHECK_DAYS = 30;
-var spotifyState_ = { token: null, expires: 0, stopped: false, stopReason: '' };
+// v2.53: the first busy evening (six manual backfills in ~90 min, ~550 searches
+// back to back) got a 429 with Retry-After 81039 s. Searches are now spaced
+// 1 s apart and capped per run and per Pacific day; a long Retry-After pauses
+// Spotify for that long across runs (SPOTIFY_PAUSED_UNTIL), not just this run.
+var SPOTIFY_GAP_MS = 1000;
+var SPOTIFY_MAX_PER_RUN = 40;
+var SPOTIFY_MAX_PER_DAY = 200;
+var spotifyState_ = { token: null, expires: 0, stopped: false, stopReason: '', runCount: 0, lastAt: 0 };
+
+function spotifyPauseFor_(seconds, why) {
+  PropertiesService.getScriptProperties().setProperty('SPOTIFY_PAUSED_UNTIL', String(Date.now() + seconds * 1000));
+  spotifyStop_(why + '; paused until ' + new Date(Date.now() + seconds * 1000).toISOString());
+}
+
+// Per-Pacific-day request count in SPOTIFY_DAY_COUNT ("yyyy-MM-dd:n").
+function spotifyDayCount_(add) {
+  var p = PropertiesService.getScriptProperties(), today = formatLocalDate(new Date());
+  var raw = String(p.getProperty('SPOTIFY_DAY_COUNT') || ''), m = raw.match(/^(\d{4}-\d{2}-\d{2}):(\d+)$/);
+  var n = m && m[1] === today ? Number(m[2]) : 0;
+  if (add) { n += add; p.setProperty('SPOTIFY_DAY_COUNT', today + ':' + n); }
+  return n;
+}
 
 function spotifyCreds_() {
   var p = PropertiesService.getScriptProperties();
@@ -193,7 +235,9 @@ function spotifyCreds_() {
 function spotifyAvailable_() {
   if (spotifyState_.stopped || !spotifyCreds_()) return false;
   var until = PropertiesService.getScriptProperties().getProperty('SPOTIFY_PAUSED_UNTIL');
-  if (until && Date.now() < Number(until)) { spotifyStop_('paused until ' + new Date(Number(until)).toISOString() + ' (quota)'); return false; }
+  if (until && Date.now() < Number(until)) { spotifyStop_('paused until ' + new Date(Number(until)).toISOString()); return false; }
+  if (spotifyState_.runCount >= SPOTIFY_MAX_PER_RUN) { spotifyStop_(SPOTIFY_MAX_PER_RUN + ' searches this run (cap)'); return false; }
+  if (spotifyDayCount_(0) >= SPOTIFY_MAX_PER_DAY) { spotifyStop_(SPOTIFY_MAX_PER_DAY + ' searches today (daily cap)'); return false; }
   return true;
 }
 
@@ -243,7 +287,11 @@ function spotifySearchArtist_(name) {
   for (var attempt = 0; attempt < 3; attempt++) {
     var token = spotifyToken_(false);
     if (!token) return { status: 'stopped' };
-    var resp;
+    var resp, gap = spotifyState_.lastAt + SPOTIFY_GAP_MS - Date.now();
+    if (gap > 0) Utilities.sleep(gap);
+    spotifyState_.lastAt = Date.now();
+    spotifyState_.runCount++;
+    spotifyDayCount_(1);
     try { resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + token } }); }
     catch (e) { Logger.log('Spotify search failed for "' + name + '": ' + e); return { status: 'error' }; }
     var code = resp.getResponseCode();
@@ -263,12 +311,11 @@ function spotifySearchArtist_(name) {
       var reason = '';
       try { reason = (JSON.parse(resp.getContentText()) || {}).reason || ''; } catch (e) {}
       if (String(reason).toUpperCase() === 'QUOTA_EXCEEDED') {
-        PropertiesService.getScriptProperties().setProperty('SPOTIFY_PAUSED_UNTIL', String(Date.now() + 24 * 3600 * 1000));
-        spotifyStop_('429 QUOTA_EXCEEDED; paused 24 h, no retry');
+        spotifyPauseFor_(24 * 3600, '429 QUOTA_EXCEEDED, no retry');
         return { status: 'stopped' };
       }
       var wait = Number(spotifyHeader_(resp, 'Retry-After')) || 2;
-      if (wait > 30) { spotifyStop_('429 rate limit, Retry-After ' + wait + ' s'); return { status: 'stopped' }; }
+      if (wait > 30) { spotifyPauseFor_(wait, '429 rate limit, Retry-After ' + wait + ' s'); return { status: 'stopped' }; }
       Utilities.sleep(wait * 1000);
       continue;
     }

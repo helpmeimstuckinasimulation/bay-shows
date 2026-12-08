@@ -1,5 +1,18 @@
 /**
- * bay_shows_builder.gs  v2.52
+ * bay_shows_builder.gs  v2.53
+ *
+ * CHANGES IN v2.53:
+ *   - Weak same-name matches are refused (mbWeakMatch_): no Bay Area mention,
+ *     under 3 MB tag votes, and alias-only, non-US, or no country/area on a
+ *     1-2 word name. The v2.52 recheck correctly dropped containment matches
+ *     but then took foreign homonyms ("Big Boy" at 924 Gilman -> Puerto Rican
+ *     reggaeton, "Meadow" -> Norwegian jazz trio). Lookup version 3: v2 entries
+ *     are rechecked (batched); v2.50+ picks failing the rule are looked up again.
+ *   - Spotify: 1 s between searches, 40 per run, 200 per Pacific day
+ *     (SPOTIFY_DAY_COUNT); a long Retry-After now pauses Spotify for that long
+ *     across runs (SPOTIFY_PAUSED_UNTIL). The first evening got Retry-After 81039 s.
+ *   - Recheck log lines give the real reason (different name / weak match /
+ *     v2.50 tie-break pick).
  *
  * CHANGES IN v2.52:
  *   - backfillMusicBrainz runs the batched name check before new lookups and
@@ -282,7 +295,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.52';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.53';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1991,7 +2004,7 @@ function backfillArtistsFromSources_(mbCache) {
 
 // Collects artists from ALL sources. Runs every 4 hours via setupBackfillTrigger().
 function backfillMusicBrainz() {
-  Logger.log('backfillMusicBrainz v2.52: starting');
+  Logger.log('backfillMusicBrainz v2.53: starting');
   mbBusyState_.streak = 0;
   const startMs = Date.now(), cutoffMs = MB_BACKFILL_CUTOFF * 1000;
   const today = formatLocalDate(new Date());
@@ -2044,7 +2057,7 @@ function backfillMusicBrainz() {
   // retry covers them.
   var redo = [];
   var withId = recheck.filter(function(k) {
-    if (mbCache[k].conf === 'tie') { redo.push(k); return false; }
+    if (mbCache[k].conf === 'tie') { redo.push({ k: k, why: 'v2.50 tie-break pick' }); return false; }
     if (mbIdFromEntry_(mbCache[k])) return true;
     mbCache[k].v = ARTIST_LOOKUP_VERSION; rechecked++; return false;
   });
@@ -2054,12 +2067,15 @@ function backfillMusicBrainz() {
     if (!nb.ok) { transient++; continue; }
     batch.forEach(function(k) {
       var e = mbCache[k], id = mbIdFromEntry_(e), names = nb.names[id], qk = artistMatchKey_(allArtists[k]);
-      if (names && names.some(function(n) { return artistMatchKey_(n) === qk; })) {
+      if (!names || !names.some(function(n) { return artistMatchKey_(n) === qk; })) {
+        redo.push({ k: k, why: 'different name' });
+      } else if (e.conf && mbWeakMatch_(nb.artists[id], allArtists[k])) {
+        // Picked by v2.50-v2.52 (they set conf) with nothing tying it to the show.
+        redo.push({ k: k, why: 'weak match' });
+      } else {
         e.v = ARTIST_LOOKUP_VERSION; e.mbid = id; e.mbName = names[0];
         if (mbHasOnlyMbLinks_(e)) e.rp = 1;  // links fetch hit a 503 before v2.50
         rechecked++;
-      } else {
-        redo.push(k);
       }
     });
   }
@@ -2074,11 +2090,11 @@ function backfillMusicBrainz() {
     if (done % 20 === 0) Logger.log('backfillMusicBrainz: ' + done + '/' + todo.length + ' (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm)');
   }
   for (var m = 0; m < redo.length && !timeUp() && !mbTooBusy_(); m++) {
-    var ck = redo[m], old = mbCache[ck], oldId = mbIdFromEntry_(old), name = allArtists[ck];
+    var ck = redo[m].k, why = redo[m].why, old = mbCache[ck], oldId = mbIdFromEntry_(old), name = allArtists[ck];
     var nr = mbLookup(name);
     if (nr && (nr.transient || nr.skip)) { if (nr.transient) transient++; continue; }
     Logger.log('recheck: "' + name + '" was MB ' + oldId + (old.mbName ? ' "' + old.mbName + '"' : '') +
-               ' (different name); now ' + (nr && nr.mbName ? '"' + nr.mbName + '" ' + nr.mbid : 'no match'));
+               ' (' + why + '); now ' + (nr && nr.mbName ? '"' + nr.mbName + '" ' + nr.mbid : 'no match'));
     var keepSp = old.spAt;
     mbCache[ck] = mbCacheEntryFromResult_(nr, today);
     if (keepSp && !(old.links && old.links.spotify)) mbCache[ck].spAt = keepSp;
@@ -2112,7 +2128,7 @@ function backfillMusicBrainz() {
     });
   }
   if (timeUp()) Logger.log('backfillMusicBrainz: time limit reached. The next run continues.');
-  Logger.log('backfillMusicBrainz v2.52: ' + done + ' lookups (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm), ' +
+  Logger.log('backfillMusicBrainz v2.53: ' + done + ' lookups (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm), ' +
              relinked + ' relinked, ' + rechecked + ' rechecked (' + replaced + ' replaced), ' + transient + ' MB busy (retry next run), ' +
              (mbTooBusy_() ? 'MB stopped early (busy), ' : '') + 'Spotify ' + (spotifyOn ? spFound + '/' + spTried + ' found' + (spotifyState_.stopped ? ' (' + spotifyState_.stopReason + ')' : '') : 'off (no key)'));
 
