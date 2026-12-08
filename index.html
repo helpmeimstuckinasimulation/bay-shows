@@ -53,7 +53,14 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.22
+// BAY SHOWS PWA  v19.23
+//
+// Changes vs v19.22:
+//   - Push alerts: ♥ Following > "Alert me about new shows" turns on web push
+//     for this device (iPhone: home-screen app only). The build (Apps Script
+//     v2.45 Push.js) sends one when a followed artist gets a new show; the
+//     Worker keeps subscriptions and signs/encrypts (POST /push, /push/send).
+//     sw.js shows the notification; tapping opens the show (?show=<id>).
 //
 // Changes vs v19.20:
 //   - Share button on cards is an icon (three linked nodes) instead of the
@@ -776,6 +783,98 @@ const lsGet = (key, fallback = null) => {
   try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
 };
 const lsSet = (key, val) => { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} };
+// PUSH_BEGIN: push alerts for followed artists (v19.23; tested by apps-script/test/push-client.test.js)
+// The Worker keeps this device's push subscription (POST /push, session auth)
+// and the build (Apps Script Push.js) asks it to send when a followed artist
+// gets a new show. Per device: turn on in each browser / home-screen app.
+const PUSH_API = WORKER_BASE + '/push';
+const PUSH_SYNC_KEY = 'bay-push-synced-v1';
+const PUSH_RESYNC_MS = 24 * 3600 * 1000;
+function pushB64uToBytes(s) {
+  const b = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
+  const bin = atob(b + '==='.slice((b.length + 3) % 4));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function pushBytesToB64u(buf) {
+  const u = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  let s = '';
+  for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+// 'ok' | 'ios-home' (iPhone/iPad outside the home-screen app: Apple only
+// allows web push there) | 'unsupported'
+function pushSupport(w) {
+  const nav = (w && w.navigator) || {};
+  const ios = /iPad|iPhone|iPod/.test(nav.userAgent || '') || (nav.platform === 'MacIntel' && nav.maxTouchPoints > 1);
+  const standalone = nav.standalone === true || !!(w.matchMedia && w.matchMedia('(display-mode: standalone)').matches);
+  if (ios && !standalone) return 'ios-home';
+  return nav.serviceWorker && 'PushManager' in w && 'Notification' in w ? 'ok' : 'unsupported';
+}
+// Was this browser subscription made with the Worker's current key?
+function pushKeyMatches(sub, keyB64) {
+  const k = sub && sub.options && sub.options.applicationServerKey;
+  return !!k && pushBytesToB64u(k) === keyB64;
+}
+function pushDeviceLabel(ua) {
+  ua = String(ua || '');
+  const dev = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android'
+    : /Macintosh/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /CrOS/.test(ua) ? 'ChromeOS' : /Linux/.test(ua) ? 'Linux' : 'Device';
+  const br = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : '';
+  return br ? dev + ' ' + br : dev;
+}
+async function pushApi(action, payload) {
+  const cur = lsGet(GDRIVE_AUTH_KEY, null);
+  const session = cur && cur.session;
+  if (!session) throw new Error('sign_in');
+  const resp = await fetch(PUSH_API, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, ...(payload || {}) }),
+  });
+  if (resp.status === 401) throw new Error('sign_in');
+  if (!resp.ok) throw new Error('push_' + resp.status);
+  return resp.json();
+}
+async function pushCurrent() {
+  const reg = await navigator.serviceWorker.ready;
+  return reg.pushManager.getSubscription();
+}
+async function pushEnable() {
+  // Asked first, straight from the tap: Safari refuses the prompt after an await.
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') throw new Error(perm === 'denied' ? 'denied' : 'dismissed');
+  const kr = await fetch(PUSH_API + '/key');
+  if (!kr.ok) throw new Error('push_' + kr.status);
+  const { key } = await kr.json();
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (sub && !pushKeyMatches(sub, key)) { await sub.unsubscribe(); sub = null; }
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushB64uToBytes(key) });
+  const st = await pushApi('subscribe', { subscription: sub.toJSON(), key, label: pushDeviceLabel(navigator.userAgent) });
+  lsSet(PUSH_SYNC_KEY, Date.now());
+  return st;
+}
+async function pushDisable() {
+  const sub = await pushCurrent();
+  if (!sub) return;
+  try { await pushApi('unsubscribe', { endpoint: sub.endpoint }); } catch {}
+  await sub.unsubscribe();
+  lsSet(PUSH_SYNC_KEY, 0);
+}
+// On open, signed in, at most daily: if alerts are on here, make sure the
+// Worker still has this subscription under the current key (re-files it after
+// a key reset or a push service dropping it).
+async function pushResync(now) {
+  if (pushSupport(window) !== 'ok' || Notification.permission !== 'granted') return;
+  if (now - (lsGet(PUSH_SYNC_KEY, 0) || 0) < PUSH_RESYNC_MS) return;
+  const sub = await pushCurrent();
+  if (!sub) return;
+  const st = await pushApi('status', { endpoint: sub.endpoint });
+  if (st.on) lsSet(PUSH_SYNC_KEY, now); else await pushEnable();
+}
+// PUSH_END
 
 // ── Overrides helpers ────────────────────────────────────────────
 function loadOverrides() {
@@ -2406,7 +2505,71 @@ function FollowButtons({ kind, name, follows, onSetFollow }) {
   );
 }
 
-function FollowsModal({ follows, prefs, savePrefs, events, fmOf, onSetFollow, onArtistClick, onVenueClick, onClose }) {
+// ── Push alerts box (v19.23), in ♥ Following ─────────────────────
+function PushAlerts({ driveUser, onSignIn }) {
+  const support = useMemo(() => pushSupport(window), []);
+  const [on, setOn] = useState(null);         // null = checking
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(null);
+  useEffect(() => {
+    let live = true;
+    if (support !== 'ok' || !driveUser) { setOn(false); return; }
+    (async () => {
+      try {
+        const sub = await pushCurrent();
+        const st = sub ? await pushApi('status', { endpoint: sub.endpoint }) : { on: false };
+        if (live) setOn(!!st.on);
+      } catch { if (live) setOn(false); }
+    })();
+    return () => { live = false; };
+  }, [support, driveUser]);
+  const run = async fn => {
+    setBusy(true); setMsg(null);
+    try { await fn(); } catch (e) {
+      const m = String((e && e.message) || e);
+      setMsg(m === 'denied' ? 'Notifications are blocked for this site. Allow them in the browser or iOS Settings > Notifications > Bay Shows, then try again.'
+        : m === 'dismissed' ? 'No permission given, so alerts stay off.'
+        : m === 'sign_in' ? 'Sign in with Google again, then retry.'
+        : 'Could not set up alerts (' + m + ').');
+    }
+    setBusy(false);
+  };
+  const box = { margin: '10px 0 2px', padding: '8px 10px', border: '1px solid var(--border)', borderRadius: 'var(--radius)', background: 'var(--bg3)' };
+  const note = { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.5, marginTop: '5px' };
+  const btn = { ...S.actionBtn, fontSize: '11px', padding: '5px 9px', color: 'var(--text2)' };
+  const primary = { ...btn, background: 'var(--accent)', color: 'var(--bg)', borderColor: 'var(--accent)', fontWeight: 700 };
+  const row = { display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' };
+  const title = React.createElement("div", { style: { fontSize: '9px', fontWeight: 700, letterSpacing: '0.12em', color: 'var(--text3)', marginBottom: '5px' } },
+    "PUSH ALERTS", on ? React.createElement("span", { style: { color: 'var(--accent)', marginLeft: '6px' } }, "· ON FOR THIS DEVICE") : null);
+  const err = msg && React.createElement("div", { style: { ...note, color: msg.startsWith('Test sent') ? 'var(--text2)' : 'var(--red)' } }, msg);
+  let body;
+  if (support === 'ios-home') {
+    body = React.createElement("div", { style: note }, "On iPhone, alerts only work in the home-screen app: open Bay Shows from its Home Screen icon (Share > Add to Home Screen if it isn't there) and turn them on there.");
+  } else if (support !== 'ok') {
+    body = React.createElement("div", { style: note }, "This browser can't receive push alerts.");
+  } else if (!driveUser) {
+    body = React.createElement("div", { style: row },
+      React.createElement("button", { style: btn, onClick: onSignIn }, "Sign in with Google"),
+      React.createElement("span", { style: { fontSize: '10px', color: 'var(--text3)' } }, "to get alerts"));
+  } else if (on) {
+    body = React.createElement("div", null,
+      React.createElement("div", { style: row },
+        React.createElement("button", { style: btn, disabled: busy, onClick: () => run(async () => {
+          const r = await pushApi('test', { endpoint: (await pushCurrent()).endpoint });
+          setMsg(r.ok ? 'Test sent. It should arrive in a few seconds.' : 'The push service refused the test (HTTP ' + r.status + '). Turn alerts off and on again.');
+        }) }, "Send test"),
+        React.createElement("button", { style: { ...btn, color: 'var(--text3)' }, disabled: busy, onClick: () => run(async () => { await pushDisable(); setOn(false); }) }, "Turn off")),
+      React.createElement("div", { style: note }, "A notification when an artist you follow gets a new show, checked after each listings update. Nothing between 10 PM and 8 AM; those wait for the next update. Followed venues stay in the daily email."));
+  } else {
+    body = React.createElement("div", null,
+      React.createElement("button", { style: { ...primary, opacity: busy || on === null ? 0.5 : 1 }, disabled: busy || on === null,
+        onClick: () => run(async () => { await pushEnable(); setOn(true); }) }, busy ? 'Turning on…' : '🔔 Alert me about new shows'),
+      React.createElement("div", { style: note }, "Get a notification on this device when an artist you follow gets a new Bay Area show. Turn it on on each device you want alerts on."));
+  }
+  return React.createElement("div", { style: box }, title, body, err);
+}
+
+function FollowsModal({ follows, prefs, savePrefs, events, fmOf, onSetFollow, onArtistClick, onVenueClick, onClose, driveUser, onSignIn }) {
   const [adding, setAdding] = useState('');
   const [addKind, setAddKind] = useState('a');
   useEffect(() => {
@@ -2452,6 +2615,7 @@ function FollowsModal({ follows, prefs, savePrefs, events, fmOf, onSetFollow, on
       ),
       React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.5, marginTop: '6px' } },
         "Follow or set Not following from an artist or venue page (tap its name on a show). Followed shows get a ♥ and count under NEW ♥; followed artists' shows also go into your starred-shows calendar. Syncs across devices when signed in."),
+      React.createElement(PushAlerts, { driveUser, onSignIn }),
       head(`FOLLOWING (${following.length})`),
       following.length ? following.map(row) : React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)' } }, "Nothing yet."),
       React.createElement("div", { style: { display: 'flex', gap: '6px', marginTop: '8px' } },
@@ -4882,6 +5046,11 @@ function App() {
     if (!driveUser) return;
     calApi('status').then(res => calApplied(res)).catch(() => {});
   }, [driveUser && driveUser.email]);
+  // Push alerts (v19.23): keep this device's subscription filed with the Worker.
+  useEffect(() => {
+    if (!driveUser) return;
+    pushResync(Date.now()).catch(() => {});
+  }, [driveUser && driveUser.email]);
   useEffect(() => {
     if (!driveUser || !calSub || !calSub.on || !calPayload || calPayloadSig === calSub.sig) return;
     const t = setTimeout(async () => {
@@ -5269,6 +5438,7 @@ function App() {
     }),
     showFollows && React.createElement(FollowsModal, {
       follows, prefs, savePrefs, events: allEvents, fmOf, onSetFollow: changeFollow,
+      driveUser, onSignIn: signInWithGoogle,
       onArtistClick: name => { setShowFollows(false); setArtistPanel({ name }); },
       onVenueClick: name => { setShowFollows(false); setVenuePanel(name); },
       onClose: () => setShowFollows(false),

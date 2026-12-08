@@ -1,5 +1,12 @@
 /**
- * bay_shows_builder.gs  v2.44
+ * bay_shows_builder.gs  v2.45
+ *
+ * CHANGES IN v2.45:
+ *   - Push alerts (Push.js): after each build, shows first seen this build for
+ *     an artist followed in the app go to the owner's devices as web push
+ *     notifications, via the bay-shows-auth Worker (/push/send, auth
+ *     FEED_PUSH_SECRET). Quiet hours 22-8 PT hold them until the next build
+ *     after (PUSH_QUIET_HOURS). Off: PUSH_ALERTS_OFF = 1. testPushAlert().
  *
  * CHANGES IN v2.44:
  *   - One name per venue (VenueNames.js). Registry column M "Display Name": shows
@@ -215,7 +222,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.43';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.45';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1316,6 +1323,9 @@ function buildBayShows() {
 
   // 11c. Daily follow digest email (v2.35, Digest.js). Never throws.
   sendFollowDigestAfterBuild_(future, buildStartMs);
+
+  // 11c'. Push alerts for followed artists' new shows (v2.45, Push.js). Never throws.
+  sendPushAlertsAfterBuild_(future, buildStartMs);
 
   // 11d. Shadow log of the unapplied "same venue, same time, no shared names"
   //      duplicate rule (v2.40, DedupeShadow.js). Merges nothing. Never throws.

@@ -3,8 +3,8 @@
 // Bump on every app release (index.html "BAY SHOWS PWA vX"): the app shell is
 // served cache-first, so an unchanged sw.js leaves installed apps on the old
 // index.html. apps-script/test/sw-version.test.js checks the two match.
-const APP_VERSION   = '19.22';
-const CACHE_VERSION = 'bay-shows-v29';
+const APP_VERSION   = '19.23';
+const CACHE_VERSION = 'bay-shows-v30';
 const DATA_CACHE = 'bay-shows-data-v1';
 // Map library + OpenFreeMap tiles/fonts/sprites (v19.13). Kept across app
 // releases so a new CACHE_VERSION doesn't re-download ~1 MB of MapLibre, and
@@ -160,6 +160,39 @@ caches.delete(DATA_CACHE).then(() => {
 event.ports[0] && event.ports[0].postMessage({ cleared: true });
 });
 }
+});
+
+// ── Push alerts (v19.23) ──
+// Payload {title, body, url, tag} from the Worker (POST /push/send), already
+// decrypted by the browser. Every push must show a notification (iOS revokes
+// the subscription otherwise), so a bad payload still shows a generic one.
+self.addEventListener('push', (event) => {
+let d = {};
+try { d = event.data ? event.data.json() : {}; } catch (e) { d = {}; }
+const title = typeof d.title === 'string' && d.title ? d.title : 'Bay Shows';
+const opts = {
+body: typeof d.body === 'string' ? d.body : '',
+icon: `${BASE}/icon-192.svg`,
+data: { url: typeof d.url === 'string' ? d.url : `${BASE}/` },
+};
+if (typeof d.tag === 'string' && d.tag) { opts.tag = d.tag; opts.renotify = true; }
+event.waitUntil(self.registration.showNotification(title, opts));
+});
+
+// Tap: open the show in the app (an open app window is reused), only ever
+// within this app's own scope.
+self.addEventListener('notificationclick', (event) => {
+event.notification.close();
+let url;
+try { url = new URL((event.notification.data && event.notification.data.url) || `${BASE}/`, self.location.origin); } catch (e) { url = null; }
+if (!url || url.origin !== self.location.origin || !url.pathname.startsWith(`${BASE}/`)) url = new URL(`${BASE}/`, self.location.origin);
+event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+const win = list.find((c) => c.url.startsWith(self.location.origin + BASE));
+if (win && win.navigate) {
+return win.focus().then(() => win.navigate(url.href)).catch(() => self.clients.openWindow(url.href));
+}
+return self.clients.openWindow(url.href);
+}));
 });
 
 // ── Map cache helpers (v19.13) ──

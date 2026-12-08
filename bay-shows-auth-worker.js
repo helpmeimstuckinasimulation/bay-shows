@@ -15,6 +15,9 @@
  *                     (merged per show by timestamp across devices);
  *                     also enable / rotate / disable / status of the secret link
  *   GET  /cal/<token>.ics — subscribed calendar of those shows (the token is the auth)
+ *   GET  /push/key  — VAPID public key for web push
+ *   POST /push      — the app (Bearer session) adds / removes / tests this device's push subscription
+ *   POST /push/send — Apps Script (Bearer FEED_PUSH_SECRET) sends one alert to an account's devices
  *
  * Security model:
  *   /callback creates an opaque per-browser session id (32 random bytes) and
@@ -35,11 +38,15 @@
  *                           accounts can sign in. Unset = anyone can.
  *   FEED_PUSH_SECRET      — encrypted. Shared with Apps Script (Script Property of the
  *                           same name). Unset = PUT /feed is refused; GET still works.
+ *                           Also authorizes POST /push/send.
+ *   VAPID_PRIVATE_JWK     — optional, encrypted. Web push signing key (JWK with x, y, d).
+ *                           Unset = one is generated on first use and kept in KV push:vapid.
  *
  * KV binding (Cloudflare dashboard → Worker → Settings → Bindings):
  *   BAY_SHOWS_KV          — KV namespace for PKCE state, sessions, refresh tokens,
  *                           the feed copy (feed:v2, feed:links, feed:built:<part>),
- *                           and starred-show calendars (cal:<sub>, caltok:<sha256(token)>)
+ *                           starred-show calendars (cal:<sub>, caltok:<sha256(token)>),
+ *                           and push subscriptions (push:<sub>, push:vapid)
  */
 
 const GOOGLE_AUTH_URL  = 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -810,6 +817,223 @@ ${past ? '' : `<script nonce="${nonce}">location.replace(${JSON.stringify(appUrl
   });
 }
 
+// ── Web push: alerts for followed artists (v2.45 / PWA v19.23) ───
+// Apps Script decides WHAT to send (it has the build's events, the follows
+// file in the owner's Drive and the shared matcher). This Worker only keeps
+// each signed-in person's push subscriptions and does the part Apps Script
+// can't: VAPID signing (ES256) and payload encryption (RFC 8291 aes128gcm).
+//
+//   GET  /push/key   — VAPID public key (base64url, uncompressed P-256 point)
+//   POST /push       — app, Bearer session: subscribe / unsubscribe / status / test
+//   POST /push/send  — Apps Script, Bearer FEED_PUSH_SECRET: {sub, message}
+//
+// VAPID key: env.VAPID_PRIVATE_JWK (a Secret, JWK JSON with x, y, d) if set,
+// otherwise generated on first use and kept in KV push:vapid (same trust as
+// the refresh tokens already in KV). Each stored subscription remembers the
+// key it was made with; after a key change the app re-subscribes on open and
+// stale ones are skipped (not deleted) by /push/send.
+const PUSH_VAPID_KV  = 'push:vapid';
+const pushKey        = sub => 'push:' + sub;
+const PUSH_MAX_DEVICES = 10;
+const PUSH_MAX_BODY  = 4096;
+const PUSH_TTL       = 60 * 60 * 24;      // push service keeps an undelivered alert 1 day
+const PUSH_SUBJECT   = 'https://helpmeimstuckinasimulation.github.io/bay-shows/';
+// Only real browser push services: /push/send must never be a way to make
+// this Worker POST to an arbitrary URL.
+const PUSH_HOSTS = [/^fcm\.googleapis\.com$/, /^([a-z0-9-]+\.)*push\.services\.mozilla\.com$/,
+  /^([a-z0-9-]+\.)*push\.apple\.com$/, /^[a-z0-9-]+\.notify\.windows\.com$/];
+
+function pushEndpointOk(u) {
+  if (typeof u !== 'string' || u.length > 1024) return false;
+  let url;
+  try { url = new URL(u); } catch { return false; }
+  return url.protocol === 'https:' && !url.port && !url.username && PUSH_HOSTS.some(re => re.test(url.hostname));
+}
+
+function b64uBytes(s) {
+  if (typeof s !== 'string' || !/^[A-Za-z0-9_-]*={0,2}$/.test(s)) return null;
+  s = s.replace(/=+$/, '').replace(/-/g, '+').replace(/_/g, '/');
+  try {
+    const bin = atob(s + '==='.slice((s.length + 3) % 4));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch { return null; }
+}
+
+function concatBytes(...parts) {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+
+const utf8 = s => new TextEncoder().encode(s);
+
+// {jwk, pub (base64url raw point)}. Env secret wins over the KV copy.
+async function vapidKeys(env) {
+  let jwk = null;
+  if (env.VAPID_PRIVATE_JWK) {
+    try { jwk = JSON.parse(String(env.VAPID_PRIVATE_JWK).trim()); } catch { jwk = null; }
+  }
+  if (!jwk) {
+    const raw = await env.BAY_SHOWS_KV.get(PUSH_VAPID_KV);
+    if (raw) { try { jwk = JSON.parse(raw); } catch { jwk = null; } }
+  }
+  if (!jwk || !jwk.d || !jwk.x || !jwk.y) {
+    const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    jwk = await crypto.subtle.exportKey('jwk', pair.privateKey);
+    jwk = { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y, d: jwk.d };
+    await env.BAY_SHOWS_KV.put(PUSH_VAPID_KV, JSON.stringify(jwk));
+  }
+  const pub = base64url(concatBytes(new Uint8Array([4]), b64uBytes(jwk.x), b64uBytes(jwk.y)));
+  return { jwk, pub };
+}
+
+async function vapidAuth(endpoint, keys, nowSec) {
+  const key = await crypto.subtle.importKey('jwk', { kty: 'EC', crv: 'P-256', x: keys.jwk.x, y: keys.jwk.y, d: keys.jwk.d, ext: true },
+    { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  const head = base64url(utf8(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
+  const claims = base64url(utf8(JSON.stringify({ aud: new URL(endpoint).origin, exp: nowSec + 12 * 3600, sub: PUSH_SUBJECT })));
+  const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, utf8(head + '.' + claims)));
+  return 'vapid t=' + head + '.' + claims + '.' + base64url(sig) + ', k=' + keys.pub;
+}
+
+async function hkdf(salt, ikm, info, bytes) {
+  const k = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info }, k, bytes * 8));
+}
+
+// RFC 8291 / RFC 8188 aes128gcm, one record. p256dh, auth: base64url from the subscription.
+async function encryptPush(plaintext, p256dh, auth) {
+  const uaPub = b64uBytes(p256dh), authSecret = b64uBytes(auth);
+  if (!uaPub || uaPub.length !== 65 || !authSecret || authSecret.length !== 16) throw new Error('bad_keys');
+  const uaKey = await crypto.subtle.importKey('raw', uaPub, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const as = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const asPub = new Uint8Array(await crypto.subtle.exportKey('raw', as.publicKey));
+  const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: uaKey }, as.privateKey, 256));
+  const ikm = await hkdf(authSecret, shared, concatBytes(utf8('WebPush: info\0'), uaPub, asPub), 32);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const cek = await hkdf(salt, ikm, utf8('Content-Encoding: aes128gcm\0'), 16);
+  const nonce = await hkdf(salt, ikm, utf8('Content-Encoding: nonce\0'), 12);
+  const aes = await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['encrypt']);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce },
+    aes, concatBytes(utf8(plaintext), new Uint8Array([2]))));
+  const rs = new Uint8Array([0, 0, 0x10, 0]);   // record size 4096
+  return concatBytes(salt, rs, new Uint8Array([65]), asPub, ct);
+}
+
+// One delivery. Returns the push service's HTTP status (0 = network error).
+async function sendPush(s, message, keys, nowSec) {
+  try {
+    const body = await encryptPush(JSON.stringify(message), s.p, s.a);
+    const resp = await fetch(s.e, {
+      method: 'POST',
+      headers: {
+        Authorization: await vapidAuth(s.e, keys, nowSec),
+        'Content-Encoding': 'aes128gcm',
+        'Content-Type': 'application/octet-stream',
+        TTL: String(PUSH_TTL),
+        Urgency: 'normal',
+      },
+      body,
+    });
+    return resp.status;
+  } catch { return 0; }
+}
+
+async function readPush(env, sub) {
+  const raw = await env.BAY_SHOWS_KV.get(pushKey(sub));
+  if (!raw) return { subs: [] };
+  try { const o = JSON.parse(raw); return o && Array.isArray(o.subs) ? o : { subs: [] }; } catch { return { subs: [] }; }
+}
+async function writePush(env, sub, rec) {
+  if (!rec.subs.length) return env.BAY_SHOWS_KV.delete(pushKey(sub));
+  return env.BAY_SHOWS_KV.put(pushKey(sub), JSON.stringify(rec));
+}
+
+// Shape check of what the app sends. Titles/bodies are ours, so this is only
+// about size and type, not content.
+function validPushMessage(m) {
+  if (!m || typeof m !== 'object') return null;
+  const str = (v, n) => (typeof v === 'string' && v.length <= n ? v : null);
+  const title = str(m.title, 120), body = str(m.body || '', 400);
+  const url = str(m.url || '', 600), tag = str(m.tag || '', 120);
+  if (!title || body === null || url === null || tag === null) return null;
+  if (url && !url.startsWith(PUSH_SUBJECT)) return null;
+  return { title, body, url: url || PUSH_SUBJECT, tag };
+}
+
+async function handlePushPost(request, env) {
+  const sess = await lookupSession(request, env);
+  if (!sess || !sess.sub) return json({ error: 'invalid_session' }, 401);
+  const text = await request.text();
+  if (text.length > PUSH_MAX_BODY) return json({ error: 'too_large' }, 413);
+  let body;
+  try { body = JSON.parse(text); } catch { return json({ error: 'bad_json' }, 400); }
+  const sub = sess.sub, rec = await readPush(env, sub), keys = await vapidKeys(env);
+  const endpoint = body && (body.endpoint || (body.subscription && body.subscription.endpoint));
+  if (!pushEndpointOk(endpoint)) return json({ error: 'bad_endpoint' }, 400);
+  const mine = rec.subs.find(s => s.e === endpoint);
+  const status = () => ({ on: !!mine && mine.k === keys.pub, stale: !!mine && mine.k !== keys.pub, key: keys.pub, devices: rec.subs.length });
+
+  switch (body.action) {
+    case 'status':
+      return json(status(), 200);
+    case 'subscribe': {
+      const k = (body.subscription && body.subscription.keys) || {};
+      const p = b64uBytes(k.p256dh), a = b64uBytes(k.auth);
+      if (!p || p.length !== 65 || p[0] !== 4 || !a || a.length !== 16) return json({ error: 'bad_keys' }, 400);
+      if (body.key !== keys.pub) return json({ error: 'stale_key', key: keys.pub }, 409);
+      const label = typeof body.label === 'string' ? body.label.slice(0, 40) : '';
+      const entry = { e: endpoint, p: k.p256dh, a: k.auth, k: keys.pub, l: label, t: Date.now() };
+      rec.subs = rec.subs.filter(s => s.e !== endpoint).concat([entry]).slice(-PUSH_MAX_DEVICES);
+      await writePush(env, sub, rec);
+      return json({ on: true, stale: false, key: keys.pub, devices: rec.subs.length }, 200);
+    }
+    case 'unsubscribe':
+      rec.subs = rec.subs.filter(s => s.e !== endpoint);
+      await writePush(env, sub, rec);
+      return json({ on: false, stale: false, key: keys.pub, devices: rec.subs.length }, 200);
+    case 'test': {
+      if (!mine) return json({ error: 'not_subscribed' }, 404);
+      const code = await sendPush(mine, {
+        title: 'Bay Shows test alert', body: 'Push alerts work on this device.', url: PUSH_SUBJECT, tag: 'bay-test',
+      }, keys, Math.floor(Date.now() / 1000));
+      if (code === 404 || code === 410) { rec.subs = rec.subs.filter(s => s !== mine); await writePush(env, sub, rec); }
+      return json({ ok: code >= 200 && code < 300, status: code }, 200);
+    }
+    default:
+      return json({ error: 'bad_action' }, 400);
+  }
+}
+
+// Apps Script: one message to every current device of one Google account.
+async function handlePushSend(request, env) {
+  const expected = String(env.FEED_PUSH_SECRET || '').trim();
+  if (!expected) return json({ error: 'push_not_configured' }, 503);
+  const m = (request.headers.get('Authorization') || '').trim().match(/^Bearer\s+(\S{16,256})$/);
+  if (!m || !(await secretMatches(m[1], expected))) return json({ error: 'unauthorized' }, 401);
+  const text = await request.text();
+  if (text.length > PUSH_MAX_BODY) return json({ error: 'too_large' }, 413);
+  let body;
+  try { body = JSON.parse(text); } catch { return json({ error: 'bad_json' }, 400); }
+  const message = validPushMessage(body && body.message);
+  if (!message) return json({ error: 'bad_message' }, 400);
+  if (typeof body.sub !== 'string' || !/^[0-9]{5,40}$/.test(body.sub)) return json({ error: 'bad_sub' }, 400);
+  const rec = await readPush(env, body.sub), keys = await vapidKeys(env);
+  const live = rec.subs.filter(s => s.k === keys.pub);
+  const now = Math.floor(Date.now() / 1000);
+  const codes = await Promise.all(live.map(s => sendPush(s, message, keys, now)));
+  const gone = new Set(live.filter((s, i) => codes[i] === 404 || codes[i] === 410).map(s => s.e));
+  if (gone.size) { rec.subs = rec.subs.filter(s => !gone.has(s.e)); await writePush(env, body.sub, rec); }
+  return json({
+    devices: live.length, stale: rec.subs.length + gone.size - live.length,
+    sent: codes.filter(c => c >= 200 && c < 300).length, removed: gone.size,
+    failed: codes.filter(c => !(c >= 200 && c < 300) && c !== 404 && c !== 410),
+  }, 200);
+}
+
 // ── Main fetch handler (ES module format) ────────────────────────
 
 export default {
@@ -839,15 +1063,25 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders() });
     }
 
+    if (pathname === '/push/key') {
+      if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405);
+      return json({ key: (await vapidKeys(env)).pub }, 200);
+    }
+    if (pathname === '/push/send') {
+      if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
+      return handlePushSend(request, env);
+    }
+
     if (pathname === '/auth')     return handleAuth(request, env);
     if (pathname === '/callback') return handleCallback(request, env);
 
-    if (pathname === '/refresh' || pathname === '/logout' || pathname === '/cal') {
+    if (pathname === '/refresh' || pathname === '/logout' || pathname === '/cal' || pathname === '/push') {
       if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
       // Not the security boundary (a script can forge Origin). The session is.
       // This just stops other websites from driving these endpoints.
       if (request.headers.get('Origin') !== APP_ORIGIN) return json({ error: 'bad_origin' }, 403);
       if (pathname === '/cal') return handleCalPost(request, env);
+      if (pathname === '/push') return handlePushPost(request, env);
       return pathname === '/refresh' ? handleRefresh(request, env) : handleLogout(request, env);
     }
 
