@@ -65,7 +65,14 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.24
+// BAY SHOWS PWA  v19.25
+//
+// Changes vs v19.24:
+//   - Push alerts box copy: alerts now also cover ticket changes (Apps Script
+//     v2.46): a starred or followed-artist show selling out, getting tickets
+//     back, or dropping in price. No code change.
+//
+// v19.24: share link previews get a brand card image (og-card.png).
 //
 // Changes vs v19.22:
 //   - Push alerts: ♥ Following > "Alert me about new shows" turns on web push
@@ -2571,12 +2578,12 @@ function PushAlerts({ driveUser, onSignIn }) {
           setMsg(r.ok ? 'Test sent. It should arrive in a few seconds.' : 'The push service refused the test (HTTP ' + r.status + '). Turn alerts off and on again.');
         }) }, "Send test"),
         React.createElement("button", { style: { ...btn, color: 'var(--text3)' }, disabled: busy, onClick: () => run(async () => { await pushDisable(); setOn(false); }) }, "Turn off")),
-      React.createElement("div", { style: note }, "A notification when an artist you follow gets a new show, checked after each listings update. Nothing between 10 PM and 8 AM; those wait for the next update. Followed venues stay in the daily email."));
+      React.createElement("div", { style: note }, "A notification when an artist you follow gets a new show, or when a ★ starred show or one with an artist you follow sells out, gets tickets back, or drops in price. Checked after each listings update. Nothing between 10 PM and 8 AM; those wait for the next update. Followed venues and price rises stay in the daily email."));
   } else {
     body = React.createElement("div", null,
       React.createElement("button", { style: { ...primary, opacity: busy || on === null ? 0.5 : 1 }, disabled: busy || on === null,
         onClick: () => run(async () => { await pushEnable(); setOn(true); }) }, busy ? 'Turning on…' : '🔔 Alert me about new shows'),
-      React.createElement("div", { style: note }, "Get a notification on this device when an artist you follow gets a new Bay Area show. Turn it on on each device you want alerts on."));
+      React.createElement("div", { style: note }, "Get a notification on this device when an artist you follow gets a new Bay Area show, or a ★ starred show sells out or drops in price. Turn it on on each device you want alerts on."));
   }
   return React.createElement("div", { style: box }, title, body, err);
 }

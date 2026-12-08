@@ -17,6 +17,14 @@
 // (default "22-8", Pacific; "off" for none): during quiet hours nothing is
 // sent and the shows wait for the first build after. PUSH_ALERTS holds the
 // cutoff {at}. Editor: testPushAlert() sends one alert now.
+//
+// v2.46: ticket changes too. A show that is starred in the app or has a followed
+// artist on the bill (venue follows stay email-only, as above) alerts when, since
+// the last send, it sold out, got tickets back after selling out, or its price
+// went DOWN (Tickets.js; price rises stay in the digest). Same cutoff, quiet
+// hours and retry as new shows; the change times (sot/ra/pt) are the build start,
+// so a change goes out once. Up to 3 = one alert each, more = one summary.
+// TICKET_PUSH_OFF = 1 turns off just this part. testTicketPushAlert().
 
 var PUSH_SEND_URL = 'https://bay-shows-auth.dranahan.workers.dev/push/send';
 var PUSH_STATE_PROP = 'PUSH_ALERTS';
@@ -67,6 +75,60 @@ function pushMessages_(picked) {
     body: (parts.join(', ') + (picked.length > 6 ? ', …' : '')).slice(0, 400),
     url: PUSH_APP_URL,
     tag: 'follow-batch',
+  }];
+}
+
+// Pure: upcoming shows starred or with a followed artist whose tickets changed
+// after sinceMs in a way worth a push: sold out, available again, price down.
+// [{e, star, artists, changes}], by date.
+function pushTicketPick_(events, follows, starred, sinceMs, todayStr) {
+  var out = [];
+  ticketDigestPick_(events, follows, starred, sinceMs, todayStr).forEach(function(p) {
+    var star = p.why[0] === '★ starred';
+    var bill = Array.isArray(p.e.a) ? p.e.a : p.e.a ? [String(p.e.a)] : [];
+    var artists = p.why.filter(function(w) { return bill.indexOf(w) >= 0; });
+    if (!star && !artists.length) return;   // followed venue only: digest
+    var changes = p.changes.filter(function(c) { return c.k !== 'price' || c.up === false; });
+    if (changes.length) out.push({ e: p.e, star: star, artists: artists, changes: changes });
+  });
+  return out;
+}
+
+function pushTicketWhat_(c) {
+  if (c.k === 'so') return 'Sold out';
+  if (c.k === 'ra') return 'Tickets back';
+  return 'Price drop';
+}
+
+// Pure: notification payloads for the picked ticket changes.
+function pushTicketMessages_(picked) {
+  if (!picked.length) return [];
+  var who = function(p) {
+    var bill = (Array.isArray(p.e.a) ? p.e.a : [p.e.a]).filter(Boolean);
+    return p.artists.length ? p.artists.join(', ') : bill.slice(0, 2).join(', ') || p.e.v;
+  };
+  if (picked.length <= PUSH_MAX_SINGLE) {
+    return picked.map(function(p) {
+      var e = p.e;
+      var price = p.changes.filter(function(c) { return c.k === 'price'; })[0];
+      var when = e.t_show || e.t;
+      var line = [followDigestDayLabel_(e.d), e.v, when].filter(Boolean).join(' · ');
+      return {
+        title: (p.star ? '★ ' : '♥ ') + p.changes.map(pushTicketWhat_).join(', ') + ' · ' + who(p),
+        body: ((price ? ticketChangeText_(price).replace(/^Price down: /, '') + '\n' : '') + line).slice(0, 400),
+        url: PUSH_APP_URL + '?show=' + encodeURIComponent(e.id),
+        tag: 'tix-' + String(e.id).slice(0, 100),
+      };
+    });
+  }
+  var parts = picked.slice(0, 5).map(function(p) {
+    return who(p) + ' (' + p.changes.map(pushTicketWhat_).join(', ').toLowerCase() + ')';
+  });
+  return [{
+    title: '★ Ticket changes on ' + picked.length + ' of your shows',
+    body: (parts.join(', ') + (picked.length > 5 ? ', …' : '')).slice(0, 400),
+    url: PUSH_APP_URL,
+    tag: 'tix-batch',
   }];
 }
 
@@ -128,7 +190,9 @@ function sendPushAlertsAfterBuild_(events, buildStartMs) {
     var props = PropertiesService.getScriptProperties();
     if (props.getProperty('PUSH_ALERTS_OFF')) return;
     var follows = readFollowsFile_();
-    if (!follows) return;
+    var tixOn = !props.getProperty('TICKET_PUSH_OFF');
+    var starred = tixOn ? readStarredIds_() : null;
+    if (!follows && !starred) return;
     var state = null;
     try { state = JSON.parse(props.getProperty(PUSH_STATE_PROP) || 'null'); } catch (e) {}
     var quiet = pushQuiet_(props.getProperty('PUSH_QUIET_HOURS'), pushHourPT_());
@@ -138,12 +202,15 @@ function sendPushAlertsAfterBuild_(events, buildStartMs) {
       Logger.log('push: ' + (state ? 'quiet hours, holding' : 'first run; cutoff set to ' + plan.next.at));
       return;
     }
-    var picked = pushPick_(events, follows, plan.since, followDigestToday_());
-    if (picked.length && !pushSend_(pushMessages_(picked))) {
-      Logger.log('push: send failed; will retry these ' + picked.length + ' show(s) next build');
+    var today = followDigestToday_();
+    var picked = follows ? pushPick_(events, follows, plan.since, today) : [];
+    var tix = tixOn ? pushTicketPick_(events, follows, starred, plan.since, today) : [];
+    var msgs = pushMessages_(picked).concat(pushTicketMessages_(tix));
+    if (msgs.length && !pushSend_(msgs)) {
+      Logger.log('push: send failed; will retry these ' + picked.length + ' show(s) and ' + tix.length + ' ticket change(s) next build');
       return;
     }
-    Logger.log('push: ' + picked.length + ' new followed-artist show(s)');
+    Logger.log('push: ' + picked.length + ' new followed-artist show(s), ' + tix.length + ' ticket change(s)');
     props.setProperty(PUSH_STATE_PROP, JSON.stringify(plan.next));
   } catch (e) {
     Logger.log('push failed: ' + e);
@@ -160,4 +227,13 @@ function testPushAlert() {
   msg.title = '(test) ' + msg.title;
   Logger.log('testPushAlert: ' + (pushSend_([msg]) ? 'sent' : 'FAILED (see above)') + '. Account id ' + pushOwnerSub_() +
     '. "devices":0 means no device has turned alerts on while signed in to this Google account.');
+}
+
+// Editor: send one ticket-change alert now, for the next upcoming starred or
+// followed-artist show with any recorded sold-out / back / price-drop change.
+function testTicketPushAlert() {
+  var picked = pushTicketPick_(loadMergedEventsForDigest_(), readFollowsFile_() || {}, readStarredIds_() || {}, null, followDigestToday_()).slice(0, 1);
+  var msg = picked.length ? pushTicketMessages_(picked)[0] : { title: 'Bay Shows test alert', body: 'No starred or followed show has a recorded ticket change yet.', url: PUSH_APP_URL, tag: 'bay-test' };
+  msg.title = '(test) ' + msg.title;
+  Logger.log('testTicketPushAlert: ' + (pushSend_([msg]) ? 'sent' : 'FAILED (see above)'));
 }
