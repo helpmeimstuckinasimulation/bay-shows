@@ -46,7 +46,8 @@ var PUSH_APP_URL = 'https://helpmeimstuckinasimulation.github.io/bay-shows/';
 var PUSH_MAX_SINGLE = 3;
 var PUSH_PREFS_FILE_NAME = 'bay_shows_push_prefs.json';
 var PUSH_SENT_LOG_PROP = 'PUSH_SENT_LOG';
-var PUSH_SENT_LOG_MAX = 150;   // entries; ~70 bytes each, under the 9 KB property cap
+var PUSH_SENT_LOG_MAX = 150;      // entries
+var PUSH_SENT_LOG_BYTES = 8000;   // Script Property values cap at 9 KB
 
 // PUSH_PREFS_BEGIN: which push alerts to send (v19.26). Copied verbatim into
 // apps-script/src/Push.js (push-prefs.test.js checks they match). Stored per
@@ -223,11 +224,10 @@ function pushSentLogAdd_(log, entries, todayStr) {
     Object.keys(x).forEach(function(k) { if (k !== 'id' && x[k]) cur[k] = x[k]; });
     out[x.id] = cur;
   });
-  var ids = Object.keys(out);
-  if (ids.length > PUSH_SENT_LOG_MAX) {
-    ids.sort(function(p, q) { return out[p].d < out[q].d ? -1 : out[p].d > out[q].d ? 1 : 0; })
-      .slice(PUSH_SENT_LOG_MAX).forEach(function(id) { delete out[id]; });
-  }
+  var ids = Object.keys(out).sort(function(p, q) { return out[p].d < out[q].d ? -1 : out[p].d > out[q].d ? 1 : 0; });
+  ids.slice(PUSH_SENT_LOG_MAX).forEach(function(id) { delete out[id]; });
+  ids = ids.slice(0, PUSH_SENT_LOG_MAX);
+  while (ids.length && JSON.stringify(out).length > PUSH_SENT_LOG_BYTES) delete out[ids.pop()];
   return out;
 }
 

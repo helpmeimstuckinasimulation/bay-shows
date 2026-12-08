@@ -68,8 +68,16 @@ test('log: merges per show, drops past shows, caps by soonest date', () => {
   const many = [];
   for (let i = 0; i < 160; i++) many.push({ id: 'm' + i, d: '2027-0' + (1 + (i % 9)) + '-01', new: NEW });
   const capped = ctx.pushSentLogAdd_({}, many, '2026-12-07');
-  assert.equal(Object.keys(capped).length, 150);
-  assert.equal(Object.values(capped).filter(x => x.d === '2027-09-01').length, 7);   // 17 in the latest month, 10 dropped
+  const kept = Object.keys(capped), dropped = many.filter(x => !capped[x.id]);
+  assert.ok(kept.length <= 150 && dropped.length >= 10);
+  assert.ok(Math.max(...kept.map(id => Date.parse(capped[id].d))) <= Math.min(...dropped.map(x => Date.parse(x.d))));   // soonest kept
+  // Long ids and every stamp: trimmed (latest shows first) to fit a Script Property.
+  const big = [];
+  for (let i = 0; i < 150; i++) big.push({ id: 'some-long-source-event-id-' + String(i).padStart(3, '0'), d: '2027-01-' + String(1 + (i % 28)).padStart(2, '0'), new: NEW, so: NEW, ra: NEW, price: NEW });
+  const fit = ctx.pushSentLogAdd_({}, big, '2026-12-07');
+  assert.ok(JSON.stringify(fit).length <= 8000);
+  assert.ok(Object.keys(fit).length > 20);
+  assert.ok(fit['some-long-source-event-id-000']);
 });
 
 test('digest leaves out what was pushed; keeps venue-only shows and price rises; notes the rest', () => {
