@@ -1,0 +1,10 @@
+name: tmp feed snapshot
+on: workflow_dispatch
+jobs:
+  snap:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -sS -H 'Origin: https://helpmeimstuckinasimulation.github.io' https://bay-shows-auth.dranahan.workers.dev/feed -o feed.json
+          wc -c feed.json
+          echo BEGIN; gzip -9c feed.json | base64 -w0; echo; echo END
