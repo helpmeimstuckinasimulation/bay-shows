@@ -153,6 +153,27 @@ with Script Property `FOLLOW_DIGEST_OFF = 1`. Editor helpers: `testFollowDigest`
 (mail all upcoming followed shows now), `showFollowDigest`, `resetFollowDigest`.
 No new scopes.
 
+## Push alerts (`src/Push.js`, v2.45)
+
+After each build, shows first seen in that build for an artist followed in the
+app go out as web push notifications to every device where the owner turned
+alerts on (app: ♥ Following > "Alert me about new shows"; iPhone: home-screen
+app only). Up to 3 new shows = one alert each (tap opens the show); more = one
+summary alert. Followed venues stay in the daily digest, which is unchanged.
+
+- Sending goes through the bay-shows-auth Worker (`POST /push/send`, auth
+  `FEED_PUSH_SECRET`, same as the edge feed). The Worker holds the
+  subscriptions and its VAPID key (generated on first use, KV `push:vapid`;
+  a `VAPID_PRIVATE_JWK` Worker secret overrides it).
+- Recipient: the Google account this script runs as, by its OpenID id, read
+  once from Google tokeninfo and cached in Script Property `PUSH_OWNER_SUB`.
+- `PUSH_QUIET_HOURS` (default `22-8`, Pacific; `off` for none): nothing is sent
+  then; those shows go out after the first build past the window.
+- `PUSH_ALERTS` holds the cutoff `{at}`; the first run only sets it. A failed
+  send leaves it, so the next build retries. `PUSH_ALERTS_OFF = 1` turns it off.
+- Editor: `testPushAlert()` sends one alert now (the next followed-artist show,
+  marked "(test)") and logs the Worker's reply (`devices`, `sent`).
+
 ## Duplicate-rule shadow log (`src/DedupeShadow.js`, v2.40)
 
 Trial run of a duplicate rule that is **not applied**: "same venue, same time, no
