@@ -65,7 +65,14 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.25
+// BAY SHOWS PWA  v19.26
+//
+// Changes vs v19.25:
+//   - Push alerts: choose which alerts you get (♥ Following > Push alerts):
+//     new shows from followed artists, sold out, tickets back, price drops.
+//     One setting for your account, synced through Drive
+//     (bay_shows_push_prefs.json), which the build (Apps Script v2.47) reads
+//     before sending. Per kind {on, t}, newest wins (PUSH_PREFS block).
 //
 // Changes vs v19.24:
 //   - Push alerts box copy: alerts now also cover ticket changes (Apps Script
@@ -892,6 +899,58 @@ async function pushResync(now) {
   if (!sub) return;
   const st = await pushApi('status', { endpoint: sub.endpoint });
   if (st.on) lsSet(PUSH_SYNC_KEY, now); else await pushEnable();
+}
+// PUSH_PREFS_BEGIN: which push alerts to send (v19.26). Copied verbatim into
+// apps-script/src/Push.js (push-prefs.test.js checks they match). Stored per
+// account in Drive as {kind: {on, t}}; a kind with no entry uses its default.
+// Keys this version doesn't know are kept, so a newer app's setting survives
+// an older app writing the file.
+const PUSH_PREF_DEFAULTS = { new: true, so: true, ra: true, drop: true };
+function pushPrefsResolve(prefs) {
+  const out = {};
+  for (const k of Object.keys(PUSH_PREF_DEFAULTS)) {
+    const r = prefs && prefs[k];
+    out[k] = r && typeof r === 'object' && typeof r.on === 'boolean' ? r.on : PUSH_PREF_DEFAULTS[k];
+  }
+  return out;
+}
+function mergePushPrefs(a, b) {
+  const out = {}, x = a && typeof a === 'object' ? a : {}, y = b && typeof b === 'object' ? b : {};
+  const ok = r => r && typeof r === 'object' && typeof r.on === 'boolean';
+  const ts = r => (typeof r.t === 'number' && isFinite(r.t) ? r.t : 0);
+  for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) {
+    const p = ok(x[k]) ? x[k] : null, q = ok(y[k]) ? y[k] : null;
+    const w = p && q ? (ts(q) > ts(p) ? q : p) : (p || q);
+    if (w) out[k] = { on: w.on, t: ts(w) };
+  }
+  return out;
+}
+// PUSH_PREFS_END
+const PUSH_PREFS_KEY = 'bay-push-prefs-v1';
+const GOOG_PUSH_PREFS_FILE = 'bay_shows_push_prefs.json';
+function setPushPref(prefs, kind, on, now) {
+  return { ...(prefs || {}), [kind]: { on: !!on, t: now } };
+}
+const samePushPrefs = (a, b) => {
+  const n = o => { const m = mergePushPrefs(o, {}); return JSON.stringify(Object.keys(m).sort().map(k => [k, m[k].on, m[k].t])); };
+  return n(a) === n(b) && Object.keys(a || {}).length === Object.keys(b || {}).length;
+};
+// Merge this device's choices with Drive's (newest per kind wins), save both
+// sides. One at a time; re-reads local before saving so a tap made during the
+// round trip isn't rolled back.
+let _pushPrefsChain = Promise.resolve();
+function syncPushPrefsWithDrive(token) {
+  const run = async () => {
+    const remote = await driveRead(token, GOOG_PUSH_PREFS_FILE);
+    const m = mergePushPrefs(lsGet(PUSH_PREFS_KEY, {}), mergePushPrefs(remote, {}));
+    const m2 = mergePushPrefs(lsGet(PUSH_PREFS_KEY, {}), m);
+    lsSet(PUSH_PREFS_KEY, m2);
+    if (Object.keys(m2).length && (!remote || !samePushPrefs(m2, remote))) await driveWrite(token, GOOG_PUSH_PREFS_FILE, m2);
+    return m2;
+  };
+  const p = _pushPrefsChain.then(run, run);
+  _pushPrefsChain = p.catch(() => {});
+  return p;
 }
 // PUSH_END
 
@@ -2530,6 +2589,23 @@ function PushAlerts({ driveUser, onSignIn }) {
   const [on, setOn] = useState(null);         // null = checking
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
+  // v19.26: which alerts to send, per account (Drive), not per device.
+  const [prefs, setPrefs] = useState(() => lsGet(PUSH_PREFS_KEY, {}));
+  const syncPrefs = useRef(null);
+  if (!syncPrefs.current) {
+    syncPrefs.current = debounce(async () => {
+      try {
+        const token = await getOrRefreshToken();
+        if (token) { await syncPushPrefsWithDrive(token); setPrefs(lsGet(PUSH_PREFS_KEY, {})); }
+      } catch { setMsg('Could not save alert choices to Drive. They are kept on this device and will sync next time.'); }
+    }, 600);
+  }
+  useEffect(() => { if (driveUser) syncPrefs.current(); }, [driveUser]);
+  const togglePref = k => {
+    const next = setPushPref(lsGet(PUSH_PREFS_KEY, {}), k, !pushPrefsResolve(lsGet(PUSH_PREFS_KEY, {}))[k], Date.now());
+    lsSet(PUSH_PREFS_KEY, next); setPrefs(next); setMsg(null);
+    syncPrefs.current();
+  };
   useEffect(() => {
     let live = true;
     if (support !== 'ok' || !driveUser) { setOn(false); return; }
@@ -2578,14 +2654,24 @@ function PushAlerts({ driveUser, onSignIn }) {
           setMsg(r.ok ? 'Test sent. It should arrive in a few seconds.' : 'The push service refused the test (HTTP ' + r.status + '). Turn alerts off and on again.');
         }) }, "Send test"),
         React.createElement("button", { style: { ...btn, color: 'var(--text3)' }, disabled: busy, onClick: () => run(async () => { await pushDisable(); setOn(false); }) }, "Turn off")),
-      React.createElement("div", { style: note }, "A notification when an artist you follow gets a new show, or when a ★ starred show or one with an artist you follow sells out, gets tickets back, or drops in price. Checked after each listings update. Nothing between 10 PM and 8 AM; those wait for the next update. Followed venues and price rises stay in the daily email."));
+      React.createElement("div", { style: note }, "Checked after each listings update. Nothing between 10 PM and 8 AM; those wait for the next update. Followed venues and price rises stay in the daily email."));
   } else {
     body = React.createElement("div", null,
       React.createElement("button", { style: { ...primary, opacity: busy || on === null ? 0.5 : 1 }, disabled: busy || on === null,
         onClick: () => run(async () => { await pushEnable(); setOn(true); }) }, busy ? 'Turning on…' : '🔔 Alert me about new shows'),
       React.createElement("div", { style: note }, "Get a notification on this device when an artist you follow gets a new Bay Area show, or a ★ starred show sells out or drops in price. Turn it on on each device you want alerts on."));
   }
-  return React.createElement("div", { style: box }, title, body, err);
+  // Choices apply to every device with alerts on, so they show whenever signed in.
+  const r = pushPrefsResolve(prefs);
+  const kinds = [['new', 'New shows from artists you follow'], ['so', 'Sold out'], ['ra', 'Tickets back on sale'], ['drop', 'Price drops']];
+  const choices = driveUser && support !== 'unsupported' && React.createElement("div", { style: { marginTop: '9px', borderTop: '1px solid var(--border2)', paddingTop: '7px' } },
+    React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', letterSpacing: '0.1em', marginBottom: '4px' } }, "SEND ALERTS FOR · ALL YOUR DEVICES"),
+    kinds.map(([k, label]) => React.createElement("label", { key: k, style: { display: 'flex', alignItems: 'center', gap: '7px', fontSize: '12px', color: r[k] ? 'var(--text)' : 'var(--text3)', padding: '3px 0', cursor: 'pointer' } },
+      React.createElement("input", { type: 'checkbox', checked: r[k], onChange: () => togglePref(k), style: { accentColor: 'var(--accent)', margin: 0 } }),
+      label)),
+    React.createElement("div", { style: note }, "Ticket alerts are for ★ starred shows and shows with an artist you follow.",
+      !Object.values(r).some(Boolean) ? ' Everything is unchecked, so no alerts will be sent.' : ''));
+  return React.createElement("div", { style: box }, title, body, choices, err);
 }
 
 function FollowsModal({ follows, prefs, savePrefs, events, fmOf, onSetFollow, onArtistClick, onVenueClick, onClose, driveUser, onSignIn }) {

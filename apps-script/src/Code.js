@@ -1,5 +1,11 @@
 /**
- * bay_shows_builder.gs  v2.46
+ * bay_shows_builder.gs  v2.47
+ *
+ * CHANGES IN v2.47:
+ *   - Push alerts honor the app's per-kind choices (♥ Following > Push alerts:
+ *     new shows, sold out, tickets back, price drops), read from
+ *     bay_shows_push_prefs.json in the owner's Drive at send time (Push.js).
+ *     Kinds that are off are dropped, not held.
  *
  * CHANGES IN v2.46:
  *   - Push alerts for ticket changes (Push.js): a starred show, or one with a
@@ -229,7 +235,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.46';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.47';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
