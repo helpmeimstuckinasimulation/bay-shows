@@ -428,6 +428,52 @@ test('backfill: looks up new artists, relinks, rechecks old matches, skips title
   assert.equal(saved['past act'], undefined);
 });
 
+test('v2.55: untagged MB matches get a weekly batched tag refresh', () => {
+  const s = setup();
+  const v = 4;
+  const cache = {
+    // Right MB artist, untagged, last read 10 days ago: refreshed, now tagged.
+    godstomper: { tags: [], links: { musicbrainz: 'https://musicbrainz.org/artist/' + MBID(40) }, ts: '2026-11-29', v, mbid: MBID(40), mbName: 'Godstomper' },
+    // Still untagged on MB: marked so it waits a week.
+    sweat: { tags: [], links: {}, ts: '2026-11-29', v, mbid: MBID(41), mbName: 'Sweat' },
+    // Checked 3 days ago: not due.
+    sunblind: { tags: [], links: {}, ts: '2026-11-20', tagAt: '2026-12-05', v, mbid: MBID(42), mbName: 'Sunblind' },
+    // Already tagged, manual, or no MB id: never in the refresh.
+    cursive: { tags: [{ name: 'emo', count: 2 }], links: {}, ts: '2026-12-01', v, mbid: MBID(3), mbName: 'Cursive' },
+    nobody: { tags: [], links: {}, ts: '2026-12-01', v },
+  };
+  let saved = null;
+  s.loadMbCache = () => cache;
+  s.saveMbCache = (c) => { saved = c; };
+  s.readJsonFile = (name) => (name === 'bay_shows_merged' ? JSON.stringify({ _meta: { built_at: 't' }, events: [
+    { d: '2026-12-10', a: ['Godstomper', 'Sweat', 'Sunblind', 'Cursive', 'Nobody'] }] }) : '');
+  const calls = fakeFetch(s, (url) => {
+    if (url.includes('arid')) {
+      const q = decodeURIComponent(url);
+      const all = [
+        { id: MBID(40), name: 'Godstomper', score: 100, country: 'US', tags: [{ name: 'powerviolence', count: 2 }, { name: 'grindcore', count: 3 }] },
+        { id: MBID(41), name: 'Sweat', score: 100, country: 'US' },
+        { id: MBID(42), name: 'Sunblind', score: 100, country: 'US' },
+      ];
+      return { code: 200, body: { artists: all.filter((a) => q.includes(a.id)) } };
+    }
+    return { code: 200, body: { artists: [] } };
+  });
+  s.backfillMusicBrainz();
+  const arid = calls.filter((u) => u.includes('arid')).map((u) => decodeURIComponent(u));
+  assert.equal(arid.length, 1);
+  assert.ok(arid[0].includes(MBID(40)) && arid[0].includes(MBID(41)));
+  assert.ok(!arid[0].includes(MBID(42)) && !arid[0].includes(MBID(3)));
+  assert.deepEqual(plain(saved.godstomper.tags), [{ name: 'grindcore', count: 3 }, { name: 'powerviolence', count: 2 }]);
+  assert.equal(saved.godstomper.ts, '2026-12-08');
+  assert.equal(saved.sweat.tagAt, '2026-12-08');
+  assert.deepEqual(plain(saved.sweat.tags), []);
+  assert.equal(saved.sunblind.tagAt, '2026-12-05');
+  assert.equal(s.artistOwnGenre_('Godstomper', saved, {}, null), 'Punk/HC');
+  assert.ok(s.logs.some((l) => /tags: "Godstomper" now tagged on MB \(grindcore, powerviolence\)/.test(l)));
+  assert.ok(s.logs.some((l) => /1 newly tagged \(2 untagged due, 1 calls\)/.test(l)));
+});
+
 test('MB busy breaker: after 6 failed calls in a row the run stops calling MusicBrainz', () => {
   const s = setup();
   const calls = fakeFetch(s, () => ({ code: 503 }));
