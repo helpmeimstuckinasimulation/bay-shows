@@ -65,7 +65,13 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.33
+// BAY SHOWS PWA  v19.34
+//
+// Changes vs v19.33:
+//   - Artist page "Tag genres": pick MusicBrainz genres through the app's own
+//     genre > subgenre pills (feed taxonomy.mb) and save them to MusicBrainz as
+//     you (Worker POST /mb, one-time "Connect MusicBrainz"). MbTagPicker +
+//     MBTAG block, mbtag.test.js / mb-worker.test.js.
 //
 // Changes vs v19.32:
 //   - Artist page: "Add N links on MusicBrainz" opens MB's edit form for the
@@ -857,7 +863,7 @@ function spotifyLinkProps(url, appOn, coarse) {
 }
 // SPOTIFY_END
 
-// MBTAG_BEGIN: MusicBrainz tag/add/link-seeding on artist pages (v19.32-19.33; tested by apps-script/test/mbtag.test.js)
+// MBTAG_BEGIN: MusicBrainz tag/add/link-seeding/pill tagging on artist pages (v19.32-19.34; tested by apps-script/test/mbtag.test.js)
 const MB_ARTIST_RE = /^https:\/\/musicbrainz\.org\/artist\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i;
 // Artist-URL relationship type ids (musicbrainz.org/relationships/artist-url,
 // checked 2026-12-09). The editor's "link_type_id" seeding param takes these.
@@ -925,6 +931,45 @@ async function mbFetchUrlRels(id) {
     const j = await r.json();
     return (j.relations || []).map(x => x && x.url && x.url.resource).filter(Boolean);
   } catch (e) { return null; }
+}
+
+// ── Tag genres on MusicBrainz from the app (v19.34) ──
+// The feed's taxonomy.mb lists, per subgenre pill, the MusicBrainz genres the
+// Tag Mapping sheet files under it (Apps Script MbGenres.js), so only real MB
+// genre names are sent and each maps back to the same pill. The Worker (POST
+// /mb) holds the MusicBrainz sign-in and votes the tags as the user.
+const MB_TAG_CHOICES = {};   // subgenre -> [MB genre names]
+const MB_CHOICE_RE = /^[\p{L}\p{N}][\p{L}\p{N} &'\-\/.:!+]{0,59}$/u;
+function setMbTagChoices(raw) {
+  Object.keys(MB_TAG_CHOICES).forEach(k => delete MB_TAG_CHOICES[k]);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+  Object.keys(raw).forEach(sub => {
+    const list = Array.isArray(raw[sub]) ? raw[sub].filter(t => typeof t === 'string' && MB_CHOICE_RE.test(t)) : [];
+    if (list.length) MB_TAG_CHOICES[sub] = list.slice(0, 80);
+  });
+}
+// Top genres (in app order) with at least one subgenre that has choices.
+function mbPickerTops(choices, genreKeys, subsByTop) {
+  return (genreKeys || []).filter(t => mbPickerSubs(t, choices, subsByTop).length > 0);
+}
+function mbPickerSubs(top, choices, subsByTop) {
+  return ((subsByTop && subsByTop[top]) || []).filter(sub => choices && Array.isArray(choices[sub]) && choices[sub].length);
+}
+// Tags to upvote / withdraw to get from `initial` (the user's MB tags) to `selected`.
+function mbTagDiff(initial, selected) {
+  const norm = a => Array.from(new Set((a || []).map(t => String(t).trim().toLowerCase()).filter(Boolean)));
+  const i = norm(initial), s = norm(selected);
+  return { up: s.filter(t => !i.includes(t)), withdraw: i.filter(t => !s.includes(t)) };
+}
+// "#mb=connected" etc. from the Worker's redirect after the MusicBrainz sign-in.
+function mbConnectResultFromHash(hash) {
+  const m = String(hash || '').match(/^#mb=([a-z_]{1,40})$/);
+  return m ? m[1] : null;
+}
+let MB_CONNECT_RESULT = null;
+if (typeof location !== 'undefined' && typeof history !== 'undefined') {
+  MB_CONNECT_RESULT = mbConnectResultFromHash(location.hash);
+  if (MB_CONNECT_RESULT) { try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {} }
 }
 // MBTAG_END
 // PUSH_BEGIN: push alerts for followed artists (v19.23; tested by apps-script/test/push-client.test.js)
@@ -1321,6 +1366,7 @@ function applyFeedLists(taxonomy, regions) {
         tops.forEach(t => GENRE_KEYS_SET.add(t));
       }
     }
+    setMbTagChoices(taxonomy && taxonomy.mb);
     if (Array.isArray(regions) && regions.length) {
       const feed = regions.filter(r => r && typeof r.id === 'string' && r.id);
       const counts = Object.fromEntries(feed.map(r => [r.id, r.count || 0]));
@@ -2868,6 +2914,149 @@ function FollowsModal({ follows, prefs, savePrefs, events, fmOf, onSetFollow, on
   );
 }
 
+// ── MusicBrainz tag picker (v19.34, MBTAG block helpers) ─────────
+const MB_API = WORKER_BASE + '/mb';
+const mbApi = async (action, payload) => {
+  const cur = lsGet(GDRIVE_AUTH_KEY, null);
+  const session = cur && cur.session;
+  if (!session) throw new Error('sign_in');
+  const resp = await fetch(MB_API, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, ...(payload || {}) }),
+  });
+  let data = {};
+  try { data = await resp.json(); } catch (e) {}
+  if (resp.status === 401) throw new Error(data.error === 'mb_connect' ? 'mb_connect' : 'sign_in');
+  if (!resp.ok) throw new Error(data.error || ('mb_' + resp.status));
+  return data;
+};
+const mbRetryBusy = async (fn) => {
+  try { return await fn(); }
+  catch (e) {
+    if (e.message !== 'mb_busy') throw e;
+    await new Promise(r => setTimeout(r, 1500));
+    return fn();
+  }
+};
+const MB_ERRORS = {
+  sign_in: 'Sign in with Google (Settings) first; your MusicBrainz connection is kept per Google account.',
+  mb_busy: 'MusicBrainz is busy right now. Try again in a minute.',
+  mb_unavailable: 'Could not reach MusicBrainz. Try again in a minute.',
+  denied: 'MusicBrainz sign-in was cancelled.',
+  invalid_state: 'That MusicBrainz sign-in link expired. Connect again.',
+  token_exchange_failed: 'MusicBrainz sign-in failed. Connect again.',
+  no_refresh_token: 'MusicBrainz didn’t grant lasting access. Connect again.',
+};
+
+function MbTagPicker({ mbid, defaultTop }) {
+  const [phase, setPhase] = useState('loading');   // loading | sign_in | off | connect | ready
+  const [user, setUser] = useState('');
+  const [initial, setInitial] = useState([]);
+  const [selected, setSelected] = useState([]);
+  const tops = mbPickerTops(MB_TAG_CHOICES, GENRE_KEYS, SUBGENRES_BY_TOP);
+  const [top, setTop] = useState(() => (defaultTop && tops.includes(defaultTop)) ? defaultTop : (tops[0] || null));
+  const [sub, setSub] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(() => (MB_CONNECT_RESULT && MB_CONNECT_RESULT !== 'connected') ? (MB_ERRORS[MB_CONNECT_RESULT] || 'MusicBrainz sign-in failed (' + MB_CONNECT_RESULT + ').') : '');
+
+  const loadTags = async () => {
+    const r = await mbRetryBusy(() => mbApi('usertags', { mbid }));
+    const t = Array.isArray(r.tags) ? r.tags.map(x => String(x).toLowerCase()) : [];
+    setInitial(t); setSelected(t);
+  };
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      try {
+        const st = await mbApi('status');
+        if (!live) return;
+        if (!st.configured) { setPhase('off'); return; }
+        if (!st.connected) { setPhase('connect'); return; }
+        setUser(st.user || '');
+        await loadTags();
+        if (live) setPhase('ready');
+      } catch (e) {
+        if (!live) return;
+        if (e.message === 'sign_in') setPhase('sign_in');
+        else if (e.message === 'mb_connect') setPhase('connect');
+        else { setPhase('ready'); setMsg(MB_ERRORS[e.message] || ('Could not load your MusicBrainz tags (' + e.message + ').')); }
+      }
+    })();
+    return () => { live = false; };
+  }, [mbid]);
+
+  const box = { margin: '4px 0 10px', padding: '9px 10px', border: '1px solid #ba478f44', borderRadius: 'var(--radius)', background: 'var(--bg3)', fontSize: '11px', color: 'var(--text2)' };
+  const note = { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.5, marginTop: '6px' };
+  const btn = { ...S.actionBtn, fontSize: '11px', padding: '5px 9px' };
+  const primary = { ...btn, background: '#ba478f', color: '#fff', borderColor: '#ba478f', fontWeight: 700 };
+  const row = { display: 'flex', gap: '5px', flexWrap: 'wrap', alignItems: 'center', marginTop: '6px' };
+  const pill = (color, on) => ({ ...S.tag(color), fontSize: '10px', padding: '3px 8px', cursor: 'pointer', background: on ? color + '55' : color + '11', fontWeight: on ? 700 : 400 });
+  const msgEl = msg && React.createElement("div", { style: { ...note, color: msg.startsWith('Saved') ? 'var(--text2)' : 'var(--red)' } }, msg);
+
+  const connect = async () => {
+    setBusy(true); setMsg('');
+    try { const r = await mbApi('start'); if (r.url) window.location.href = r.url; }
+    catch (e) { setMsg(MB_ERRORS[e.message] || 'Could not start the MusicBrainz sign-in (' + e.message + ').'); setBusy(false); }
+  };
+  const disconnect = async () => {
+    setBusy(true);
+    try { await mbApi('disconnect'); setPhase('connect'); setUser(''); } catch (e) { setMsg('Could not disconnect (' + e.message + ').'); }
+    setBusy(false);
+  };
+  const toggle = t => setSelected(sel => sel.includes(t) ? sel.filter(x => x !== t) : sel.concat([t]));
+  const diff = mbTagDiff(initial, selected);
+  const changes = diff.up.length + diff.withdraw.length;
+  const save = async () => {
+    setBusy(true); setMsg('');
+    try {
+      await mbRetryBusy(() => mbApi('tag', { mbid, up: diff.up, withdraw: diff.withdraw }));
+      setInitial(selected);
+      setMsg('Saved to MusicBrainz. The app picks it up after the next artist lookup run (every 4 hours) and build.');
+    } catch (e) {
+      if (e.message === 'mb_connect') setPhase('connect');
+      setMsg(MB_ERRORS[e.message] || ('Could not save (' + e.message + ').'));
+    }
+    setBusy(false);
+  };
+
+  if (phase === 'loading') return React.createElement("div", { style: box }, "Checking MusicBrainz…");
+  if (phase === 'sign_in') return React.createElement("div", { style: box }, MB_ERRORS.sign_in);
+  if (phase === 'off') return React.createElement("div", { style: box }, "MusicBrainz tagging isn’t set up yet (the Worker needs MB_CLIENT_ID and MB_CLIENT_SECRET).");
+  if (phase === 'connect') return React.createElement("div", { style: box },
+    "Tags are voted on MusicBrainz as you. Connect your MusicBrainz account once; it stays connected for this Google account.",
+    React.createElement("div", { style: row }, React.createElement("button", { style: primary, disabled: busy, onClick: connect }, busy ? 'Opening…' : 'Connect MusicBrainz')),
+    msgEl);
+
+  const color = (top && GENRES[top] && GENRES[top].color) || '#ba478f';
+  const subs = top ? mbPickerSubs(top, MB_TAG_CHOICES, SUBGENRES_BY_TOP) : [];
+  const chips = sub && MB_TAG_CHOICES[sub] ? MB_TAG_CHOICES[sub] : [];
+  return React.createElement("div", { style: box },
+    React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', gap: '6px', alignItems: 'baseline' } },
+      React.createElement("span", null, "Your MusicBrainz tags", user ? ` (${user})` : ''),
+      React.createElement("button", { style: { fontSize: '10px', color: 'var(--text3)', textDecoration: 'underline' }, disabled: busy, onClick: disconnect }, "disconnect")
+    ),
+    React.createElement("div", { style: row },
+      selected.length ? selected.map(t => React.createElement("button", { key: t, style: pill('#ba478f', true), onClick: () => toggle(t), title: 'Remove' }, t + ' ×'))
+        : React.createElement("span", { style: { fontSize: '10px', color: 'var(--text3)' } }, "None yet. Pick a genre below.")
+    ),
+    React.createElement("div", { style: row },
+      tops.map(t => React.createElement("button", { key: t, style: pill(GENRES[t].color, t === top), onClick: () => { setTop(t); setSub(null); } }, GENRES[t].label))
+    ),
+    top && React.createElement("div", { style: row },
+      subs.map(sg => React.createElement("button", { key: sg, style: pill(color, sg === sub), onClick: () => setSub(sg === sub ? null : sg) }, sg))
+    ),
+    sub && React.createElement("div", { style: { ...row, paddingLeft: '8px', borderLeft: `2px solid ${color}55` } },
+      chips.map(t => React.createElement("button", { key: t, style: pill('#ba478f', selected.includes(t)), onClick: () => toggle(t) }, (selected.includes(t) ? '✓ ' : '+ ') + t))
+    ),
+    React.createElement("div", { style: row },
+      React.createElement("button", { style: changes ? primary : btn, disabled: busy || !changes, onClick: save },
+        busy ? 'Saving…' : changes ? `Save ${changes} change${changes === 1 ? '' : 's'} to MusicBrainz` : 'No changes')
+    ),
+    msgEl
+  );
+}
+
 // ── Artist Panel ─────────────────────────────────────────────────
 function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onVenueClick, onBack, onClose }) {
   const artistEvents = events.filter(e =>
@@ -2883,6 +3072,7 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex,
   const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
   const [spotifyApp, setSpotifyApp] = useState(() => lsGet(SPOTIFY_APP_KEY, false) === true);
   const toggleSpotifyApp = () => { const v = !spotifyApp; setSpotifyApp(v); lsSet(SPOTIFY_APP_KEY, v); };
+  const [mbPickerOpen, setMbPickerOpen] = useState(false);
   // undefined = checking (or no MBID), null = check failed, array = URLs on MB.
   const [mbExisting, setMbExisting] = useState(undefined);
   const mbId = mbArtistId(mbLinks.musicbrainz);
@@ -2972,12 +3162,18 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex,
             style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px dashed #ba478f66', color: '#ba478f', background: 'transparent', textDecoration: 'none' }
           }, `Add ${missing.length} link${missing.length === 1 ? '' : 's'} on MusicBrainz ↗`);
         })(),
+        mbId && Object.keys(MB_TAG_CHOICES).length > 0 && React.createElement("button", {
+          onClick: () => setMbPickerOpen(o => !o),
+          title: 'Vote genre tags onto this artist on MusicBrainz, picked from the app\u2019s genres',
+          style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid #ba478f66', color: mbPickerOpen ? '#fff' : '#ba478f', background: mbPickerOpen ? '#ba478f' : 'transparent', cursor: 'pointer' }
+        }, mbPickerOpen ? 'Tag genres ▴' : 'Tag genres ▾'),
         React.createElement("a", {
           href: mbLinks.lastfm || `https://www.last.fm/search/artists?q=${encodeURIComponent(artistName)}`,
           target: '_blank', rel: 'noopener',
           style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid #d5100744', color: '#d51007', background: '#d5100711', textDecoration: 'none' }
         }, "Last.fm ↗")
       ),
+      mbPickerOpen && mbId && React.createElement(MbTagPicker, { mbid: mbId, defaultTop: typeof mbLinks.g === 'string' ? resolveGenre(mbLinks.g) : null }),
       mbLinks.spotify && !coarse && React.createElement("label", {
         style: { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '10px', color: 'var(--text3)', marginBottom: '8px', cursor: 'pointer' },
         title: 'This device only. Leave off on a computer without the Spotify app.'

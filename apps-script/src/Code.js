@@ -1,5 +1,12 @@
 /**
- * bay_shows_builder.gs  v2.55
+ * bay_shows_builder.gs  v2.56
+ *
+ * CHANGES IN v2.56:
+ *   - Feed taxonomy.mb {subgenre: [MusicBrainz genre]}: the Tag Mapping sheet's
+ *     tags that are MB genres (list cached weekly in bay_shows_mb_genres), for
+ *     the app's "Tag on MusicBrainz" pill picker (MbGenres.js).
+ *   - Subgenre chips use the Tag Mapping sheet over TAG_TO_SUBGENRE, and skip a
+ *     subgenre whose top genre isn't the show's.
  *
  * CHANGES IN v2.55:
  *   - Weekly tag refresh: MB-matched artists with no tags are re-read in the
@@ -313,7 +320,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.55';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.56';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1295,6 +1302,10 @@ function buildBayShows() {
   const recurringStore = loadRecurring();
   const overrides      = loadOverrides();
   const taxonomy       = loadTaxonomy();
+  // v2.56: subgenre chips also use the Tag Mapping sheet (MbGenres.js).
+  var tagMapping = null;
+  try { tagMapping = loadTagMapping_(); setActiveSubgenreMaps_(tagMapping); }
+  catch (e) { Logger.log('loadTagMapping_ failed (subgenres use TAG_TO_SUBGENRE only): ' + e); }
 
   // 3b. Resolve Eventbrite DJ/live flags against MB cache
   ebApplyDjFlags(ebRaw, mbCache);
@@ -1373,6 +1384,13 @@ function buildBayShows() {
   var taxonomyLists = null;
   try { taxonomyLists = writeTaxonomyJSON(); }
   catch (e) { Logger.log('writeTaxonomyJSON failed (feed ships without taxonomy lists): ' + e); }
+  // v2.56: MusicBrainz genres the app offers per subgenre pill (taxonomy.mb).
+  if (taxonomyLists && tagMapping) {
+    try {
+      var mbChoices = mbTagChoices_(tagMapping.tagToSub, loadMbGenres_());
+      if (Object.keys(mbChoices).length) taxonomyLists.mb = mbChoices;
+    } catch (e) { Logger.log('mbTagChoices_ failed (no MB tag picker this build): ' + e); }
+  }
   const regionList = feedRegionList_(future);
 
   // 11. Write merged events
@@ -1880,7 +1898,7 @@ var finalPrice = priceRef.value || price;
   var finalG=inferGenres(dedupedTags,venue,artists,mbCache||{},venueRegistry||{},overrides||{},taxonomy||SG2G);
   // v2.54: subgenre from the act that gave the show its genre, not any act.
   var mbSubgenre=null;
-  if(!dedupedTags.length&&artists.length&&mbCache){var sgTags=subgenreActTags_(artists,mbCache,overrides||{},taxonomy||SG2G,finalG);if(sgTags)mbSubgenre=mbDerivedSubgenre(sgTags);}
+  if(!dedupedTags.length&&artists.length&&mbCache){var sgTags=subgenreActTags_(artists,mbCache,overrides||{},taxonomy||SG2G,finalG);if(sgTags)mbSubgenre=mbDerivedSubgenre(sgTags,finalG);}
   var finalSg=dedupedTags.length?dedupedTags:(mbSubgenre?[mbSubgenre]:[]);
  
   // Build structured links object. Source for merged rl+hz records is 'riotlist'
@@ -1900,7 +1918,10 @@ var finalPrice = priceRef.value || price;
 // ─── MB-derived subgenre ──────────────────────────────────────────────────────
 var TAG_TO_SUBGENRE={'soul':'R&B/Soul','r&b':'R&B/Soul','rnb':'R&B/Soul','neo soul':'R&B/Soul','neo-soul':'R&B/Soul','contemporary r&b':'R&B/Soul','alternative r&b':'R&B/Soul','motown':'R&B/Soul','quiet storm':'R&B/Soul','smooth soul':'R&B/Soul','blue-eyed soul':'R&B/Soul','pop soul':'R&B/Soul','psychedelic soul':'R&B/Soul','northern soul':'R&B/Soul','southern soul':'R&B/Soul','deep soul':'R&B/Soul','memphis soul':'R&B/Soul','chicago soul':'R&B/Soul','new jack swing':'R&B/Soul','funk soul':'R&B/Soul','hip hop soul':'R&B/Soul','trap soul':'R&B/Soul','doo-wop':'R&B/Soul','r&b/soul':'R&B/Soul','soul music':'R&B/Soul','retro-soul':'R&B/Soul','electro-soul':'R&B/Soul','british soul':'R&B/Soul','jazz':'Jazz','bebop':'Jazz','fusion':'Jazz','smooth jazz':'Jazz','free jazz':'Jazz','latin jazz':'Jazz','acid jazz':'Jazz','hard bop':'Jazz','contemporary jazz':'Jazz','modal jazz':'Jazz','cool jazz':'Jazz','swing':'Jazz','big band':'Jazz','jazz fusion':'Jazz','gospel':'Gospel','blues':'Blues','electric blues':'Blues','chicago blues':'Blues','delta blues':'Blues','hip hop':'Hip-Hop','hip-hop':'Hip-Hop','rap':'Hip-Hop','boom bap':'Hip-Hop','alternative hip hop':'Hip-Hop','conscious hip hop':'Hip-Hop','east coast hip hop':'Hip-Hop','west coast hip hop':'Hip-Hop','southern hip hop':'Hip-Hop','underground hip hop':'Hip-Hop','reggae':'Reggae/Dancehall','dancehall':'Reggae/Dancehall','roots reggae':'Reggae/Dancehall','lovers rock':'Reggae/Dancehall','conscious reggae':'Reggae/Dancehall','dub':'Dub','ska':'Ska','punk':'Punk','hardcore':'Hardcore','post-punk':'Post-punk/Goth Rock','emo':'Post-Hardcore/Emo','post-hardcore':'Post-Hardcore/Emo','metal':'Prog/Power Metal','black metal':'Black/Death Metal','death metal':'Black/Death Metal','doom':'Doom/Sludge/Stoner','thrash':'Thrash','metalcore':'Metalcore/Deathcore','folk':'Folk','country':'Americana/Country','americana':'Americana/Country','bluegrass':'Bluegrass/Roots','singer-songwriter':'Singer-Songwriter','house':'House','techno':'Techno','trance':'Trance/Hard Dance','dubstep':'Bass','drum and bass':'Bass','disco':'Disco/Funk','funk':'Disco/Funk','synthpop':'Synthwave/EBM','new wave':'Synthwave/EBM','cumbia':'Cumbia','salsa':'Cumbia','reggaeton':'Reggaeton/Perreo'};
 
-function mbDerivedSubgenre(tags){if(!tags||!tags.length)return null;var sorted=tags.slice().sort(function(a,b){return(tagCount(b)||0)-(tagCount(a)||0);});for(var i=0;i<sorted.length;i++){var t=tagName(sorted[i]);if(!t)continue;var sg=subgenreFromTag_(t,TAG_TO_SUBGENRE);if(sg)return sg;}return null;}  // v2.54: whole words only
+// v2.56: `tops` = the show's genre(s); a subgenre filed under another top is
+// skipped. Map = Tag Mapping sheet over TAG_TO_SUBGENRE once the build loads it
+// (MbGenres.js setActiveSubgenreMaps_); TAG_TO_SUBGENRE alone otherwise.
+function mbDerivedSubgenre(tags,tops){if(!tags||!tags.length)return null;var map=SUBGENRE_ACTIVE_||TAG_TO_SUBGENRE;var topList=tops?(Array.isArray(tops)?tops:[tops]):[];var sorted=tags.slice().sort(function(a,b){return(tagCount(b)||0)-(tagCount(a)||0);});for(var i=0;i<sorted.length;i++){var t=tagName(sorted[i]);if(!t)continue;var sg=subgenreFromTag_(t,map);if(!sg)continue;var top=SUB_TO_TOP_ACTIVE_&&SUB_TO_TOP_ACTIVE_[sg];if(topList.length&&top&&topList.indexOf(top)===-1)continue;return sg;}return null;}  // v2.54: whole words only
 
 // ─── Artist links map ─────────────────────────────────────────────────────────
 // v2.50: overrides sheet links are merged in (column D was loaded but never used),
@@ -2025,7 +2046,7 @@ function backfillArtistsFromSources_(mbCache) {
 
 // Collects artists from ALL sources. Runs every 4 hours via setupBackfillTrigger().
 function backfillMusicBrainz() {
-  Logger.log('backfillMusicBrainz v2.55: starting');
+  Logger.log('backfillMusicBrainz v2.56: starting');
   mbBusyState_.streak = 0;
   const startMs = Date.now(), cutoffMs = MB_BACKFILL_CUTOFF * 1000;
   const today = formatLocalDate(new Date());
@@ -2142,6 +2163,12 @@ function backfillMusicBrainz() {
     Object.keys(lr2.links).forEach(function(k) { if (!re2.links[k]) re2.links[k] = lr2.links[k]; });
     delete re2.rp; re2.relinkedAt = today; relinked++;
   }
+  // v2.56: artists tagged from the app since their tags were last read go first.
+  var appTagged = 0;
+  if (!timeUp() && !mbTooBusy_()) {
+    var appDue = mbAppTaggedDue_(mbCache, Object.keys(allArtists), mbRecentlyTagged_());
+    if (appDue.length) appTagged = mbRefreshAppTagged_(mbCache, appDue, today);
+  }
   // v2.55: weekly tag refresh for matched artists without tags (batched).
   var tagFresh = 0, tagCalls = 0, tagSince = offsetDate(-MB_TAG_REFRESH_DAYS);
   var tagDue = Object.keys(allArtists).filter(function(k) { return !isTitle[k] && mbNeedsTagRefresh_(mbCache[k], tagSince); });
@@ -2166,8 +2193,8 @@ function backfillMusicBrainz() {
     });
   }
   if (timeUp()) Logger.log('backfillMusicBrainz: time limit reached. The next run continues.');
-  Logger.log('backfillMusicBrainz v2.55: ' + done + ' lookups (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm), ' +
-             relinked + ' relinked, ' + rechecked + ' rechecked (' + replaced + ' replaced), ' +
+  Logger.log('backfillMusicBrainz v2.56: ' + done + ' lookups (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm), ' +
+             relinked + ' relinked, ' + rechecked + ' rechecked (' + replaced + ' replaced), ' + appTagged + ' tagged in the app re-read, ' +
              tagFresh + ' newly tagged (' + tagDue.length + ' untagged due, ' + tagCalls + ' calls), ' + transient + ' MB busy (retry next run), ' +
              (mbTooBusy_() ? 'MB stopped early (busy), ' : '') + 'Spotify ' + (spotifyOn ? spFound + '/' + spTried + ' found' + (spotifyState_.stopped ? ' (' + spotifyState_.stopReason + ')' : '') : 'off (no key)'));
 
