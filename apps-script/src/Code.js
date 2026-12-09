@@ -1,5 +1,17 @@
 /**
- * bay_shows_builder.gs  v2.53
+ * bay_shows_builder.gs  v2.54
+ *
+ * CHANGES IN v2.54 (wrong show genres: Godstomper and Sweat bills read Hip-Hop):
+ *   - A short one-word name matching only an MB alias is refused even for a
+ *     well-tagged artist ("Big" -> The Notorious B.I.G.). Lookup version 4; the
+ *     batched recheck redoes such entries ("short alias").
+ *   - Bill genre: when the headliner has no genre, a single opener no longer
+ *     decides it ("POS" -> P.O.S made a grindcore bill Hip-Hop). An opener's
+ *     genre counts if 2+ acts share it or it is the venue's genre; otherwise
+ *     the venue genre is used.
+ *   - Subgenre chip: from the act that gave the show its genre, and whole-word
+ *     tag matching (substring matching made "rock" -> Reggae/Dancehall via
+ *     "lovers rock" and "pop" -> R&B/Soul via "pop soul").
  *
  * CHANGES IN v2.53:
  *   - Weak same-name matches are refused (mbWeakMatch_): no Bay Area mention,
@@ -295,7 +307,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.53';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.54';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1859,8 +1871,10 @@ var finalPrice = priceRef.value || price;
   if(ev._ebIsDJ&&!dedupedTags.length)dedupedTags.push('club');
   if(ev._sfjazzGenres&&ev._sfjazzGenres.length)ev._sfjazzGenres.forEach(function(g){if(dedupedTags.indexOf(g)===-1)dedupedTags.push(g);});
   if(ev._ebParenTags&&ev._ebParenTags.length)ev._ebParenTags.forEach(function(t){if(dedupedTags.indexOf(t)===-1)dedupedTags.push(t);});
+  var finalG=inferGenres(dedupedTags,venue,artists,mbCache||{},venueRegistry||{},overrides||{},taxonomy||SG2G);
+  // v2.54: subgenre from the act that gave the show its genre, not any act.
   var mbSubgenre=null;
-  if(!dedupedTags.length&&artists.length&&mbCache){for(var msi=0;msi<artists.length;msi++){var msKey=artistCacheKey(artists[msi]||'');var msEntry=mbCache[msKey];if(msEntry&&msEntry.tags&&msEntry.tags.length){mbSubgenre=mbDerivedSubgenre(msEntry.tags);if(mbSubgenre)break;}}}
+  if(!dedupedTags.length&&artists.length&&mbCache){var sgTags=subgenreActTags_(artists,mbCache,overrides||{},taxonomy||SG2G,finalG);if(sgTags)mbSubgenre=mbDerivedSubgenre(sgTags);}
   var finalSg=dedupedTags.length?dedupedTags:(mbSubgenre?[mbSubgenre]:[]);
  
   // Build structured links object. Source for merged rl+hz records is 'riotlist'
@@ -1875,12 +1889,12 @@ var finalPrice = priceRef.value || price;
   var rawTitle = isHz ? (ev.title || '') : artists.join(' · ');
   var et = inferEventType(rawTitle, artists, venue, ev);
 
-  return{id:id,d:date,v:venue,c:city,r: (lookupVenueMeta(venue, venueRegistry).region) || cityToRegion(city),p:finalPrice,t:time,t_show:t_show,te:timeEnd,age:age,et:et,so:ticketRawSoldOut_(ev),pit:false,a:artists.length?artists:[''],g:inferGenres(dedupedTags,venue,artists,mbCache||{},venueRegistry||{},overrides||{},taxonomy||SG2G),s:source,sg:finalSg,lk:flatLk,ln:ln,pr:pr,links:Object.keys(links).length?links:undefined,n:[],da:mentry.da||null,dm:mentry.dm||null,fs:mentry.fs||undefined,aka:ev._aka&&ev._aka.length?ev._aka.slice():undefined,rec:!!ev._recurring,dj:!!(ev._ebIsDJ),community:isCommunity||false,submittedBy:isCommunity?(ev._submittedBy||''):undefined,_pending:isCommunity?(ev._pending||false):undefined,maps_url: ev.maps_url || '',...withSourceVenueLoc_(lookupVenueMeta(venue,venueRegistry),ev._venueLoc)};}
+  return{id:id,d:date,v:venue,c:city,r: (lookupVenueMeta(venue, venueRegistry).region) || cityToRegion(city),p:finalPrice,t:time,t_show:t_show,te:timeEnd,age:age,et:et,so:ticketRawSoldOut_(ev),pit:false,a:artists.length?artists:[''],g:finalG,s:source,sg:finalSg,lk:flatLk,ln:ln,pr:pr,links:Object.keys(links).length?links:undefined,n:[],da:mentry.da||null,dm:mentry.dm||null,fs:mentry.fs||undefined,aka:ev._aka&&ev._aka.length?ev._aka.slice():undefined,rec:!!ev._recurring,dj:!!(ev._ebIsDJ),community:isCommunity||false,submittedBy:isCommunity?(ev._submittedBy||''):undefined,_pending:isCommunity?(ev._pending||false):undefined,maps_url: ev.maps_url || '',...withSourceVenueLoc_(lookupVenueMeta(venue,venueRegistry),ev._venueLoc)};}
 
 // ─── MB-derived subgenre ──────────────────────────────────────────────────────
 var TAG_TO_SUBGENRE={'soul':'R&B/Soul','r&b':'R&B/Soul','rnb':'R&B/Soul','neo soul':'R&B/Soul','neo-soul':'R&B/Soul','contemporary r&b':'R&B/Soul','alternative r&b':'R&B/Soul','motown':'R&B/Soul','quiet storm':'R&B/Soul','smooth soul':'R&B/Soul','blue-eyed soul':'R&B/Soul','pop soul':'R&B/Soul','psychedelic soul':'R&B/Soul','northern soul':'R&B/Soul','southern soul':'R&B/Soul','deep soul':'R&B/Soul','memphis soul':'R&B/Soul','chicago soul':'R&B/Soul','new jack swing':'R&B/Soul','funk soul':'R&B/Soul','hip hop soul':'R&B/Soul','trap soul':'R&B/Soul','doo-wop':'R&B/Soul','r&b/soul':'R&B/Soul','soul music':'R&B/Soul','retro-soul':'R&B/Soul','electro-soul':'R&B/Soul','british soul':'R&B/Soul','jazz':'Jazz','bebop':'Jazz','fusion':'Jazz','smooth jazz':'Jazz','free jazz':'Jazz','latin jazz':'Jazz','acid jazz':'Jazz','hard bop':'Jazz','contemporary jazz':'Jazz','modal jazz':'Jazz','cool jazz':'Jazz','swing':'Jazz','big band':'Jazz','jazz fusion':'Jazz','gospel':'Gospel','blues':'Blues','electric blues':'Blues','chicago blues':'Blues','delta blues':'Blues','hip hop':'Hip-Hop','hip-hop':'Hip-Hop','rap':'Hip-Hop','boom bap':'Hip-Hop','alternative hip hop':'Hip-Hop','conscious hip hop':'Hip-Hop','east coast hip hop':'Hip-Hop','west coast hip hop':'Hip-Hop','southern hip hop':'Hip-Hop','underground hip hop':'Hip-Hop','reggae':'Reggae/Dancehall','dancehall':'Reggae/Dancehall','roots reggae':'Reggae/Dancehall','lovers rock':'Reggae/Dancehall','conscious reggae':'Reggae/Dancehall','dub':'Dub','ska':'Ska','punk':'Punk','hardcore':'Hardcore','post-punk':'Post-punk/Goth Rock','emo':'Post-Hardcore/Emo','post-hardcore':'Post-Hardcore/Emo','metal':'Prog/Power Metal','black metal':'Black/Death Metal','death metal':'Black/Death Metal','doom':'Doom/Sludge/Stoner','thrash':'Thrash','metalcore':'Metalcore/Deathcore','folk':'Folk','country':'Americana/Country','americana':'Americana/Country','bluegrass':'Bluegrass/Roots','singer-songwriter':'Singer-Songwriter','house':'House','techno':'Techno','trance':'Trance/Hard Dance','dubstep':'Bass','drum and bass':'Bass','disco':'Disco/Funk','funk':'Disco/Funk','synthpop':'Synthwave/EBM','new wave':'Synthwave/EBM','cumbia':'Cumbia','salsa':'Cumbia','reggaeton':'Reggaeton/Perreo'};
 
-function mbDerivedSubgenre(tags){if(!tags||!tags.length)return null;var sorted=tags.slice().sort(function(a,b){return(tagCount(b)||0)-(tagCount(a)||0);});for(var i=0;i<sorted.length;i++){var t=tagName(sorted[i]);if(!t)continue;if(TAG_TO_SUBGENRE[t])return TAG_TO_SUBGENRE[t];var keys=Object.keys(TAG_TO_SUBGENRE);for(var j=0;j<keys.length;j++){if(t.indexOf(keys[j])!==-1||keys[j].indexOf(t)!==-1)return TAG_TO_SUBGENRE[keys[j]];}}return null;}
+function mbDerivedSubgenre(tags){if(!tags||!tags.length)return null;var sorted=tags.slice().sort(function(a,b){return(tagCount(b)||0)-(tagCount(a)||0);});for(var i=0;i<sorted.length;i++){var t=tagName(sorted[i]);if(!t)continue;var sg=subgenreFromTag_(t,TAG_TO_SUBGENRE);if(sg)return sg;}return null;}  // v2.54: whole words only
 
 // ─── Artist links map ─────────────────────────────────────────────────────────
 // v2.50: overrides sheet links are merged in (column D was loaded but never used),
@@ -1914,7 +1928,8 @@ function inferGenres(tags,venue,artists,mbCache,venueRegistry,overrides,taxonomy
   if(Object.keys(buckets).length)return Object.keys(buckets);
   (tags||[]).forEach(function(tag){var b=tagToBucket_(tag,tx);if(b)buckets[b]=true;});
   if(Object.keys(buckets).length)return Object.keys(buckets);
-  var bill=billGenresFromArtists_(artists,mbCache||{},overrides,tx);
+  var venueG=null;if(venue&&venueRegistry&&typeof venueRegistryMatch_==='function'){var vh0=venueRegistryMatch_(venue,venueRegistry);venueG=(vh0&&vh0.entry&&vh0.entry.genre)||null;}
+  var bill=billGenresFromArtists_(artists,mbCache||{},overrides,tx,venueG);
   if(bill.length)return bill;
   if(artists&&artists.length){artists.forEach(function(artist){if(!artist)return;const kg=classifyByArtistName(artist);if(kg)buckets[kg]=true;});}
   if(Object.keys(buckets).length)return Object.keys(buckets);
@@ -2004,7 +2019,7 @@ function backfillArtistsFromSources_(mbCache) {
 
 // Collects artists from ALL sources. Runs every 4 hours via setupBackfillTrigger().
 function backfillMusicBrainz() {
-  Logger.log('backfillMusicBrainz v2.53: starting');
+  Logger.log('backfillMusicBrainz v2.54: starting');
   mbBusyState_.streak = 0;
   const startMs = Date.now(), cutoffMs = MB_BACKFILL_CUTOFF * 1000;
   const today = formatLocalDate(new Date());
@@ -2069,6 +2084,8 @@ function backfillMusicBrainz() {
       var e = mbCache[k], id = mbIdFromEntry_(e), names = nb.names[id], qk = artistMatchKey_(allArtists[k]);
       if (!names || !names.some(function(n) { return artistMatchKey_(n) === qk; })) {
         redo.push({ k: k, why: 'different name' });
+      } else if (mbShortAliasOnly_(nb.artists[id], allArtists[k])) {
+        redo.push({ k: k, why: 'short alias' });
       } else if (e.conf && mbWeakMatch_(nb.artists[id], allArtists[k])) {
         // Picked by v2.50-v2.52 (they set conf) with nothing tying it to the show.
         redo.push({ k: k, why: 'weak match' });
@@ -2128,7 +2145,7 @@ function backfillMusicBrainz() {
     });
   }
   if (timeUp()) Logger.log('backfillMusicBrainz: time limit reached. The next run continues.');
-  Logger.log('backfillMusicBrainz v2.53: ' + done + ' lookups (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm), ' +
+  Logger.log('backfillMusicBrainz v2.54: ' + done + ' lookups (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm), ' +
              relinked + ' relinked, ' + rechecked + ' rechecked (' + replaced + ' replaced), ' + transient + ' MB busy (retry next run), ' +
              (mbTooBusy_() ? 'MB stopped early (busy), ' : '') + 'Spotify ' + (spotifyOn ? spFound + '/' + spTried + ' found' + (spotifyState_.stopped ? ' (' + spotifyState_.stopReason + ')' : '') : 'off (no key)'));
 
