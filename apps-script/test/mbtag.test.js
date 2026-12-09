@@ -12,8 +12,8 @@ function load() {
   assert.ok(m, 'index.html is missing the MBTAG_BEGIN/END block');
   const ctx = { URLSearchParams };
   vm.createContext(ctx);
-  vm.runInContext(m[0] + '\n;globalThis.__m = { mbTagLink };', ctx);
-  return ctx.__m.mbTagLink;
+  vm.runInContext(m[0] + '\n;globalThis.__m = { mbTagLink, mbMissingLinks, mbAddLinksUrl, mbUrlKey };', ctx);
+  return Object.assign(ctx.__m.mbTagLink, ctx.__m);
 }
 
 const ID = 'a74b1b7f-71a5-4011-9441-d0b5e4122711';
@@ -41,4 +41,47 @@ test('no MBID and no name gives nothing', () => {
   const f = load();
   assert.equal(f(undefined, ''), null);
   assert.equal(f(null, null), null);
+});
+
+const LINKS = {
+  spotify: 'https://open.spotify.com/artist/4Z8W4fKeB5YxbusRsdQVPb',
+  bandcamp: 'https://godstomper.bandcamp.com/',
+  homepage: 'http://www.godstomper.com',
+  instagram: 'https://www.instagram.com/godstomper',
+  musicbrainz: `https://musicbrainz.org/artist/${ID}`,
+  lastfm: 'https://www.last.fm/music/Godstomper',
+  junk: 'https://example.com/x',
+};
+
+test('missing links skip what MB already has (normalized) and unknown keys', () => {
+  const { mbMissingLinks } = load();
+  const have = ['https://open.spotify.com/intl-de/artist/4Z8W4fKeB5YxbusRsdQVPb?si=1', 'https://godstomper.bandcamp.com'];
+  const out = mbMissingLinks(LINKS, have);
+  assert.equal(JSON.stringify(out.map(l => [l.key, l.type])), JSON.stringify([["homepage", 183], ["instagram", 192]]));
+  assert.equal(mbMissingLinks(LINKS, null).map(l => l.key).join(), 'homepage,spotify,bandcamp,instagram');
+  assert.equal(mbMissingLinks({ spotify: 'javascript:alert(1)', homepage: 'ftp://x.com' }, []).length, 0);
+  assert.equal(mbMissingLinks(undefined, []).length, 0);
+});
+
+test('edit URL seeds url text + link type ids; null when nothing to add', () => {
+  const { mbMissingLinks, mbAddLinksUrl } = load();
+  const miss = mbMissingLinks(LINKS, ['https://open.spotify.com/artist/4Z8W4fKeB5YxbusRsdQVPb', 'https://godstomper.bandcamp.com/']);
+  const u = new URL(mbAddLinksUrl(LINKS.musicbrainz, miss));
+  assert.equal(u.origin + u.pathname, `https://musicbrainz.org/artist/${ID}/edit`);
+  assert.equal(u.searchParams.get('edit-artist.url.0.text'), 'http://www.godstomper.com');
+  assert.equal(u.searchParams.get('edit-artist.url.0.link_type_id'), '183');
+  assert.equal(u.searchParams.get('edit-artist.url.1.text'), 'https://www.instagram.com/godstomper');
+  assert.equal(u.searchParams.get('edit-artist.url.1.link_type_id'), '192');
+  assert.equal(u.searchParams.get('edit-artist.name'), null);
+  assert.equal(mbAddLinksUrl(LINKS.musicbrainz, []), null);
+  assert.equal(mbAddLinksUrl('https://example.com/artist/' + ID, miss), null);
+});
+
+test('create form also seeds our links', () => {
+  const f = load();
+  const u = new URL(f(undefined, 'Godstomper', { spotify: LINKS.spotify }).href);
+  assert.equal(u.pathname, '/artist/create');
+  assert.equal(u.searchParams.get('edit-artist.name'), 'Godstomper');
+  assert.equal(u.searchParams.get('edit-artist.url.0.text'), LINKS.spotify);
+  assert.equal(u.searchParams.get('edit-artist.url.0.link_type_id'), '194');
 });
