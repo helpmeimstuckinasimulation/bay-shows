@@ -31,6 +31,18 @@ jobs:
           const c={};Object.values(al).forEach(v=>{if(v&&v.g)c[v.g]=(c[v.g]||0)+1;});console.log('own g counts',JSON.stringify(c));
           JS
           node p.js
+          cat > q.js <<'JS'
+          const al=JSON.parse(require('fs').readFileSync('links.json','utf8')).artistLinks;
+          ['grehound','pos','civic joy fucks','blood compact','godstomper','sweat','neighborhood brats','big','sunblind'].forEach(k=>console.log('ACT',k,JSON.stringify(al[k])));
+          // how often is the bill genre decided by a non-first act? 
+          const f=JSON.parse(require('fs').readFileSync('feed.json','utf8'));
+          let n=0,m=0,ex=[];f.events.forEach(e=>{if(e.s!=='foopee')return;const a=e.a||[];if(a.length<2)return;n++;const g0=(al[(a[0]||'').toLowerCase().trim()]||{}).g;if(!g0){const i=a.findIndex(x=>(al[x.toLowerCase().trim()]||{}).g);if(i>0){m++;if(ex.length<25)ex.push([a.slice(0,i+1).join(' / '),(al[a[i].toLowerCase().trim()]||{}).g,(e.g||[]).join(',')]);}}});
+          console.log('foopee multi-act shows',n,'headliner has no genre, later act decides',m);ex.forEach(x=>console.log('LATE',JSON.stringify(x)));
+          JS
+          node q.js
+          for id in $(node -e 'const al=JSON.parse(require("fs").readFileSync("links.json","utf8")).artistLinks;console.log(["pos","big","sweat","godstomper"].map(k=>(al[k]||{}).musicbrainz).filter(Boolean).join(" "))'); do
+            sleep 2; echo "== MB $id"; curl -sS -A 'BayShowsProbe/1.0 (github actions)' "https://musicbrainz.org/ws/2/artist/$id?fmt=json&inc=tags" | head -c 1200; echo
+          done
           for q in Godstomper Sweat; do
             echo "== MB $q"; curl -sS -A 'BayShowsProbe/1.0 (github actions)' "https://musicbrainz.org/ws/2/artist/?fmt=json&limit=8&query=artist:%22$q%22" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);(j.artists||[]).forEach(a=>console.log(a.score,a.id,a.name,a.country||"",(a.area||{}).name||"",a.disambiguation||"",(a.tags||[]).map(t=>t.name+":"+t.count).join(",")))})'
             sleep 2
