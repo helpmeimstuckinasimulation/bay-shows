@@ -22,10 +22,15 @@ scan() { # scan <config> <line> -> prints leak|clean
 }
 fail=0
 check() { # check <expect> <label> <template>
-  local line got
+  local line got probe
   if [ "$1" = leak ]; then
     for _ in 1 2 3 4 5 6 7 8 9 10; do
-      line=$(fill "$3"); [ "$(scan "$DEFAULT_CFG" "$line")" = leak ] && break
+      line=$(fill "$3")
+      # Probe with allowlisted key-name constants stripped, so the default
+      # config has to flag the planted value itself, not the known false
+      # positive sharing its line ("key after an allowed one").
+      probe=$(printf '%s' "$line" | sed -E "s/const [A-Z][A-Z0-9_]*_KEY *= *'bay-[a-z0-9]+(-[a-z0-9]+)*-v[0-9]+';//g")
+      [ "$(scan "$DEFAULT_CFG" "$probe")" = leak ] && break
     done
   else
     line=$3
