@@ -12,7 +12,7 @@
 //     (optional, SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET) finds many of them.
 // Tests: apps-script/test/artist-lookup.test.js.
 
-var ARTIST_LOOKUP_VERSION = 3;  // v2.53: 3 (weak-match rule); v2.50-v2.52 wrote 2
+var ARTIST_LOOKUP_VERSION = 4;  // v2.54: 4 (short alias rule); v2.53 wrote 3, v2.50-v2.52 wrote 2
 
 // ── Name matching ────────────────────────────────────────────────────────────
 // Looser than artistCacheKey: also folds "&"/"and", punctuation and a leading
@@ -42,7 +42,7 @@ function looksLikeEventTitle_(name) {
 }
 
 // ── MusicBrainz ──────────────────────────────────────────────────────────────
-var MB_UA_ = { 'User-Agent': 'BayShowsApp/2.53 (helpmeimstuckinasimulation.github.io)' };
+var MB_UA_ = { 'User-Agent': 'BayShowsApp/2.54 (helpmeimstuckinasimulation.github.io)' };
 // v2.51: shorter waits (was 2.5/6/12 s). A call that still fails is retried on
 // the next run, and after MB_BUSY_LIMIT_ calls in a row fail the run stops
 // asking MusicBrainz (the first v2.50 run spent most of its time waiting).
@@ -129,6 +129,7 @@ function mbPickCandidate_(query, candidates, minScore) {
 // all on a one- or two-word name. Well-tagged touring acts and local acts pass.
 function mbWeakMatch_(c, query) {
   if (!c || mbGeoScore_(c)) return false;
+  if (mbShortAliasOnly_(c, query)) return true;
   var tagWeight = (c.tags || []).reduce(function(s, t) { return s + (t.count || 0); }, 0);
   if (tagWeight >= 3) return false;
   var qk = artistMatchKey_(query);
@@ -137,6 +138,20 @@ function mbWeakMatch_(c, query) {
   if (country && country !== 'US') return true;
   if (!country && !c.area && qk.split(' ').length <= 2) return true;
   return false;
+}
+
+// v2.54: a short one-word name that matches only an MB alias, never the
+// artist's own name. "Big" on a Stay Gold Deli punk bill matched The Notorious
+// B.I.G. (alias "Big"), and the 3-tag exemption above let it through because
+// Biggie is well tagged. Short alias-only matches are refused however famous
+// the artist; longer aliases ("Wu-Tang") and all-caps initials ("MMW") still count.
+function mbShortAliasOnly_(c, query) {
+  if (!c || mbGeoScore_(c)) return false;
+  var raw = String(query || '').trim();
+  if (/[A-Z]/.test(raw) && !/[a-z]/.test(raw)) return false;
+  var qk = artistMatchKey_(query);
+  if (!qk || artistMatchKey_(c.name || '') === qk) return false;
+  return qk.indexOf(' ') === -1 && qk.replace(/[^a-z0-9]/g, '').length < 6;
 }
 
 // v2.51 recheck of pre-v2.50 entries in batches: one MB search returns up to
@@ -403,20 +418,59 @@ function artistOwnGenre_(name, mbCache, overrides, tx) {
 // Genres for a bill from the acts' own genres: the headliner's (first act with
 // one), plus any other genre at least two acts share. Max 2. Replaces the old
 // union of every act, which gave DJ nights "Electronic/Metal/Punk".
-function billGenresFromArtists_(artists, mbCache, overrides, tx) {
-  var per = [];
-  (artists || []).forEach(function(a) {
+// v2.54: when the headliner has no genre, one opener no longer decides the bill
+// alone (Godstomper's grindcore bill read Hip-Hop because the 2nd act matched
+// P.O.S): a non-headliner genre counts only if 2+ acts share it or it is the
+// venue's genre. Otherwise [] and the caller falls back to the venue.
+function billGenresFromArtists_(artists, mbCache, overrides, tx, venueGenre) {
+  var per = [], headG = null;
+  (artists || []).forEach(function(a, i) {
     if (!a) return;
     var g = artistOwnGenre_(a, mbCache, overrides, tx);
-    if (g) per.push(g);
+    if (!g) return;
+    if (i === 0) headG = g; else per.push(g);
   });
-  if (!per.length) return [];
-  var out = [per[0]], counts = {};
-  per.slice(1).forEach(function(g) { counts[g] = (counts[g] || 0) + 1; });
-  Object.keys(counts).sort(function(a, b) { return counts[b] - counts[a]; }).forEach(function(g) {
-    if (out.length < 2 && out.indexOf(g) === -1 && counts[g] >= 2) out.push(g);
+  var counts = {};
+  per.forEach(function(g) { counts[g] = (counts[g] || 0) + 1; });
+  var ranked = Object.keys(counts).sort(function(a, b) { return counts[b] - counts[a]; });
+  var out = [];
+  if (headG) out.push(headG);
+  ranked.forEach(function(g) {
+    if (out.length >= 2 || out.indexOf(g) !== -1) return;
+    if (counts[g] >= 2 || (!headG && !out.length && venueGenre && g === venueGenre)) out.push(g);
   });
   return out;
+}
+
+// v2.54: the act whose tags give a show's subgenre chip: the first act whose own
+// genre is one of the show's genres (was: first act with any tags, so an
+// opener's tags labeled the whole bill).
+function subgenreActTags_(artists, mbCache, overrides, tx, genres) {
+  for (var i = 0; i < (artists || []).length; i++) {
+    var a = artists[i];
+    if (!a) continue;
+    var e = mbCache && mbCache[artistCacheKey(a)];
+    if (!e || !e.tags || !e.tags.length) continue;
+    var g = artistOwnGenre_(a, mbCache, overrides, tx);
+    if (g && (genres || []).indexOf(g) !== -1) return e.tags;
+  }
+  return null;
+}
+
+// v2.54: whole-word subgenre lookup (was substring both ways, so "rock" hit
+// "lovers rock" -> Reggae/Dancehall on a Pineapple Thief show, and "pop" hit
+// "pop soul" -> R&B/Soul). Longest whole-word key in the tag wins.
+function subgenreFromTag_(tag, map) {
+  var t = genreTagNorm_(String(tag || '').toLowerCase().trim());
+  if (!t) return null;
+  if (map[t]) return map[t];
+  if (GENRE_TAG_STOPLIST_[t]) return null;
+  var padded = ' ' + t + ' ', best = null, bestLen = 0;
+  Object.keys(map).forEach(function(k) {
+    var n = genreTagNorm_(k);
+    if (n && n.length > bestLen && padded.indexOf(' ' + n + ' ') !== -1) { best = map[k]; bestLen = n.length; }
+  });
+  return best;
 }
 
 // ── Manual overrides: links column ───────────────────────────────────────────

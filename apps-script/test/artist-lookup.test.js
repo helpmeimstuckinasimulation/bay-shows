@@ -166,7 +166,7 @@ test('mbLookup: links fetch that never lands is flagged for the next run, not dr
   assert.equal(r.rp, true);
   const e = s.mbCacheEntryFromResult_(r, '2026-12-08');
   assert.equal(e.rp, 1);
-  assert.equal(e.v, 3);
+  assert.equal(e.v, 4);
   assert.equal(s.mbNeedsRelink_(e), true);
   // Pre-v2.50 entries are rechecked first (the match may be wrong), not relinked blind.
   const old = { tags: [{ name: 'edm', count: 1 }], links: { musicbrainz: 'https://musicbrainz.org/artist/' + MBID(2) }, ts: '2026-10-01' };
@@ -299,6 +299,41 @@ test('venue registry genre is the last fallback', () => {
   assert.deepEqual(plain(s.inferGenres([], 'Bottom of the Hill', ['Punk Two'], { 'punk two': { tags: [{ name: 'punk', count: 1 }] } }, registry, {}, null)), ['Punk/HC']);
 });
 
+test('v2.54: one opener no longer decides the bill; short alias-only matches refused; subgenre by whole words', () => {
+  const s = setup();
+  const registry = {
+    'great american music hall': { genre: 'Indie/Alt', regionOverride: 'SF', location: null, website: null, display: null },
+    'stay gold deli': { genre: 'Punk/HC', regionOverride: 'East Bay', location: null, website: null, display: null },
+  };
+  const cache = {
+    'pos': { tags: [{ name: 'hip hop', count: 1 }] },
+    'big': { tags: [{ name: 'hip hop', count: 9 }, { name: 'east coast hip hop', count: 5 }] },
+    'punk one': { tags: [{ name: 'punk', count: 2 }] },
+    'punk two': { tags: [{ name: 'hardcore punk', count: 2 }] },
+  };
+  // Godstomper bill: headliner unknown, 2nd act P.O.S -> venue genre, not Hip-Hop.
+  assert.deepEqual(plain(s.inferGenres([], 'Great American Music Hall', ['Grehound', 'POS', 'Civic Joy Fucks', 'Blood Compact', 'Godstomper'], cache, registry, {}, null)), ['Indie/Alt']);
+  // An opener's genre still counts when it is the venue's, or when two acts share it.
+  assert.deepEqual(plain(s.inferGenres([], 'Stay Gold Deli', ['Sweat', 'Punk One'], cache, registry, {}, null)), ['Punk/HC']);
+  assert.deepEqual(plain(s.inferGenres([], 'Somewhere', ['Unknown', 'Punk One', 'Punk Two'], cache, {}, {}, null)), ['Punk/HC']);
+  // A known headliner still leads.
+  assert.deepEqual(plain(s.inferGenres([], 'Stay Gold Deli', ['POS', 'Punk One'], cache, registry, {}, null)), ['Hip-Hop/R&B']);
+  // "Big" -> The Notorious B.I.G. through the alias "Big": refused although well tagged.
+  const biggie = { id: MBID(30), name: 'The Notorious B.I.G.', score: 100, country: 'US', aliases: [{ name: 'Big' }, { name: 'Biggie' }], tags: [{ name: 'hip hop', count: 20 }] };
+  assert.equal(s.mbPickCandidate_('Big', [biggie], 85), null);
+  assert.equal(s.mbShortAliasOnly_(biggie, 'Big'), true);
+  assert.equal(s.mbShortAliasOnly_(biggie, 'Biggie Smalls'), false);
+  assert.equal(s.mbPickCandidate_('Biggie Smalls', [Object.assign({}, biggie, { aliases: [{ name: 'Biggie Smalls' }] })], 85).artist.id, MBID(30));
+  // Subgenre: whole words only (was "rock" -> "lovers rock" -> Reggae/Dancehall).
+  assert.equal(s.mbDerivedSubgenre([{ name: 'rock', count: 5 }, { name: 'progressive rock', count: 4 }]), null);
+  assert.equal(s.mbDerivedSubgenre([{ name: 'pop', count: 5 }]), null);
+  assert.equal(s.mbDerivedSubgenre([{ name: 'hardcore punk', count: 2 }]), 'Hardcore');
+  assert.equal(s.mbDerivedSubgenre([{ name: 'atmospheric black metal', count: 2 }]), 'Black/Death Metal');
+  // Subgenre comes from the act that gave the show its genre.
+  assert.equal(s.subgenreActTags_(['Grehound', 'POS', 'Punk One'], cache, {}, null, ['Punk/HC'])[0].name, 'punk');
+  assert.equal(s.subgenreActTags_(['Grehound', 'POS'], cache, {}, null, ['Indie/Alt']), null);
+});
+
 test('feed artist links carry override links and each artist\'s own genre', () => {
   const s = setup();
   const cache = {
@@ -367,7 +402,7 @@ test('backfill: looks up new artists, relinks, rechecks old matches, skips title
   assert.ok(saved, 'cache saved');
   // New artist: no MB match, Spotify finds it.
   assert.equal(saved['xander hayden'].links.spotify, 'https://open.spotify.com/artist/x1');
-  assert.equal(saved['xander hayden'].v, 3);
+  assert.equal(saved['xander hayden'].v, 4);
   // Rechecked + relinked: MB match kept, Spotify link from url-rels.
   assert.equal(saved.griz.links.spotify, 'https://open.spotify.com/artist/griz');
   assert.deepEqual(plain(saved.griz.tags), [{ name: 'edm', count: 2 }]);
@@ -375,7 +410,7 @@ test('backfill: looks up new artists, relinks, rechecks old matches, skips title
   assert.equal(saved.big.mbid, undefined);
   assert.equal((saved.big.links || {}).musicbrainz, undefined);
   // Recheck: same winner, entry kept and marked.
-  assert.equal(saved.cursive.v, 3);
+  assert.equal(saved.cursive.v, 4);
   assert.equal(saved.cursive.links.homepage, 'https://cursive.example');
   // Manual entries untouched; the event title was never searched.
   assert.equal(saved.protoje, manual);
