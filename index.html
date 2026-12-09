@@ -65,7 +65,12 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.31
+// BAY SHOWS PWA  v19.32
+//
+// Changes vs v19.31:
+//   - Artist page: "Tag on MusicBrainz" link (artist's /tags page) when the
+//     lookup has an MBID; "Add to MusicBrainz" (create form seeded with the
+//     name) when it has none. MBTAG block, mbtag.test.js.
 //
 // Changes vs v19.29:
 //   - Day-header jump links (next day / next week / top) get a bigger
@@ -846,6 +851,21 @@ function spotifyLinkProps(url, appOn, coarse) {
   return app ? { href: app } : { href: url, target: '_blank', rel: 'noopener' };
 }
 // SPOTIFY_END
+
+// MBTAG_BEGIN: MusicBrainz tag/add links on artist pages (v19.32; tested by apps-script/test/mbtag.test.js)
+const MB_ARTIST_RE = /^https:\/\/musicbrainz\.org\/artist\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i;
+// Returns { href, label } for the artist page button. With a known MBID the
+// tag page (log in there and add/upvote genre tags; the weekly untagged
+// refresh pulls them back into the feed). Without one, the create-artist form
+// seeded with the name (MB's form lists possible duplicates before saving).
+function mbTagLink(mbUrl, name) {
+  const m = typeof mbUrl === 'string' && mbUrl.match(MB_ARTIST_RE);
+  if (m) return { href: `https://musicbrainz.org/artist/${m[1].toLowerCase()}/tags`, label: 'Tag on MusicBrainz' };
+  const n = typeof name === 'string' ? name.trim() : '';
+  if (!n) return null;
+  return { href: `https://musicbrainz.org/artist/create?${new URLSearchParams({ 'edit-artist.name': n })}`, label: 'Add to MusicBrainz' };
+}
+// MBTAG_END
 // PUSH_BEGIN: push alerts for followed artists (v19.23; tested by apps-script/test/push-client.test.js)
 // The Worker keeps this device's push subscription (POST /push, session auth)
 // and the build (Apps Script Push.js) asks it to send when a followed artist
@@ -2860,6 +2880,14 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex,
           target: '_blank', rel: 'noopener',
           style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid #ba478f44', color: '#ba478f', background: '#ba478f11', textDecoration: 'none' }
         }, "MusicBrainz ↗"),
+        (() => {
+          const t = mbTagLink(mbLinks.musicbrainz, artistName);
+          return t && React.createElement("a", {
+            href: t.href, target: '_blank', rel: 'noopener',
+            title: t.label === 'Tag on MusicBrainz' ? 'Add or vote on genre tags (needs a MusicBrainz login)' : 'Not matched on MusicBrainz yet; opens a prefilled new-artist form',
+            style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px dashed #ba478f66', color: '#ba478f', background: 'transparent', textDecoration: 'none' }
+          }, t.label + ' ↗');
+        })(),
         React.createElement("a", {
           href: mbLinks.lastfm || `https://www.last.fm/search/artists?q=${encodeURIComponent(artistName)}`,
           target: '_blank', rel: 'noopener',
