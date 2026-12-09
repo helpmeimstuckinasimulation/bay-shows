@@ -65,7 +65,12 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.32
+// BAY SHOWS PWA  v19.33
+//
+// Changes vs v19.32:
+//   - Artist page: "Add N links on MusicBrainz" opens MB's edit form for the
+//     artist prefilled with links we have that MB lacks (live url-rels check
+//     from the browser). "Add to MusicBrainz" now seeds those links too.
 //
 // Changes vs v19.31:
 //   - Artist page: "Tag on MusicBrainz" link (artist's /tags page) when the
@@ -852,18 +857,74 @@ function spotifyLinkProps(url, appOn, coarse) {
 }
 // SPOTIFY_END
 
-// MBTAG_BEGIN: MusicBrainz tag/add links on artist pages (v19.32; tested by apps-script/test/mbtag.test.js)
+// MBTAG_BEGIN: MusicBrainz tag/add/link-seeding on artist pages (v19.32-19.33; tested by apps-script/test/mbtag.test.js)
 const MB_ARTIST_RE = /^https:\/\/musicbrainz\.org\/artist\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i;
+// Artist-URL relationship type ids (musicbrainz.org/relationships/artist-url,
+// checked 2026-12-09). The editor's "link_type_id" seeding param takes these.
+const MB_LINK_TYPES = {
+  homepage: 183, spotify: 194, bandcamp: 718, apple_music: 978, youtube: 193,
+  soundcloud: 291, instagram: 192, discogs: 180,
+};
+const mbArtistId = (u) => { const m = typeof u === 'string' && u.match(MB_ARTIST_RE); return m ? m[1].toLowerCase() : null; };
+// Comparable form of a URL: no scheme/www/query/hash/trailing slash, lowercased;
+// Spotify artist links reduce to the artist id (locale paths, ?si= etc. differ).
+function mbUrlKey(u) {
+  if (typeof u !== 'string') return '';
+  const sp = u.match(/open\.spotify\.com\/(?:intl-[a-z-]+\/)?artist\/([A-Za-z0-9]+)/i);
+  if (sp) return 'spotify:' + sp[1];
+  return u.trim().replace(/^[a-z]+:\/\//i, '').replace(/^www\./i, '').replace(/[?#].*$/, '').replace(/\/+$/, '').toLowerCase();
+}
+// Links we have (http(s) only, known types) that aren't among `existing` (URLs
+// already on the MB artist; [] for a new artist).
+function mbMissingLinks(links, existing) {
+  const have = new Set((existing || []).map(mbUrlKey));
+  const out = [];
+  for (const key of Object.keys(MB_LINK_TYPES)) {
+    const url = links && links[key];
+    if (typeof url !== 'string' || !/^https?:\/\/[^\s]+$/i.test(url)) continue;
+    const k = mbUrlKey(url);
+    if (!k || have.has(k)) continue;
+    have.add(k);
+    out.push({ key, url, type: MB_LINK_TYPES[key] });
+  }
+  return out;
+}
+// Artist-editor seeding (wiki: Development/Seeding/Artist_Editor), GET params.
+function mbSeedParams(name, links) {
+  const p = new URLSearchParams();
+  if (name) p.set('edit-artist.name', name);
+  (links || []).forEach((l, i) => {
+    p.set(`edit-artist.url.${i}.text`, l.url);
+    p.set(`edit-artist.url.${i}.link_type_id`, String(l.type));
+  });
+  return p.toString();
+}
+// Prefilled edit of an existing artist adding the missing links; null if none.
+function mbAddLinksUrl(mbUrl, missing) {
+  const id = mbArtistId(mbUrl);
+  if (!id || !missing || !missing.length) return null;
+  return `https://musicbrainz.org/artist/${id}/edit?${mbSeedParams('', missing)}`;
+}
 // Returns { href, label } for the artist page button. With a known MBID the
 // tag page (log in there and add/upvote genre tags; the weekly untagged
 // refresh pulls them back into the feed). Without one, the create-artist form
-// seeded with the name (MB's form lists possible duplicates before saving).
-function mbTagLink(mbUrl, name) {
-  const m = typeof mbUrl === 'string' && mbUrl.match(MB_ARTIST_RE);
-  if (m) return { href: `https://musicbrainz.org/artist/${m[1].toLowerCase()}/tags`, label: 'Tag on MusicBrainz' };
+// seeded with the name and our links (MB's form lists possible duplicates,
+// and every link is reviewed there before saving).
+function mbTagLink(mbUrl, name, links) {
+  const id = mbArtistId(mbUrl);
+  if (id) return { href: `https://musicbrainz.org/artist/${id}/tags`, label: 'Tag on MusicBrainz' };
   const n = typeof name === 'string' ? name.trim() : '';
   if (!n) return null;
-  return { href: `https://musicbrainz.org/artist/create?${new URLSearchParams({ 'edit-artist.name': n })}`, label: 'Add to MusicBrainz' };
+  return { href: `https://musicbrainz.org/artist/create?${mbSeedParams(n, mbMissingLinks(links, []))}`, label: 'Add to MusicBrainz' };
+}
+// URLs already on the MB artist (ws/2 url-rels, CORS-enabled). null on failure.
+async function mbFetchUrlRels(id) {
+  try {
+    const r = await fetch(`https://musicbrainz.org/ws/2/artist/${id}?inc=url-rels&fmt=json`, { headers: { Accept: 'application/json' } });
+    if (!r.ok) return null;
+    const j = await r.json();
+    return (j.relations || []).map(x => x && x.url && x.url.resource).filter(Boolean);
+  } catch (e) { return null; }
 }
 // MBTAG_END
 // PUSH_BEGIN: push alerts for followed artists (v19.23; tested by apps-script/test/push-client.test.js)
@@ -2822,6 +2883,16 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex,
   const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
   const [spotifyApp, setSpotifyApp] = useState(() => lsGet(SPOTIFY_APP_KEY, false) === true);
   const toggleSpotifyApp = () => { const v = !spotifyApp; setSpotifyApp(v); lsSet(SPOTIFY_APP_KEY, v); };
+  // undefined = checking (or no MBID), null = check failed, array = URLs on MB.
+  const [mbExisting, setMbExisting] = useState(undefined);
+  const mbId = mbArtistId(mbLinks.musicbrainz);
+  useEffect(() => {
+    setMbExisting(undefined);
+    if (!mbId || !mbMissingLinks(mbLinks, []).length) return;
+    let live = true;
+    mbFetchUrlRels(mbId).then(v => { if (live) setMbExisting(v); });
+    return () => { live = false; };
+  }, [mbId]);
 
   useEffect(() => {
     const h = e => { if (e.key === 'Escape') onClose(); };
@@ -2881,12 +2952,25 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex,
           style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid #ba478f44', color: '#ba478f', background: '#ba478f11', textDecoration: 'none' }
         }, "MusicBrainz ↗"),
         (() => {
-          const t = mbTagLink(mbLinks.musicbrainz, artistName);
+          const t = mbTagLink(mbLinks.musicbrainz, artistName, mbLinks);
           return t && React.createElement("a", {
             href: t.href, target: '_blank', rel: 'noopener',
             title: t.label === 'Tag on MusicBrainz' ? 'Add or vote on genre tags (needs a MusicBrainz login)' : 'Not matched on MusicBrainz yet; opens a prefilled new-artist form',
             style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px dashed #ba478f66', color: '#ba478f', background: 'transparent', textDecoration: 'none' }
           }, t.label + ' ↗');
+        })(),
+        (() => {
+          // Links we found that the MB artist lacks; opens MB's edit form
+          // prefilled with them (review + submit there). Hidden while the
+          // url-rels check runs; if it fails, offers every link we have.
+          if (mbExisting === undefined) return null;
+          const missing = mbMissingLinks(mbLinks, mbExisting || []);
+          const href = mbAddLinksUrl(mbLinks.musicbrainz, missing);
+          return href && React.createElement("a", {
+            href, target: '_blank', rel: 'noopener',
+            title: 'Opens the MusicBrainz edit form with ' + missing.map(l => l.key.replace('_', ' ')).join(', ') + ' filled in; check them before submitting',
+            style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px dashed #ba478f66', color: '#ba478f', background: 'transparent', textDecoration: 'none' }
+          }, `Add ${missing.length} link${missing.length === 1 ? '' : 's'} on MusicBrainz ↗`);
         })(),
         React.createElement("a", {
           href: mbLinks.lastfm || `https://www.last.fm/search/artists?q=${encodeURIComponent(artistName)}`,
