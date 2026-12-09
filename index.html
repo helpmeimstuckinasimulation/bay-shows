@@ -65,7 +65,11 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.28
+// BAY SHOWS PWA  v19.29
+//
+// Changes vs v19.28:
+//   - Day headers: "next month ↓" replaced by "top ↑" (scrolls the list back
+//     to the top; hidden on the first day). nextMonthKey removed.
 //
 // Changes vs v19.26:
 //   - Artist pages: "Open Spotify in desktop app" checkbox (desktop only,
@@ -1933,7 +1937,7 @@ function findSharedEvent(events, id) {
 }
 // SHARE_END
 
-// ── Week/month navigation helpers ────────────────────────────────
+// ── Day/week navigation helpers ────────────────────────────────
 function nextDayKey(currentDay, dayKeys) {
   const idx = dayKeys.indexOf(currentDay);
   return idx >= 0 && idx < dayKeys.length - 1 ? dayKeys[idx + 1] : null;
@@ -1945,13 +1949,6 @@ function nextWeekKey(currentDay, dayKeys) {
   target.setDate(target.getDate() + 1);
   while (target.getDay() !== 1) target.setDate(target.getDate() + 1);
   const targetStr = `${target.getFullYear()}-${pad(target.getMonth()+1)}-${pad(target.getDate())}`;
-  return dayKeys.find(k => k >= targetStr) || null;
-}
-function nextMonthKey(currentDay, dayKeys) {
-  const [y, m] = currentDay.split('-').map(Number);
-  let nm = m + 1, ny = y;
-  if (nm > 12) { nm = 1; ny++; }
-  const targetStr = `${ny}-${pad(nm)}-01`;
   return dayKeys.find(k => k >= targetStr) || null;
 }
 
@@ -5100,6 +5097,10 @@ function App() {
   const dayKeys = Object.keys(grouped).sort();
   const today = todayStr();
 
+  // v19.29: "top ↑" in each day header (except the first). The list scrolls
+  // inside its own div, so iOS's tap-the-status-bar shortcut doesn't reach it.
+  const scrollToTop = () => { const el = scrollRef.current; if (el) el.scrollTo({ top: 0, behavior: 'smooth' }); };
+
   const jumpTo = (dayKey) => {
     if (!dayKey) return;
     setTimeout(() => { const el = dayRefs.current[dayKey]; if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 50);
@@ -5488,7 +5489,7 @@ function App() {
             React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '10px' }, onClick: e => e.stopPropagation() },
               React.createElement("span", { style: S.jumpLink, onClick: (e) => { e.stopPropagation(); jumpTo(nextDayKey(day, dayKeys)); } }, "next day ↓"),
               React.createElement("span", { style: S.jumpLink, onClick: (e) => { e.stopPropagation(); jumpTo(nextWeekKey(day, dayKeys)); } }, "next week ↓"),
-              React.createElement("span", { style: S.jumpLink, onClick: (e) => { e.stopPropagation(); jumpTo(nextMonthKey(day, dayKeys)); } }, "next month ↓")
+              day !== dayKeys[0] && React.createElement("span", { style: S.jumpLink, role: "button", "aria-label": "Back to top", onClick: (e) => { e.stopPropagation(); scrollToTop(); } }, "top ↑")
             )
           ),
 
