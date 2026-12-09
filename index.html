@@ -65,7 +65,11 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.29
+// BAY SHOWS PWA  v19.30
+//
+// Changes vs v19.29:
+//   - Day-header jump links (next day / next week / top) get a bigger
+//     invisible tap area (padding + equal negative margin; looks unchanged).
 //
 // Changes vs v19.28:
 //   - Day headers: "next month ↓" replaced by "top ↑" (scrolls the list back
@@ -2005,7 +2009,9 @@ const S = {
   searchElsewhereBtn: { fontSize: '10px', color: 'var(--accent)', border: '1px solid var(--border)', borderRadius: '10px', padding: '1px 8px', background: 'none', cursor: 'pointer', fontFamily: 'var(--mono)', letterSpacing: '0.04em' },
   moreFiltersPanel: { position: 'fixed', left: '50%', transform: 'translateX(-50%)', bottom: 0, zIndex: 200, background: 'var(--bg2)', borderRadius: '14px 14px 0 0', border: '1px solid var(--border)', borderBottom: 'none', padding: '16px 16px calc(16px + var(--safe-bottom))', maxHeight: '80vh', overflowY: 'auto', boxShadow: '0 -4px 32px rgba(0,0,0,0.5)', width: '100%', maxWidth: '860px' },
   jumpLinks: { display: 'flex', gap: '8px', marginLeft: 'auto' },
-  jumpLink: { fontSize: '9px', color: 'var(--text3)', cursor: 'pointer', letterSpacing: '0.05em', textDecoration: 'underline', textDecorationColor: 'var(--border)', padding: '2px 0' },
+  // v19.30: padding enlarges the tap target (~33 px tall); the matching
+  // negative margin keeps the header's look and height unchanged.
+  jumpLink: { fontSize: '9px', color: 'var(--text3)', cursor: 'pointer', letterSpacing: '0.05em', textDecoration: 'underline', textDecorationColor: 'var(--border)', padding: '12px 5px', margin: '-12px -5px', WebkitTapHighlightColor: 'transparent', touchAction: 'manipulation' },
 };
 
 // ── Animations ────────────────────────────────────────────────────
