@@ -60,7 +60,7 @@ function loadScript(opts = {}) {
   const files = fs.readdirSync(SRC).filter((f) => f.endsWith('.js')).sort();
   const code = files.map((f) => fs.readFileSync(path.join(SRC, f), 'utf8')).join('\n;\n');
   // Top-level const/let stay script-scoped in vm; expose what tests call.
-  vm.runInContext(code + '\n;globalThis.__exports = { DICE_VENUES, PARAMOUNT_BASE, EB_ORGANIZERS };', ctx, { filename: 'apps-script' });
+  vm.runInContext(code + '\n;globalThis.__exports = { DICE_VENUES, PARAMOUNT_BASE, EB_ORGANIZERS, SG2G };', ctx, { filename: 'apps-script' });
   ctx.logs = logs;
   return ctx;
 }

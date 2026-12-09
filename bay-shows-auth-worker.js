@@ -18,6 +18,11 @@
  *   GET  /push/key  — VAPID public key for web push
  *   POST /push      — the app (Bearer session) adds / removes / tests this device's push subscription
  *   POST /push/send — Apps Script (Bearer FEED_PUSH_SECRET) sends one alert to an account's devices
+ *   POST /mb        — the app (Bearer session): MusicBrainz connection status / start /
+ *                     the caller's own tags on an artist / tag (upvote, withdraw) / disconnect
+ *   GET  /mb/callback — MusicBrainz OAuth redirect; stores the MB refresh token per Google account
+ *   GET  /mb/recent — Apps Script (Bearer FEED_PUSH_SECRET): artists tagged from the app lately,
+ *                     so the next lookup backfill re-reads their tags right away
  *
  * Security model:
  *   /callback creates an opaque per-browser session id (32 random bytes) and
@@ -41,12 +46,16 @@
  *                           Also authorizes POST /push/send.
  *   VAPID_PRIVATE_JWK     — optional, encrypted. Web push signing key (JWK with x, y, d).
  *                           Unset = one is generated on first use and kept in KV push:vapid.
+ *   MB_CLIENT_ID          — MusicBrainz OAuth app (musicbrainz.org/account/applications,
+ *                           type "Web Application", callback WORKER_BASE/mb/callback).
+ *   MB_CLIENT_SECRET      — encrypted. Both unset = POST /mb answers {configured:false}.
  *
  * KV binding (Cloudflare dashboard → Worker → Settings → Bindings):
  *   BAY_SHOWS_KV          — KV namespace for PKCE state, sessions, refresh tokens,
  *                           the feed copy (feed:v2, feed:links, feed:built:<part>),
  *                           starred-show calendars (cal:<sub>, caltok:<sha256(token)>),
- *                           and push subscriptions (push:<sub>, push:vapid)
+ *                           push subscriptions (push:<sub>, push:vapid),
+ *                           and MusicBrainz connections (mb:<sub>, mbst:<state>, mb:recent)
  */
 
 const GOOGLE_AUTH_URL  = 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -1047,6 +1056,227 @@ async function handlePushSend(request, env) {
   }, 200);
 }
 
+// ── MusicBrainz tagging (/mb) ─────────────────────────────────────
+// Lets the signed-in user vote genre tags onto MusicBrainz artists as
+// themselves. MB's ws/2 accepts tags, ratings, ISRCs and barcodes only
+// (musicbrainz.org/doc/MusicBrainz_API); everything else is a website edit.
+// OAuth: authorization code + PKCE, scopes `tag profile`, offline access.
+// The MB refresh token stays in KV (mb:<sub>), keyed by Google account like
+// rt:<sub>; the browser never sees an MB token. Each request is one tap by the
+// user, so this is not a bot (MB's bot code of conduct covers automated edits).
+
+const MB_BASE        = 'https://musicbrainz.org';
+const MB_REDIRECT    = WORKER_BASE + '/mb/callback';
+const MB_SCOPE       = 'tag profile';
+const MB_CLIENT_TAG  = 'bayshows-1.0';   // ws/2 `client` param: name-version, no '-' in version
+const MB_UA          = 'BayShows/1.0 ( https://helpmeimstuckinasimulation.github.io/bay-shows/ )';
+const MB_APP_URL     = 'https://helpmeimstuckinasimulation.github.io/bay-shows/';
+const MB_ID_RE       = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const MB_TAG_RE      = /^[\p{L}\p{N}][\p{L}\p{N} &'\-\/.:!+]{0,59}$/u;
+const MB_MAX_TAGS    = 12;
+const mbKey   = sub   => 'mb:' + sub;
+const mbState = state => 'mbst:' + state;
+const MB_RECENT_KEY = 'mb:recent';
+const MB_RECENT_MAX = 300;
+
+function mbConfigured(env) { return !!(env.MB_CLIENT_ID && env.MB_CLIENT_SECRET); }
+
+function mbXmlEscape(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+}
+
+// Lowercased, de-duplicated, valid tag names, or null if any is invalid.
+function mbCleanTags(list) {
+  if (list === undefined) return [];
+  if (!Array.isArray(list) || list.length > MB_MAX_TAGS) return null;
+  const out = [];
+  for (const t of list) {
+    if (typeof t !== 'string') return null;
+    const n = t.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!MB_TAG_RE.test(n)) return null;
+    if (!out.includes(n)) out.push(n);
+  }
+  return out;
+}
+
+function mbTagXml(mbid, up, withdraw) {
+  const tags = up.map(t => `<user-tag vote="upvote"><name>${mbXmlEscape(t)}</name></user-tag>`)
+    .concat(withdraw.map(t => `<user-tag vote="withdraw"><name>${mbXmlEscape(t)}</name></user-tag>`));
+  return '<?xml version="1.0" encoding="UTF-8"?>' +
+    '<metadata xmlns="http://musicbrainz.org/ns/mmd-2.0#"><artist-list>' +
+    `<artist id="${mbid}"><user-tag-list>${tags.join('')}</user-tag-list></artist>` +
+    '</artist-list></metadata>';
+}
+
+async function mbTokenRequest(env, params) {
+  return fetch(MB_BASE + '/oauth2/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': MB_UA },
+    body: new URLSearchParams({ client_id: env.MB_CLIENT_ID, client_secret: env.MB_CLIENT_SECRET, ...params }),
+  });
+}
+
+async function readMb(env, sub) {
+  const raw = await env.BAY_SHOWS_KV.get(mbKey(sub));
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+// A live MB access token for this account: the cached one, else a refresh.
+// null = not connected or MB revoked it (record dropped); throws on MB errors.
+async function mbAccessToken(env, sub, nowMs) {
+  const rec = await readMb(env, sub);
+  if (!rec || !rec.rt) return null;
+  if (rec.at && rec.exp && rec.exp - 60000 > nowMs) return rec.at;
+  const r = await mbTokenRequest(env, { grant_type: 'refresh_token', refresh_token: rec.rt });
+  if (!r.ok) {
+    let err = '';
+    try { err = (await r.json()).error || ''; } catch {}
+    if (err === 'invalid_grant') { await env.BAY_SHOWS_KV.delete(mbKey(sub)); return null; }
+    throw new Error('mb_refresh_' + r.status);
+  }
+  const t = await r.json();
+  if (!t.access_token) throw new Error('mb_refresh_no_token');
+  const next = { ...rec, at: t.access_token, exp: nowMs + (t.expires_in || 3600) * 1000 };
+  if (t.refresh_token) next.rt = t.refresh_token;
+  await env.BAY_SHOWS_KV.put(mbKey(sub), JSON.stringify(next));
+  return next.at;
+}
+
+async function handleMbPost(request, env) {
+  const sess = await lookupSession(request, env);
+  if (!sess || !sess.sub) return json({ error: 'invalid_session' }, 401);
+  let body;
+  try { body = await request.json(); } catch { return json({ error: 'bad_json' }, 400); }
+  const action = body && body.action;
+  if (!mbConfigured(env)) return json({ configured: false, connected: false }, 200);
+
+  if (action === 'status') {
+    const rec = await readMb(env, sess.sub);
+    return json({ configured: true, connected: !!(rec && rec.rt), user: (rec && rec.user) || '' }, 200);
+  }
+
+  if (action === 'start') {
+    const verifier = await generateCodeVerifier();
+    const state = randomState();
+    await env.BAY_SHOWS_KV.put(mbState(state), JSON.stringify({ sub: sess.sub, v: verifier }), { expirationTtl: 600 });
+    const q = new URLSearchParams({
+      response_type: 'code', client_id: env.MB_CLIENT_ID, redirect_uri: MB_REDIRECT,
+      scope: MB_SCOPE, state, access_type: 'offline', approval_prompt: 'force',
+      code_challenge: await generateCodeChallenge(verifier), code_challenge_method: 'S256',
+    });
+    return json({ url: MB_BASE + '/oauth2/authorize?' + q.toString() }, 200);
+  }
+
+  if (action === 'disconnect') {
+    const rec = await readMb(env, sess.sub);
+    if (rec && rec.rt) {
+      try {
+        await fetch(MB_BASE + '/oauth2/revoke', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': MB_UA },
+          body: new URLSearchParams({ token: rec.rt, client_id: env.MB_CLIENT_ID, client_secret: env.MB_CLIENT_SECRET }),
+        });
+      } catch {}
+    }
+    await env.BAY_SHOWS_KV.delete(mbKey(sess.sub));
+    return json({ connected: false }, 200);
+  }
+
+  if (action !== 'usertags' && action !== 'tag') return json({ error: 'bad_action' }, 400);
+  const mbid = String(body.mbid || '').toLowerCase();
+  if (!MB_ID_RE.test(mbid)) return json({ error: 'bad_mbid' }, 400);
+  let up = [], withdraw = [];
+  if (action === 'tag') {
+    up = mbCleanTags(body.up); withdraw = mbCleanTags(body.withdraw);
+    if (!up || !withdraw) return json({ error: 'bad_tags' }, 400);
+    withdraw = withdraw.filter(t => !up.includes(t));
+    if (!up.length && !withdraw.length) return json({ error: 'no_tags' }, 400);
+  }
+
+  let token;
+  try { token = await mbAccessToken(env, sess.sub, Date.now()); }
+  catch { return json({ error: 'mb_unavailable' }, 502); }
+  if (!token) return json({ error: 'mb_connect' }, 401);
+  const auth = { Authorization: 'Bearer ' + token, 'User-Agent': MB_UA };
+
+  if (action === 'usertags') {
+    const r = await fetch(`${MB_BASE}/ws/2/artist/${mbid}?inc=user-tags&fmt=json`, { headers: { ...auth, Accept: 'application/json' } });
+    if (r.status === 503) return json({ error: 'mb_busy' }, 503);
+    if (r.status === 401) return json({ error: 'mb_connect' }, 401);
+    if (!r.ok) return json({ error: 'mb_' + r.status }, 502);
+    const j = await r.json();
+    const tags = (j['user-tags'] || []).map(t => t && t.name).filter(n => typeof n === 'string');
+    return json({ tags }, 200);
+  }
+
+  const r = await fetch(`${MB_BASE}/ws/2/tag?client=${MB_CLIENT_TAG}`, {
+    method: 'POST',
+    headers: { ...auth, 'Content-Type': 'application/xml; charset=utf-8' },
+    body: mbTagXml(mbid, up, withdraw),
+  });
+  if (r.status === 503) return json({ error: 'mb_busy' }, 503);
+  if (r.status === 401) return json({ error: 'mb_connect' }, 401);
+  if (!r.ok) return json({ error: 'mb_' + r.status }, 502);
+  await noteMbTagged(env, mbid, Date.now());
+  return json({ ok: true, up, withdraw }, 200);
+}
+
+// Newest first, one entry per artist. Read by Apps Script (GET /mb/recent).
+async function noteMbTagged(env, mbid, nowMs) {
+  let list = [];
+  try { list = JSON.parse((await env.BAY_SHOWS_KV.get(MB_RECENT_KEY)) || '[]'); } catch {}
+  if (!Array.isArray(list)) list = [];
+  list = [{ id: mbid, t: new Date(nowMs).toISOString() }].concat(list.filter(x => x && x.id !== mbid)).slice(0, MB_RECENT_MAX);
+  await env.BAY_SHOWS_KV.put(MB_RECENT_KEY, JSON.stringify(list));
+}
+
+async function handleMbRecent(request, env) {
+  const expected = String(env.FEED_PUSH_SECRET || '').trim();
+  if (!expected) return json({ error: 'not_configured' }, 503);
+  const m = (request.headers.get('Authorization') || '').trim().match(/^Bearer\s+(\S{16,256})$/);
+  if (!m || !(await secretMatches(m[1], expected))) return json({ error: 'unauthorized' }, 401);
+  let list = [];
+  try { list = JSON.parse((await env.BAY_SHOWS_KV.get(MB_RECENT_KEY)) || '[]'); } catch {}
+  return json({ artists: Array.isArray(list) ? list : [] }, 200);
+}
+
+// MB sends the user here after consent. The state names the Google account
+// that asked (stored by action 'start'), so a stray code can't attach an MB
+// account to someone else.
+async function handleMbCallback(request, env) {
+  const url = new URL(request.url);
+  const back = (result) => Response.redirect(MB_APP_URL + '#mb=' + encodeURIComponent(result), 302);
+  if (!mbConfigured(env)) return back('not_configured');
+  if (url.searchParams.get('error')) return back('denied');
+  const code = url.searchParams.get('code'), state = url.searchParams.get('state');
+  if (!code || !state) return back('missing_params');
+  const raw = await env.BAY_SHOWS_KV.get(mbState(state));
+  if (!raw) return back('invalid_state');
+  await env.BAY_SHOWS_KV.delete(mbState(state));
+  let st;
+  try { st = JSON.parse(raw); } catch { return back('invalid_state'); }
+  if (!st || !st.sub || !st.v) return back('invalid_state');
+
+  const r = await mbTokenRequest(env, {
+    grant_type: 'authorization_code', code, redirect_uri: MB_REDIRECT, code_verifier: st.v,
+  });
+  if (!r.ok) return back('token_exchange_failed');
+  const t = await r.json();
+  if (!t.refresh_token) return back('no_refresh_token');
+
+  let user = '';
+  try {
+    const u = await fetch(MB_BASE + '/oauth2/userinfo', { headers: { Authorization: 'Bearer ' + t.access_token, 'User-Agent': MB_UA } });
+    if (u.ok) { const j = await u.json(); user = String(j.sub || j.username || '').slice(0, 64); }
+  } catch {}
+  await env.BAY_SHOWS_KV.put(mbKey(st.sub), JSON.stringify({
+    rt: t.refresh_token, at: t.access_token, exp: Date.now() + (t.expires_in || 3600) * 1000, user,
+  }));
+  return back('connected');
+}
+
 // ── Main fetch handler (ES module format) ────────────────────────
 
 export default {
@@ -1087,14 +1317,20 @@ export default {
 
     if (pathname === '/auth')     return handleAuth(request, env);
     if (pathname === '/callback') return handleCallback(request, env);
+    if (pathname === '/mb/callback') return handleMbCallback(request, env);
+    if (pathname === '/mb/recent') {
+      if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405);
+      return handleMbRecent(request, env);
+    }
 
-    if (pathname === '/refresh' || pathname === '/logout' || pathname === '/cal' || pathname === '/push') {
+    if (pathname === '/refresh' || pathname === '/logout' || pathname === '/cal' || pathname === '/push' || pathname === '/mb') {
       if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
       // Not the security boundary (a script can forge Origin). The session is.
       // This just stops other websites from driving these endpoints.
       if (request.headers.get('Origin') !== APP_ORIGIN) return json({ error: 'bad_origin' }, 403);
       if (pathname === '/cal') return handleCalPost(request, env);
       if (pathname === '/push') return handlePushPost(request, env);
+      if (pathname === '/mb') return handleMbPost(request, env);
       return pathname === '/refresh' ? handleRefresh(request, env) : handleLogout(request, env);
     }
 

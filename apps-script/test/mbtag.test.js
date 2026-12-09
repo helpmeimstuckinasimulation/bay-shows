@@ -12,7 +12,7 @@ function load() {
   assert.ok(m, 'index.html is missing the MBTAG_BEGIN/END block');
   const ctx = { URLSearchParams };
   vm.createContext(ctx);
-  vm.runInContext(m[0] + '\n;globalThis.__m = { mbTagLink, mbMissingLinks, mbAddLinksUrl, mbUrlKey };', ctx);
+  vm.runInContext(m[0] + '\n;globalThis.__m = { mbTagLink, mbMissingLinks, mbAddLinksUrl, mbUrlKey, setMbTagChoices, MB_TAG_CHOICES, mbPickerTops, mbPickerSubs, mbTagDiff, mbConnectResultFromHash };', ctx);
   return Object.assign(ctx.__m.mbTagLink, ctx.__m);
 }
 
@@ -84,4 +84,37 @@ test('create form also seeds our links', () => {
   assert.equal(u.searchParams.get('edit-artist.name'), 'Godstomper');
   assert.equal(u.searchParams.get('edit-artist.url.0.text'), LINKS.spotify);
   assert.equal(u.searchParams.get('edit-artist.url.0.link_type_id'), '194');
+});
+
+test('picker choices from the feed: validated, per subgenre', () => {
+  const { setMbTagChoices, MB_TAG_CHOICES } = load();
+  setMbTagChoices({ 'Shoegaze/Dream Pop': ['dream pop', 'shoegaze'], Techno: ['techno', '<b>x</b>', 7], 'Club/Global': [], Bad: 'x' });
+  assert.equal(JSON.stringify(MB_TAG_CHOICES), JSON.stringify({ 'Shoegaze/Dream Pop': ['dream pop', 'shoegaze'], Techno: ['techno'] }));
+  setMbTagChoices(undefined);
+  assert.equal(Object.keys(MB_TAG_CHOICES).length, 0);
+  setMbTagChoices(['x']);
+  assert.equal(Object.keys(MB_TAG_CHOICES).length, 0);
+});
+
+test('picker tops/subs: only pills that have MB genres, in app order', () => {
+  const { mbPickerTops, mbPickerSubs } = load();
+  const choices = { 'Shoegaze/Dream Pop': ['shoegaze'], Techno: ['techno'], House: ['house'] };
+  const subsByTop = { Electronic: ['Bass', 'Club/Global', 'House', 'Techno'], 'Indie/Alt': ['Indie Pop', 'Shoegaze/Dream Pop'], Comedy: ['Comedy'] };
+  assert.equal(mbPickerTops(choices, ['Electronic', 'Indie/Alt', 'Comedy'], subsByTop).join('|'), 'Electronic|Indie/Alt');
+  assert.equal(mbPickerSubs('Electronic', choices, subsByTop).join('|'), 'House|Techno');
+  assert.equal(mbPickerSubs('Nope', choices, subsByTop).length, 0);
+});
+
+test('tag diff: upvote new, withdraw removed, case/dupes ignored', () => {
+  const { mbTagDiff } = load();
+  const d = mbTagDiff(['Grindcore', 'rock'], ['grindcore', 'powerviolence', 'powerviolence']);
+  assert.equal(JSON.stringify(d), JSON.stringify({ up: ['powerviolence'], withdraw: ['rock'] }));
+  assert.equal(JSON.stringify(mbTagDiff([], [])), JSON.stringify({ up: [], withdraw: [] }));
+});
+
+test('connect result from the redirect fragment', () => {
+  const { mbConnectResultFromHash } = load();
+  assert.equal(mbConnectResultFromHash('#mb=connected'), 'connected');
+  assert.equal(mbConnectResultFromHash('#mb=invalid_state'), 'invalid_state');
+  for (const h of ['', '#mb=', '#mb=<x>', '#other=1', '#access_token=abc&mb=connected']) assert.equal(mbConnectResultFromHash(h), null, h);
 });
