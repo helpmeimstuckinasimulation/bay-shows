@@ -1,5 +1,11 @@
 /**
- * bay_shows_builder.gs  v2.54
+ * bay_shows_builder.gs  v2.55
+ *
+ * CHANGES IN v2.55:
+ *   - Weekly tag refresh: MB-matched artists with no tags are re-read in the
+ *     batched id search (40 per call, max 5 calls per backfill run) every 7
+ *     days, so tags added on MusicBrainz show up within about a week (was the
+ *     30-day full re-lookup). Entry field tagAt; log line "tags: ...".
  *
  * CHANGES IN v2.54 (wrong show genres: Godstomper and Sweat bills read Hip-Hop):
  *   - A short one-word name matching only an MB alias is refused even for a
@@ -307,7 +313,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.54';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.55';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -2019,7 +2025,7 @@ function backfillArtistsFromSources_(mbCache) {
 
 // Collects artists from ALL sources. Runs every 4 hours via setupBackfillTrigger().
 function backfillMusicBrainz() {
-  Logger.log('backfillMusicBrainz v2.54: starting');
+  Logger.log('backfillMusicBrainz v2.55: starting');
   mbBusyState_.streak = 0;
   const startMs = Date.now(), cutoffMs = MB_BACKFILL_CUTOFF * 1000;
   const today = formatLocalDate(new Date());
@@ -2136,6 +2142,21 @@ function backfillMusicBrainz() {
     Object.keys(lr2.links).forEach(function(k) { if (!re2.links[k]) re2.links[k] = lr2.links[k]; });
     delete re2.rp; re2.relinkedAt = today; relinked++;
   }
+  // v2.55: weekly tag refresh for matched artists without tags (batched).
+  var tagFresh = 0, tagCalls = 0, tagSince = offsetDate(-MB_TAG_REFRESH_DAYS);
+  var tagDue = Object.keys(allArtists).filter(function(k) { return !isTitle[k] && mbNeedsTagRefresh_(mbCache[k], tagSince); });
+  for (var ti = 0; ti < tagDue.length && tagCalls < MB_TAG_REFRESH_MAX_CALLS && !timeUp() && !mbTooBusy_(); ti += MB_RECHECK_BATCH) {
+    var tb = tagDue.slice(ti, ti + MB_RECHECK_BATCH);
+    var tr = mbNamesByIds_(tb.map(function(k) { return mbIdFromEntry_(mbCache[k]); }));
+    tagCalls++;
+    if (!tr.ok) { transient++; continue; }
+    tb.forEach(function(k) {
+      var e = mbCache[k], a = tr.artists[mbIdFromEntry_(e)];
+      e.tagAt = today;
+      var tags = mbTagsFromArtist_(a);
+      if (tags.length) { e.tags = tags; e.ts = today; tagFresh++; Logger.log('tags: "' + allArtists[k] + '" now tagged on MB (' + tags.slice(0, 3).map(function(t) { return t.name; }).join(', ') + ')'); }
+    });
+  }
   if (spotifyOn) {
     Object.keys(allArtists).forEach(function(k) {
       if (isTitle[k] || spotifyTimeUp() || spotifyState_.stopped) return;
@@ -2145,8 +2166,9 @@ function backfillMusicBrainz() {
     });
   }
   if (timeUp()) Logger.log('backfillMusicBrainz: time limit reached. The next run continues.');
-  Logger.log('backfillMusicBrainz v2.54: ' + done + ' lookups (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm), ' +
-             relinked + ' relinked, ' + rechecked + ' rechecked (' + replaced + ' replaced), ' + transient + ' MB busy (retry next run), ' +
+  Logger.log('backfillMusicBrainz v2.55: ' + done + ' lookups (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm), ' +
+             relinked + ' relinked, ' + rechecked + ' rechecked (' + replaced + ' replaced), ' +
+             tagFresh + ' newly tagged (' + tagDue.length + ' untagged due, ' + tagCalls + ' calls), ' + transient + ' MB busy (retry next run), ' +
              (mbTooBusy_() ? 'MB stopped early (busy), ' : '') + 'Spotify ' + (spotifyOn ? spFound + '/' + spTried + ' found' + (spotifyState_.stopped ? ' (' + spotifyState_.stopReason + ')' : '') : 'off (no key)'));
 
   mbCache = pruneMbCache(mbCache, allArtists);

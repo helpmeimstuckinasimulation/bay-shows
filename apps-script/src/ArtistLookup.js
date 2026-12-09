@@ -42,7 +42,7 @@ function looksLikeEventTitle_(name) {
 }
 
 // ── MusicBrainz ──────────────────────────────────────────────────────────────
-var MB_UA_ = { 'User-Agent': 'BayShowsApp/2.54 (helpmeimstuckinasimulation.github.io)' };
+var MB_UA_ = { 'User-Agent': 'BayShowsApp/2.55 (helpmeimstuckinasimulation.github.io)' };
 // v2.51: shorter waits (was 2.5/6/12 s). A call that still fails is retried on
 // the next run, and after MB_BUSY_LIMIT_ calls in a row fail the run stops
 // asking MusicBrainz (the first v2.50 run spent most of its time waiting).
@@ -192,6 +192,25 @@ function mbIdFromEntry_(entry) {
   var u = entry.links && entry.links.musicbrainz;
   var m = u && String(u).match(/artist\/([0-9a-f-]{36})/i);
   return m ? m[1].toLowerCase() : null;
+}
+
+// v2.55: weekly tag refresh for MB-matched artists that have no tags yet
+// (Godstomper, Sweat: right MB artist, nobody had tagged it). Tags someone
+// adds on MusicBrainz now reach the app within about a week instead of at the
+// 30-day re-lookup. Uses the batched id search (40 artists per call), at most
+// MB_TAG_REFRESH_MAX_CALLS calls per backfill run.
+var MB_TAG_REFRESH_DAYS = 7;
+var MB_TAG_REFRESH_MAX_CALLS = 5;
+function mbNeedsTagRefresh_(entry, sinceDate) {
+  if (!entry || entry.manual || (entry.tags && entry.tags.length)) return false;
+  if (!mbIdFromEntry_(entry)) return false;
+  var last = entry.tagAt || entry.ts || '';
+  return !last || last <= sinceDate;
+}
+function mbTagsFromArtist_(a) {
+  return ((a && a.tags) || []).slice().sort(function(x, y) { return (y.count || 0) - (x.count || 0); })
+    .slice(0, MB_MAX_TAGS).map(function(t) { return { name: String(t.name || '').toLowerCase(), count: t.count || 0 }; })
+    .filter(function(t) { return t.name; });
 }
 
 // True when a v2.50 entry's url-rels fetch never landed (rp flag). Older
