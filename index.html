@@ -65,7 +65,12 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.34
+// BAY SHOWS PWA  v19.35
+//
+// Changes vs v19.34:
+//   - "Add N links on MusicBrainz" skips a site the MB artist already links
+//     (any Spotify / Bandcamp / ... URL, or any official homepage), not only
+//     the exact same URL.
 //
 // Changes vs v19.33:
 //   - Artist page "Tag genres": pick MusicBrainz genres through the app's own
@@ -880,16 +885,35 @@ function mbUrlKey(u) {
   if (sp) return 'spotify:' + sp[1];
   return u.trim().replace(/^[a-z]+:\/\//i, '').replace(/^www\./i, '').replace(/[?#].*$/, '').replace(/\/+$/, '').toLowerCase();
 }
-// Links we have (http(s) only, known types) that aren't among `existing` (URLs
-// already on the MB artist; [] for a new artist).
+// Which of our link keys an MB url-rel covers: by host for the per-site keys,
+// by relation type for the homepage (any host). null = none of ours.
+const MB_SITE_HOSTS = {
+  spotify: /(^|\.)spotify\.com$/, bandcamp: /(^|\.)bandcamp\.com$/, apple_music: /(^|\.)music\.apple\.com$|(^|\.)itunes\.apple\.com$/,
+  youtube: /(^|\.)youtube\.com$|(^|\.)youtu\.be$/, soundcloud: /(^|\.)soundcloud\.com$/,
+  instagram: /(^|\.)instagram\.com$/, discogs: /(^|\.)discogs\.com$/,
+};
+function mbRelSite(rel) {
+  const url = typeof rel === 'string' ? rel : rel && rel.url;
+  const type = rel && typeof rel === 'object' ? String(rel.type || '').toLowerCase() : '';
+  if (type === 'official homepage') return 'homepage';
+  let host = '';
+  try { host = new URL(url).hostname.toLowerCase(); } catch (e) { return null; }
+  for (const k of Object.keys(MB_SITE_HOSTS)) if (MB_SITE_HOSTS[k].test(host)) return k;
+  return null;
+}
+// Links we have (http(s) only, known types) for sites the MB artist has no
+// link to yet. `existing` = MB url-rels as {url, type} (or bare URLs); [] for
+// a new artist. v19.35: a site already linked on MB is skipped even when its
+// URL differs from ours (e.g. another Bandcamp page), not just exact matches.
 function mbMissingLinks(links, existing) {
-  const have = new Set((existing || []).map(mbUrlKey));
+  const have = new Set((existing || []).map(r => mbUrlKey(typeof r === 'string' ? r : r && r.url)));
+  const sites = new Set((existing || []).map(mbRelSite).filter(Boolean));
   const out = [];
   for (const key of Object.keys(MB_LINK_TYPES)) {
     const url = links && links[key];
     if (typeof url !== 'string' || !/^https?:\/\/[^\s]+$/i.test(url)) continue;
     const k = mbUrlKey(url);
-    if (!k || have.has(k)) continue;
+    if (!k || have.has(k) || sites.has(key)) continue;
     have.add(k);
     out.push({ key, url, type: MB_LINK_TYPES[key] });
   }
@@ -923,13 +947,13 @@ function mbTagLink(mbUrl, name, links) {
   if (!n) return null;
   return { href: `https://musicbrainz.org/artist/create?${mbSeedParams(n, mbMissingLinks(links, []))}`, label: 'Add to MusicBrainz' };
 }
-// URLs already on the MB artist (ws/2 url-rels, CORS-enabled). null on failure.
+// Links already on the MB artist as {url, type} (ws/2 url-rels, CORS-enabled). null on failure.
 async function mbFetchUrlRels(id) {
   try {
     const r = await fetch(`https://musicbrainz.org/ws/2/artist/${id}?inc=url-rels&fmt=json`, { headers: { Accept: 'application/json' } });
     if (!r.ok) return null;
     const j = await r.json();
-    return (j.relations || []).map(x => x && x.url && x.url.resource).filter(Boolean);
+    return (j.relations || []).filter(x => x && x.url && x.url.resource).map(x => ({ url: x.url.resource, type: x.type || '' }));
   } catch (e) { return null; }
 }
 

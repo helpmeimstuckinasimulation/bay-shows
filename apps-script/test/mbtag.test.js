@@ -10,7 +10,7 @@ function load() {
   const html = fs.readFileSync(path.join(__dirname, '..', '..', 'index.html'), 'utf8');
   const m = html.match(/\/\/ MBTAG_BEGIN[\s\S]*?\/\/ MBTAG_END/);
   assert.ok(m, 'index.html is missing the MBTAG_BEGIN/END block');
-  const ctx = { URLSearchParams };
+  const ctx = { URLSearchParams, URL };
   vm.createContext(ctx);
   vm.runInContext(m[0] + '\n;globalThis.__m = { mbTagLink, mbMissingLinks, mbAddLinksUrl, mbUrlKey, setMbTagChoices, MB_TAG_CHOICES, mbPickerTops, mbPickerSubs, mbTagDiff, mbConnectResultFromHash };', ctx);
   return Object.assign(ctx.__m.mbTagLink, ctx.__m);
@@ -117,4 +117,24 @@ test('connect result from the redirect fragment', () => {
   assert.equal(mbConnectResultFromHash('#mb=connected'), 'connected');
   assert.equal(mbConnectResultFromHash('#mb=invalid_state'), 'invalid_state');
   for (const h of ['', '#mb=', '#mb=<x>', '#other=1', '#access_token=abc&mb=connected']) assert.equal(mbConnectResultFromHash(h), null, h);
+});
+
+test('a site MB already links is skipped even with a different URL (v19.35)', () => {
+  const { mbMissingLinks } = load();
+  const ours = {
+    spotify: 'https://open.spotify.com/artist/4Z8W4fKeB5YxbusRsdQVPb',
+    bandcamp: 'https://godstomper.bandcamp.com/',
+    homepage: 'http://www.godstomper.com',
+    soundcloud: 'https://soundcloud.com/godstomper',
+    instagram: 'https://www.instagram.com/godstomper',
+  };
+  const mb = [
+    { url: 'https://open.spotify.com/artist/0000000000000000000000', type: 'free streaming' },
+    { url: 'https://godstomperband.bandcamp.com/', type: 'bandcamp' },
+    { url: 'https://godstomper.net/', type: 'official homepage' },
+    { url: 'https://www.facebook.com/godstomper', type: 'social network' },
+  ];
+  assert.equal(mbMissingLinks(ours, mb).map(l => l.key).join(), 'soundcloud,instagram');
+  // Bare URL strings still work (exact + by host; homepage needs the type).
+  assert.equal(mbMissingLinks(ours, ['https://m.soundcloud.com/other']).map(l => l.key).join(), 'homepage,spotify,bandcamp,instagram');
 });
