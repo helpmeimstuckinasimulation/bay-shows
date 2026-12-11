@@ -65,7 +65,15 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.40
+// BAY SHOWS PWA  v19.41
+//
+// Changes vs v19.40:
+//   - "A–Z" (next to ♥ Following) opens BrowseModal: every artist or venue
+//     with upcoming shows, show counts, sort by most shows or A–Z, filters
+//     (tab, date window, genre, region, following status, name) and one-tap
+//     ♡ Follow / ⊘ Not following per row. Rows group by the follow name key
+//     (DIRECTORY block, directory.test.js). Not-following rows stay listed,
+//     greyed, so they can be undone whatever mutedMode is.
 //
 // Changes vs v19.36:
 //   - The push alerts box (♥ Following) only shows for the owner (ADMIN_EMAILS
@@ -287,7 +295,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.40';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.41';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -923,6 +931,83 @@ function followCalUnstars(events, matchOf, onCal, uid, todayStr) {
   return [...byU.values()].sort((a, b) => (a.u < b.u ? -1 : 1));
 }
 // FOLLOW_END
+// DIRECTORY_BEGIN: browse all artists / all venues with show counts (v19.41; tested by apps-script/test/directory.test.js)
+// Rows are grouped by the same name key that following uses (followNameKey),
+// so a row's Follow / Not following is the record its shows are matched on.
+// The row shows the spelling used most often; artist pages match that spelling.
+// opts: today 'YYYY-MM-DD'; to (last date, or ''); regions [] (any); genre ''
+// (any) with genreOf(e); pageOk(e); follows (the follow state) for status.
+// Each event counts once per row even if it lists an artist twice.
+function directoryRows(events, kind, opts) {
+  const o = opts || {}, today = o.today || '', to = o.to || '';
+  const regions = o.regions && o.regions.length ? new Set(o.regions) : null;
+  const groups = new Map();
+  for (const e of events || []) {
+    if (!e || !e.d || e.d < today || (to && e.d > to)) continue;
+    if (o.isPast && o.isPast(e)) continue;
+    if (regions && !regions.has(e.r)) continue;
+    if (o.genre && (!o.genreOf || o.genreOf(e) !== o.genre)) continue;
+    if (o.pageOk && !o.pageOk(e)) continue;
+    const names = kind === 'v' ? (e.v ? [e.v] : []) : (Array.isArray(e.a) ? e.a : e.a ? [String(e.a)] : []);
+    const seen = new Set();
+    for (const raw of names) {
+      const name = String(raw || '').trim();
+      if (!name) continue;
+      const key = followNameKey(name);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      let g = groups.get(key);
+      if (!g) { g = { key, n: 0, spell: new Map(), regions: new Map(), cities: new Map(), next: e.d }; groups.set(key, g); }
+      g.n++;
+      g.spell.set(name, (g.spell.get(name) || 0) + 1);
+      if (e.r) g.regions.set(e.r, (g.regions.get(e.r) || 0) + 1);
+      if (e.city) g.cities.set(e.city, (g.cities.get(e.city) || 0) + 1);
+      if (e.d < g.next) g.next = e.d;
+    }
+  }
+  const top = m => { let best = '', n = 0; for (const [k, c] of m) if (c > n || (c === n && k < best)) { best = k; n = c; } return best; };
+  const idx = buildFollowIndex(o.follows || {}), list = kind === 'v' ? idx.venues : idx.artists, cache = new Map();
+  const rows = [];
+  for (const g of groups.values()) {
+    const name = top(g.spell);
+    const rec = followRecFor(name, list, cache, kind === 'v');
+    const mine = (o.follows || {})[(kind === 'v' ? 'v:' : 'a:') + g.key];
+    const own = validFollowRec(mine) ? mine.s : '';
+    // eff: what the show matching does (follow wins over not following). via: the
+    // other name it comes from when that isn't this row's own record (a room
+    // under a followed venue, a billing that names a muted artist).
+    const eff = rec ? rec.s : '';
+    const via = rec && rec.s && rec.key !== g.key ? { s: rec.s, key: rec.key } : null;
+    rows.push({ key: g.key, name, n: g.n, next: g.next, r: top(g.regions), city: top(g.cities),
+      regionCount: g.regions.size, s: own, eff, via });
+  }
+  return rows;
+}
+// status: 'all' | 'f' following | 'm' not following | 'none' neither (counts
+// matches through another name); q: words that must all appear in the name.
+function filterDirectory(rows, status, q) {
+  const words = followTokens(q || '');
+  return rows.filter(r => {
+    if (status === 'f' && r.eff !== 'f') return false;
+    if (status === 'm' && r.eff !== 'm') return false;
+    if (status === 'none' && r.eff) return false;
+    if (words.length) { const k = ' ' + followTokens(r.name).join(' ') + ' '; if (!words.every(w => k.indexOf(' ' + w) >= 0)) return false; }
+    return true;
+  });
+}
+// sort: 'count' (most shows first, then A-Z) or 'name' (A-Z, ignoring "the").
+function sortDirectory(rows, sort) {
+  const byName = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  return rows.slice().sort(sort === 'name' ? byName : (a, b) => b.n - a.n || byName(a, b));
+}
+// The last date of a "next N days" window ('' for all upcoming).
+function directoryEndDate(today, days) {
+  if (!days) return '';
+  const [y, m, d] = today.split('-').map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d + days - 1));
+  return t.toISOString().slice(0, 10);
+}
+// DIRECTORY_END
 
 function debounce(fn, ms) {
   let timer;
@@ -3083,7 +3168,116 @@ function UsersModal({ onClose }) {
       data && !data.complete ? React.createElement("div", { style: small }, "List cut off at 5,000.") : null));
 }
 
-function FollowsModal({ follows, prefs, savePrefs, events, fmOf, onSetFollow, onArtistClick, onVenueClick, onClose, driveUser, onSignIn }) {
+// ── Browse artists / venues (v19.41, DIRECTORY block) ─────────────
+// Every artist or venue with upcoming shows, with counts and one-tap
+// Follow / Not following. Filters are per device (BROWSE_KEY), not synced.
+const BROWSE_KEY = 'bay-browse-v1';
+const BROWSE_PAGE = 150;
+function BrowseModal({ events, follows, prefs, activePage, headerRegion, onSetFollow, onArtistClick, onVenueClick, onClose, covered }) {
+  const saved = lsGet(BROWSE_KEY, {}) || {};
+  const [kind, setKind] = useState(saved.kind === 'v' ? 'v' : 'a');
+  const [sort, setSort] = useState(saved.sort === 'name' ? 'name' : 'count');
+  const [scope, setScope] = useState(() => (PAGES.some(p => p.id === activePage) ? activePage : 'shows'));
+  const [days, setDays] = useState(() => [0, 7, 30, 90].includes(saved.days) ? saved.days : 0);
+  const [genre, setGenre] = useState('');
+  const [status, setStatus] = useState('all');
+  const [regions, setRegions] = useState(() => (headerRegion && headerRegion !== 'all' ? [headerRegion] : []));
+  const [q, setQ] = useState('');
+  const [limit, setLimit] = useState(BROWSE_PAGE);
+  const listRef = useRef(null);
+  useEffect(() => { lsSet(BROWSE_KEY, { kind, sort, days }); }, [kind, sort, days]);
+  useEffect(() => { setLimit(BROWSE_PAGE); if (listRef.current) listRef.current.scrollTop = 0; }, [kind, sort, scope, days, genre, status, regions, q]);
+  const coveredRef = useRef(covered); coveredRef.current = covered;
+  useEffect(() => {
+    const h = e => { if (e.key === 'Escape' && !coveredRef.current) onClose(); };
+    document.addEventListener('keydown', h);
+    return () => document.removeEventListener('keydown', h);
+  }, []);
+
+  const today = todayStr();
+  const rows = useMemo(() => directoryRows(events, kind, {
+    today, to: directoryEndDate(today, days), regions, genre,
+    genreOf: e => resolveGenre(e.g), isPast: hasEnded,
+    pageOk: scope === 'events' ? null : e => eventOnPage(e, scope, !!(prefs && prefs.showDJ), OTHER_ET_TYPES),
+    follows,
+  }), [events, kind, days, regions, genre, scope, follows, today, prefs && prefs.showDJ]);
+  const shown = useMemo(() => sortDirectory(filterDirectory(rows, status, q), sort), [rows, status, q, sort]);
+  const regionIds = Object.keys(REGIONS);
+  const mode = prefs && prefs.mutedMode === 'hide' ? 'hidden' : 'greyed out';
+  const noun = kind === 'v' ? ['venue', 'venues'] : ['artist', 'artists'];
+  const sel = { ...S.input, width: 'auto', flex: '1 1 0', minWidth: 0, fontSize: '11px', padding: '5px 2px' };
+  const chip = on => ({ fontSize: '10px', padding: '3px 8px', borderRadius: '20px', cursor: 'pointer', whiteSpace: 'nowrap',
+    border: `1px solid ${on ? 'var(--accent)' : 'var(--border)'}`, color: on ? 'var(--bg)' : 'var(--text2)', background: on ? 'var(--accent)' : 'transparent' });
+  const iconBtn = (on, color) => ({ width: '34px', height: '30px', flexShrink: 0, borderRadius: '4px', cursor: 'pointer', fontSize: '14px', lineHeight: 1,
+    border: `1px solid ${on ? color : 'var(--border)'}`, color: on ? 'var(--bg)' : 'var(--text3)', background: on ? color : 'transparent' });
+  const short = d => { const [y, m, dd] = d.split('-').map(Number); return new Date(y, m - 1, dd).toLocaleDateString([], { month: 'short', day: 'numeric' }); };
+  const toggleRegion = id => setRegions(rs => (rs.includes(id) ? rs.filter(x => x !== id) : rs.concat([id])));
+  const open = name => (kind === 'v' ? onVenueClick(name) : onArtistClick(name));
+
+  const row = r => {
+    const muted = r.eff === 'm', followed = r.eff === 'f';
+    const where = kind === 'v' ? [r.city, fmtRegion(r.r)].filter(Boolean).join(' · ')
+      : r.r ? fmtRegion(r.r) + (r.regionCount > 1 ? ` +${r.regionCount - 1}` : '') : '';
+    return React.createElement("div", { key: r.key, className: 'browse-row', style: { display: 'flex', alignItems: 'center', gap: '8px', borderTop: '1px solid var(--border2)', padding: '6px 0' } },
+      React.createElement("span", { style: { width: '30px', flexShrink: 0, textAlign: 'right', fontSize: '13px', fontWeight: 700, color: muted ? 'var(--text3)' : followed ? 'var(--accent)' : 'var(--text2)' } }, r.n),
+      React.createElement("div", { style: { flex: 1, minWidth: 0, cursor: 'pointer', opacity: muted ? 0.5 : 1 }, onClick: () => open(r.name), title: `Open the ${noun[0]} page` },
+        React.createElement("div", { style: { fontSize: '12px', color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textDecoration: muted ? 'line-through' : 'none', textDecorationColor: 'var(--text3)' } },
+          followed ? '♥ ' : '', r.name),
+        React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+          [where, 'next ' + short(r.next), r.via ? `${r.via.s === 'f' ? '♥' : '⊘'} via ${r.via.key}` : ''].filter(Boolean).join(' · '))),
+      React.createElement("button", {
+        style: iconBtn(r.s === 'f', 'var(--accent)'), 'aria-label': r.s === 'f' ? 'Following (tap to undo)' : 'Follow',
+        title: r.s === 'f' ? 'Following. Tap to undo.' : 'Follow',
+        onClick: () => onSetFollow(kind, r.name, r.s === 'f' ? '' : 'f')
+      }, r.s === 'f' ? '♥' : '♡'),
+      React.createElement("button", {
+        style: iconBtn(r.s === 'm', 'var(--text3)'), 'aria-label': r.s === 'm' ? 'Not following (tap to undo)' : 'Not following',
+        title: r.s === 'm' ? 'Not following. Tap to undo.' : `Not following: their shows are ${mode} in the list`,
+        onClick: () => onSetFollow(kind, r.name, r.s === 'm' ? '' : 'm')
+      }, '⊘'));
+  };
+
+  return React.createElement("div", { style: S.modal, onClick: onClose },
+    React.createElement("div", { style: { ...S.modalInner, height: '92vh', maxHeight: '92vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', paddingBottom: 0 }, onClick: e => e.stopPropagation() },
+      React.createElement("div", { style: { flexShrink: 0 } },
+        React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
+          React.createElement("div", { style: S.sectionToggle },
+            React.createElement("button", { style: S.sectionBtn(kind === 'a'), onClick: () => setKind('a') }, 'ARTISTS'),
+            React.createElement("button", { style: { ...S.sectionBtn(kind === 'v'), borderRight: 'none' }, onClick: () => setKind('v') }, 'VENUES')),
+          React.createElement("div", { style: S.sectionToggle },
+            React.createElement("button", { style: S.sectionBtn(sort === 'count'), onClick: () => setSort('count') }, 'MOST SHOWS'),
+            React.createElement("button", { style: { ...S.sectionBtn(sort === 'name'), borderRight: 'none' }, onClick: () => setSort('name') }, 'A–Z')),
+          React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose, 'aria-label': 'Close' }, "×")),
+        React.createElement("input", {
+          style: { ...S.input, marginTop: '10px', padding: '5px 10px' }, value: q, placeholder: `Find ${noun[0] === 'artist' ? 'an artist' : 'a venue'}…`,
+          onChange: e => setQ(e.target.value), 'aria-label': 'Find by name'
+        }),
+        React.createElement("div", { style: { display: 'flex', gap: '6px', marginTop: '8px' } },
+          React.createElement("select", { style: sel, value: scope, onChange: e => setScope(e.target.value), 'aria-label': 'Which tab' },
+            PAGES.map(p => React.createElement("option", { key: p.id, value: p.id }, p.id === 'events' ? 'All tabs' : p.label[0] + p.label.slice(1).toLowerCase()))),
+          React.createElement("select", { style: sel, value: days, onChange: e => setDays(Number(e.target.value)), 'aria-label': 'When' },
+            [[0, 'Any date'], [7, 'Next 7 days'], [30, 'Next 30 days'], [90, 'Next 90 days']].map(([v, l]) => React.createElement("option", { key: v, value: v }, l))),
+          React.createElement("select", { style: sel, value: genre, onChange: e => setGenre(e.target.value), 'aria-label': 'Genre' },
+            React.createElement("option", { value: '' }, 'Any genre'),
+            GENRE_KEYS.map(g => React.createElement("option", { key: g, value: g }, (GENRES[g] && GENRES[g].label) || g))),
+          React.createElement("select", { style: sel, value: status, onChange: e => setStatus(e.target.value), 'aria-label': 'Following status' },
+            [['all', 'Everyone'], ['none', 'Not set'], ['f', 'Following'], ['m', 'Not following']].map(([v, l]) => React.createElement("option", { key: v, value: v }, l)))),
+        React.createElement("div", { style: { display: 'flex', gap: '5px', marginTop: '8px', overflowX: 'auto', paddingBottom: '2px', scrollbarWidth: 'none' } },
+          React.createElement("button", { style: chip(!regions.length), onClick: () => setRegions([]) }, 'All Bay'),
+          regionIds.map(id => React.createElement("button", { key: id, style: chip(regions.includes(id)), onClick: () => toggleRegion(id) }, fmtRegion(id)))),
+        React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', margin: '8px 0 2px', lineHeight: 1.5 } },
+          `${shown.length.toLocaleString()} ${shown.length === 1 ? noun[0] : noun[1]} with upcoming shows. `,
+          `♡ follow, ⊘ not following (their shows are ${mode}; change under ♥ Following). Tap a name for its page.`)),
+      React.createElement("div", { ref: listRef, style: { flex: 1, overflowY: 'auto', WebkitOverflowScrolling: 'touch', paddingBottom: 'calc(16px + var(--safe-bottom))' } },
+        shown.slice(0, limit).map(row),
+        !shown.length && React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)', padding: '16px 0' } }, `No ${noun[1]} match these filters.`),
+        shown.length > limit && React.createElement("button", {
+          style: { ...S.actionBtn, display: 'block', margin: '10px auto', padding: '6px 14px' },
+          onClick: () => setLimit(l => l + BROWSE_PAGE)
+        }, `Show ${Math.min(BROWSE_PAGE, shown.length - limit)} more (${(shown.length - limit).toLocaleString()} left)`))));
+}
+
+function FollowsModal({ follows, prefs, savePrefs, events, fmOf, onSetFollow, onArtistClick, onVenueClick, onBrowse, onClose, driveUser, onSignIn }) {
   const [adding, setAdding] = useState('');
   const [addKind, setAddKind] = useState('a');
   useEffect(() => {
@@ -3130,6 +3324,10 @@ function FollowsModal({ follows, prefs, savePrefs, events, fmOf, onSetFollow, on
       React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.5, marginTop: '6px' } },
         "Follow or set Not following from an artist or venue page (tap its name on a show). Followed shows get a ♥ and count under NEW ♥; followed artists' shows also go into your starred-shows calendar. Syncs across devices when signed in."),
       pushForThisAccount() && React.createElement(PushAlerts, { driveUser, onSignIn }),
+      onBrowse && React.createElement("button", {
+        style: { fontSize: '11px', color: 'var(--accent)', textDecoration: 'underline', marginTop: '8px', padding: 0 },
+        onClick: onBrowse
+      }, "Browse all artists and venues by number of shows →"),
       head(`FOLLOWING (${following.length})`),
       following.length ? following.map(row) : React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)' } }, "Nothing yet."),
       React.createElement("div", { style: { display: 'flex', gap: '6px', marginTop: '8px' } },
@@ -5012,6 +5210,7 @@ function App() {
   // v19.11: follows / not following ({key: {s, t, n}}), synced through Drive.
   const [follows, setFollows] = useState(() => lsGet(FOLLOWS_KEY, {}));
   const [showFollows, setShowFollows] = useState(false);
+  const [showBrowse, setShowBrowse] = useState(false);
   const [showUsers, setShowUsers] = useState(false);
   // v19.7: newSince is this visit's baseline (fixed for the visit so highlights
   // don't vanish as you look); the stored marker advances when the app is hidden.
@@ -6011,6 +6210,11 @@ function App() {
           onClick: () => setShowFollows(true)
         }, `♥ Following${(() => { const n = Object.values(follows).filter(r => r && r.s === 'f').length; return n ? ` (${n})` : ''; })()}`),
         React.createElement("button", {
+          style: { ...S.actionBtn, fontSize: '10px', whiteSpace: 'nowrap' },
+          title: 'Every artist and venue with upcoming shows, by number of shows',
+          onClick: () => setShowBrowse(true)
+        }, "A–Z"),
+        React.createElement("button", {
           style: { ...S.actionBtn, fontSize: '9px', color: activeSecondaryCount > 0 || searchQuery || headerRegion !== 'all' ? 'var(--accent)' : 'var(--text3)' },
           onClick: () => { savePrefs({ ...PREFS_DEFAULTS, mutedMode: prefs.mutedMode }); setSearchQuery(''); setMyChangesView(false); setHeaderRegion('all'); }
         }, "clear filters"),
@@ -6184,6 +6388,14 @@ function App() {
     ), // end appInner
 
     // ── Modals ──
+    // Browse sits under the artist/venue pages it opens (same z-index, earlier in the tree).
+    showBrowse && React.createElement(BrowseModal, {
+      events: allEvents, follows, prefs, activePage, headerRegion, onSetFollow: changeFollow,
+      covered: anyPanelOpen,
+      onArtistClick: name => { setPanelHistory([]); setVenuePanel(null); setArtistPanel({ name }); },
+      onVenueClick: name => { setPanelHistory([]); setArtistPanel(null); setVenuePanel(name); },
+      onClose: () => setShowBrowse(false),
+    }),
     artistPanel && React.createElement(ArtistPanel, {
       artistName: artistPanel.name, events: allEvents, artistLinks,
       tags, tickets, tagIndex, follows, onSetFollow: changeFollow,
@@ -6236,6 +6448,7 @@ function App() {
       driveUser, onSignIn: signInWithGoogle,
       onArtistClick: name => { setShowFollows(false); setArtistPanel({ name }); },
       onVenueClick: name => { setShowFollows(false); setVenuePanel(name); },
+      onBrowse: () => { setShowFollows(false); setShowBrowse(true); },
       onClose: () => setShowFollows(false),
     }),
     sharedId && React.createElement(SharedShowModal, {
