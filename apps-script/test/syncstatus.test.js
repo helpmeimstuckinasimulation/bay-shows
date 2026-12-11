@@ -14,8 +14,8 @@ const m = html.match(/\/\/ SYNC_STATUS_BEGIN[\s\S]*?\/\/ SYNC_STATUS_END/);
 assert.ok(m, 'index.html is missing the SYNC_STATUS_BEGIN/END block');
 const ctx = {};
 vm.createContext(ctx);
-vm.runInContext(m[0] + '\nthis.api = { syncPendingAdd, syncPendingClear, syncPendingCount, syncProblemFor, syncIconTitle, SYNC_KINDS };', ctx);
-const { syncPendingAdd, syncPendingClear, syncPendingCount, syncProblemFor, syncIconTitle } = ctx.api;
+vm.runInContext(m[0] + '\nthis.api = { syncPendingAdd, syncPendingClear, syncPendingCount, syncProblemFor, syncIconTitle, SYNC_KINDS, syncPullDue, SYNC_RETRY_MS };', ctx);
+const { syncPendingAdd, syncPendingClear, syncPendingCount, syncProblemFor, syncIconTitle, syncPullDue, SYNC_RETRY_MS } = ctx.api;
 const plain = o => JSON.parse(JSON.stringify(o));
 
 test('a change made during a sync stays pending', () => {
@@ -75,5 +75,14 @@ test('App wires the status into every sync and the Drive icon', () => {
   for (const k of ["trackedSync('stars'", "trackedSync('follows'", "trackedSync('hidden'"]) assert.ok(html.includes(k), k);
   for (const k of ["notePending('stars')", "notePending('follows')", "notePending('hidden')"]) assert.ok(html.includes(k), k);
   assert.ok(html.includes('syncIconTitle(driveUser.email, syncProblem'), 'Drive icon title uses syncIconTitle');
-  assert.ok(html.includes("window.addEventListener('online', retry)"), 'retries when back online');
+  assert.ok(html.includes("window.addEventListener('online', retryPending)"), 'retries when back online');
+  assert.ok(html.includes("setInterval(tick, SYNC_RETRY_MS)"), 'pulls on an interval while open');
+  assert.ok(html.includes("window.addEventListener('focus', onFocus)"), 'pulls on window focus');
+});
+
+test('open windows pull every 5 minutes; focus pulls only after a minute', () => {
+  assert.equal(SYNC_RETRY_MS, 5 * 60 * 1000);
+  assert.equal(syncPullDue(1000, 1000 + 59999, 60000), false);
+  assert.equal(syncPullDue(1000, 1000 + 60000, 60000), true);
+  assert.equal(syncPullDue(NaN, 5, 60000), true);
 });

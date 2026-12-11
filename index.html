@@ -65,7 +65,7 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.39
+// BAY SHOWS PWA  v19.40
 //
 // Changes vs v19.36:
 //   - The push alerts box (♥ Following) only shows for the owner (ADMIN_EMAILS
@@ -287,7 +287,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.39';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.40';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -667,7 +667,9 @@ function syncFollowsWithDrive(token) {
 // started; a sync that can't run says why, and the header icon shows it.
 const SYNC_PENDING_KEY = 'bay-sync-pending-v1';   // {stars|follows|hidden: last local change ms}
 const SYNC_KINDS = ['stars', 'follows', 'hidden'];
-const SYNC_RETRY_MS = 5 * 60 * 1000;
+const SYNC_RETRY_MS = 5 * 60 * 1000;   // v19.40: also the pull interval while the app is open
+// A focus pull is due when the last one started at least gapMs ago.
+const syncPullDue = (lastPullMs, nowMs, gapMs) => !(nowMs - lastPullMs < gapMs);
 function syncPendingAdd(pending, kind, nowMs) {
   return { ...(pending || {}), [kind]: nowMs };
 }
@@ -5359,21 +5361,37 @@ function App() {
     return () => document.removeEventListener('visibilitychange', onVis);
   }, [syncStars, syncFollows, syncHidden]);
   // v19.38: changes that haven't reached Drive retry when the network comes
-  // back, on any return to the app, and every 5 minutes while it's open (a
-  // desktop tab can stay visible for days without a visibility change).
+  // back and on any return to the app.
+  // v19.40: while the app is open and visible it also pulls everything from
+  // Drive every 5 minutes, and on window focus after a minute or more since the
+  // last pull (a desktop window next to another one gets focus without ever
+  // being hidden), so a window left open picks up the phone's changes.
   useEffect(() => {
     const run = { stars: syncStars, follows: syncFollows, hidden: syncHidden };
-    const retry = () => {
+    let lastPull = Date.now();   // the mount sync just ran
+    const syncKinds = kinds => { for (const k of kinds) run[k]().catch(() => {}); };
+    const pullAll = () => { lastPull = Date.now(); syncKinds(SYNC_KINDS); };
+    const retryPending = () => {
       if (document.visibilityState === 'hidden') return;
       const p = lsGet(SYNC_PENDING_KEY, {});
-      for (const k of SYNC_KINDS) if (typeof p[k] === 'number') run[k]().catch(() => {});
+      syncKinds(SYNC_KINDS.filter(k => typeof p[k] === 'number'));
     };
-    const onVis = () => { if (document.visibilityState === 'visible') retry(); };
-    window.addEventListener('online', retry);
+    const tick = () => {
+      if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
+      pullAll();
+    };
+    const onFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (syncPullDue(lastPull, Date.now(), STAR_SYNC_ON_RETURN_MS)) pullAll();
+    };
+    const onVis = () => { if (document.visibilityState === 'visible') retryPending(); };
+    window.addEventListener('online', retryPending);
+    window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVis);
-    const iv = setInterval(retry, SYNC_RETRY_MS);
+    const iv = setInterval(tick, SYNC_RETRY_MS);
     return () => {
-      window.removeEventListener('online', retry);
+      window.removeEventListener('online', retryPending);
+      window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVis);
       clearInterval(iv);
     };
