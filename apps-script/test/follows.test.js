@@ -154,7 +154,7 @@ function fakeDrive(files) {
 function device(drive, local) {
   const ls = new Map(Object.entries(local || {}).map(([k, v]) => [k, JSON.stringify(v)]));
   const ctx = {
-    fetch: drive.fetch, FormData, Blob, Response, URL, encodeURIComponent, Promise, JSON, Object, Array, Math, Date, Error, Set, Map,
+    fetch: drive.fetch, setTimeout, clearTimeout, AbortController, FormData, Blob, Response, URL, encodeURIComponent, Promise, JSON, Object, Array, Math, Date, Error, Set, Map,
     _driveFileIds: {}, _saveFileIdCache() {},
     lsGet: (k, fb = null) => (ls.has(k) ? JSON.parse(ls.get(k)) : fb),
     lsSet: (k, v) => ls.set(k, JSON.stringify(v)),
@@ -208,7 +208,7 @@ test('followMatch lists the keys behind a mute; clearFollowKeys clears just thos
 function hiddenDevice(drive, local) {
   const ls = new Map(Object.entries(local || {}).map(([k, v]) => [k, JSON.stringify(v)]));
   const ctx = {
-    fetch: drive.fetch, FormData, Blob, Response, URL, encodeURIComponent, Promise, JSON, Object, Array, Math, Date, Error, Set, Map,
+    fetch: drive.fetch, setTimeout, clearTimeout, AbortController, FormData, Blob, Response, URL, encodeURIComponent, Promise, JSON, Object, Array, Math, Date, Error, Set, Map,
     _driveFileIds: {}, _saveFileIdCache() {},
     lsGet: (k, fb = null) => (ls.has(k) ? JSON.parse(ls.get(k)) : fb),
     lsSet: (k, v) => ls.set(k, JSON.stringify(v)),

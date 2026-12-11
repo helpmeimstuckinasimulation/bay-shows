@@ -56,7 +56,7 @@ function fakeDrive(files) {
 function device(drive, local) {
   const ls = new Map(Object.entries(local || {}).map(([k, v]) => [k, JSON.stringify(v)]));
   const ctx = {
-    fetch: drive.fetch, FormData, Blob, Response, URL, encodeURIComponent, Promise, JSON, Object, Array, Math, Date, Error, Set,
+    fetch: drive.fetch, setTimeout, clearTimeout, AbortController, FormData, Blob, Response, URL, encodeURIComponent, Promise, JSON, Object, Array, Math, Date, Error, Set,
     _driveFileIds: {}, _saveFileIdCache() {},
     lsGet: (k, fb = null) => (ls.has(k) ? JSON.parse(ls.get(k)) : fb),
     lsSet: (k, v) => ls.set(k, JSON.stringify(v)),
@@ -66,9 +66,11 @@ function device(drive, local) {
     STAR_UNSTAR_KEEP_DAYS: 400, mergeSeen: () => null, seenAt: () => null,
   };
   vm.createContext(ctx);
-  vm.runInContext(block('DRIVE_IO') + '\n' + block('STARS') + '\n;globalThis.__d = { syncStarsWithDrive };', ctx);
+  vm.runInContext(block('DRIVE_IO') + '\n' + block('STARS') + '\n;globalThis.__d = { syncStarsWithDrive, setTimeoutMs: v => { _driveTimeoutMs = v; } };', ctx);
   return {
     sync: () => ctx.__d.syncStarsWithDrive('tok'),
+    setTimeoutMs: v => ctx.__d.setTimeoutMs(v),
+    ctx,
     tags: () => ctx.lsGet('tags', {}),
     un: () => ctx.lsGet('un', {}),
     // The app's toggleTag, reduced: unstar records {t, d}.
@@ -130,4 +132,34 @@ test('a failed write is reported, and the next sync retries it', async () => {
   await assert.rejects(flaky.sync(), /drive_write_503/);
   await flaky.sync();
   assert.deepEqual(drive.json('bay_shows_tags.json'), {});
+});
+
+test('a Drive request that never answers times out, and the next star sync still runs', async () => {
+  const drive = fakeDrive({ 'bay_shows_tags.json': JSON.stringify({ a: 100, n: 900 }), 'bay_shows_unstarred.json': '{}' });
+  let hang = true;
+  // Never settles unless aborted: a request frozen with the page.
+  const stalling = (url, opts = {}) => (hang
+    ? new Promise((_, reject) => { if (opts.signal) opts.signal.addEventListener('abort', () => reject(new Error('aborted'))); })
+    : drive.fetch(url, opts));
+  const phone = device({ ...drive, fetch: (...a) => stalling(...a) }, { tags: { a: 100 } });
+  phone.ctx.fetch = (...a) => stalling(...a);
+  phone.setTimeoutMs(30);
+  await assert.rejects(phone.sync(), /drive_timeout|sync_timeout/);
+  hang = false;
+  const r = await phone.sync();
+  assert.deepEqual(plain(r.stars), { a: 100, n: 900 });
+  assert.deepEqual(plain(phone.tags()), { a: 100, n: 900 });
+});
+
+test('a sync run stuck after its requests (no abort support) stops holding the queue', async () => {
+  const drive = fakeDrive({ 'bay_shows_tags.json': JSON.stringify({ n: 900 }), 'bay_shows_unstarred.json': '{}' });
+  let hang = true;
+  const phone = device(drive, { tags: {} });
+  phone.ctx.AbortController = undefined;             // old browser: no abort
+  phone.ctx.fetch = (url, opts) => (hang ? new Promise(() => {}) : drive.fetch(url, opts));
+  phone.setTimeoutMs(20);
+  await assert.rejects(phone.sync(), /sync_timeout/);
+  hang = false;
+  const r = await phone.sync();
+  assert.deepEqual(plain(r.stars), { n: 900 });
 });
