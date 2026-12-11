@@ -3,8 +3,8 @@
 // Bump on every app release (index.html "BAY SHOWS PWA vX"): the app shell is
 // served cache-first, so an unchanged sw.js leaves installed apps on the old
 // index.html. apps-script/test/sw-version.test.js checks the two match.
-const APP_VERSION   = '19.38';
-const CACHE_VERSION = 'bay-shows-v45';
+const APP_VERSION   = '19.39';
+const CACHE_VERSION = 'bay-shows-v46';
 const DATA_CACHE = 'bay-shows-data-v1';
 // Map library + OpenFreeMap tiles/fonts/sprites (v19.13). Kept across app
 // releases so a new CACHE_VERSION doesn't re-download ~1 MB of MapLibre, and
@@ -56,6 +56,7 @@ keys
 });
 
 // Fetch strategy:
+//   - Google APIs (Drive, userinfo) -> not handled at all (network, v19.39)
 //   - Google auth endpoints -> always network, never cache
 //   - Cloudflare Worker (/refresh) -> always network, never cache
 //   - Apps Script -> network-first with DATA_CACHE fallback
@@ -64,6 +65,15 @@ keys
 //   - Everything else -> cache-first with network fallback
 self.addEventListener('fetch', (event) => {
 const url = new URL(event.request.url);
+
+// v19.39: Google APIs (Drive file reads, the file list, userinfo) are the
+// signed-in user's live data. They used to fall through to the app-shell rule
+// below, cache-first: each Drive file was served from Cache Storage, frozen at
+// its first read after a release, so star/follow sync merged against a stale
+// copy (and a stale merge could write other devices' stars out of Drive). The
+// page's cache: 'no-store' doesn't reach Cache Storage. Leave them to the
+// network entirely: no respondWith.
+if (url.hostname.endsWith('.googleapis.com') && url.hostname !== 'fonts.googleapis.com') return;
 
 // Google auth + Cloudflare Worker -- always network, never cache
 if (

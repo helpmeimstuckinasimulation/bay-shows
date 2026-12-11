@@ -65,7 +65,7 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.38
+// BAY SHOWS PWA  v19.39
 //
 // Changes vs v19.36:
 //   - The push alerts box (♥ Following) only shows for the owner (ADMIN_EMAILS
@@ -287,7 +287,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.38';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.39';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -488,10 +488,34 @@ const openAuthTab = () => new Promise((resolve, reject) => {
 });
 
 // DRIVE_IO_BEGIN (tested by apps-script/test/starsync.test.js)
+// v19.39: every Drive request has a time limit. A request that never settled
+// (the page was frozen or the network dropped mid-call) used to hold the star
+// sync queue forever, so every later star sync on that device silently waited
+// behind it until the app was reloaded.
+let _driveTimeoutMs = 20000;
+async function driveFetch(url, opts = {}) {
+  const ac = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ac ? setTimeout(() => ac.abort(), _driveTimeoutMs) : null;
+  try {
+    return await fetch(url, ac ? { ...opts, signal: ac.signal } : opts);
+  } catch (e) {
+    if (ac && ac.signal.aborted) throw new Error('drive_timeout');
+    throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+// A sync run that still hasn't finished after this long stops holding the
+// queue (and its caller gets an error); the next sync starts fresh.
+const withSyncTimeout = (p, ms) => new Promise((resolve, reject) => {
+  const t = setTimeout(() => reject(new Error('sync_timeout')), ms);
+  p.then(v => { clearTimeout(t); resolve(v); }, e => { clearTimeout(t); reject(e); });
+});
+const syncRunTimeoutMs = () => _driveTimeoutMs * 3;
 async function driveFileId(token, filename) {
   if (_driveFileIds[filename]) return _driveFileIds[filename];
   const q = encodeURIComponent(`name='${filename}' and trashed=false`);
-  const r = await fetch(
+  const r = await driveFetch(
     `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
@@ -502,7 +526,7 @@ async function driveFileId(token, filename) {
     _saveFileIdCache();
     return data.files[0].id;
   }
-  const cr = await fetch('https://www.googleapis.com/drive/v3/files', {
+  const cr = await driveFetch('https://www.googleapis.com/drive/v3/files', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: filename, mimeType: 'application/json' })
@@ -519,7 +543,7 @@ async function driveFileId(token, filename) {
 // the HTTP cache. Empty file = null.
 async function driveRead(token, filename) {
   const fileId = await driveFileId(token, filename);
-  const r = await fetch(
+  const r = await driveFetch(
     `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`,
     { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }
   );
@@ -537,7 +561,7 @@ async function driveWrite(token, filename, obj, opts = {}) {
   const form = new FormData();
   form.append('metadata', new Blob([JSON.stringify({ mimeType: 'application/json' })], { type: 'application/json' }));
   form.append('file', new Blob([JSON.stringify(obj)], { type: 'application/json' }));
-  const r = await fetch(
+  const r = await driveFetch(
     `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=multipart`,
     { method: 'PATCH', headers: { Authorization: `Bearer ${token}` }, body: form, keepalive: !!opts.keepalive }
   );
@@ -588,7 +612,7 @@ function syncStarsWithDrive(token) {
     const removed = Object.keys(localStars).filter(id => !m2.stars[id]).length;
     return { ...m2, restored, removed, firstBackup: !remoteStars };
   };
-  const p = _starSyncChain.then(run, run);
+  const p = withSyncTimeout(_starSyncChain.then(run, run), syncRunTimeoutMs());
   _starSyncChain = p.catch(() => {});
   return p;
 }
@@ -608,7 +632,7 @@ function syncHiddenWithDrive(token) {
     if (!remote || !sameStarState(m2.stars, rh) || !sameStarState(m2.unstars, ru)) await driveWrite(token, GOOG_HIDDEN_FILE, { h: m2.stars, u: m2.unstars });
     return m2;
   };
-  const p = _hiddenSyncChain.then(run, run);
+  const p = withSyncTimeout(_hiddenSyncChain.then(run, run), syncRunTimeoutMs());
   _hiddenSyncChain = p.catch(() => {});
   return p;
 }
@@ -628,7 +652,7 @@ function syncFollowsWithDrive(token) {
     if (!remote || !sameFollowState(m2, remote)) await driveWrite(token, GOOG_FOLLOWS_FILE, m2);
     return m2;
   };
-  const p = _followSyncChain.then(run, run);
+  const p = withSyncTimeout(_followSyncChain.then(run, run), syncRunTimeoutMs());
   _followSyncChain = p.catch(() => {});
   return p;
 }
