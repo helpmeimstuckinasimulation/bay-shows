@@ -102,3 +102,16 @@ test('sw click: reuses an open app window, else opens one; never leaves the app'
   assert.deepEqual(nav, ['https://helpmeimstuckinasimulation.github.io/bay-shows/?show=y']);
   assert.equal(s.opened.length, 2);
 });
+
+test('v19.37: the alerts box only renders for the owner (ADMIN_EMAILS account)', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const uses = html.match(/[^\n]*React\.createElement\(PushAlerts\b[^\n]*/g) || [];
+  assert.ok(uses.length >= 1);
+  for (const u of uses) assert.match(u, /pushForThisAccount\(\) && React\.createElement\(PushAlerts/);
+  const fn = html.match(/function pushForThisAccount\(\) \{[^\n]*\}/)[0];
+  for (const [stored, want] of [[true, true], [false, false], [null, false]]) {
+    const ctx = { ADMIN_KEY: 'bay-admin-v1', lsGet: (k, d) => (k === 'bay-admin-v1' && stored !== null ? stored : d) };
+    vm.createContext(ctx);
+    assert.equal(vm.runInContext(fn + ';pushForThisAccount()', ctx), want);
+  }
+});

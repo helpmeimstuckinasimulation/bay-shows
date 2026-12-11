@@ -65,7 +65,11 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.36
+// BAY SHOWS PWA  v19.37
+//
+// Changes vs v19.36:
+//   - The push alerts box (♥ Following) only shows for the owner (ADMIN_EMAILS
+//     account): Push.js sends to nobody else. pushForThisAccount().
 //
 // Changes vs v19.35:
 //   - Who uses the app (USAGE_BEGIN): the token refresh sends the app version,
@@ -283,7 +287,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.36';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.37';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -2853,6 +2857,11 @@ function FollowButtons({ kind, name, follows, onSetFollow }) {
 }
 
 // ── Push alerts box (v19.23), in ♥ Following ─────────────────────
+// v19.37: Apps Script Push.js only sends to the owner's account, so the box is
+// hidden for everyone else (they could turn it on and never get an alert).
+// The owner = an ADMIN_EMAILS account, as the Worker reports at /refresh.
+// If alerts ever go per-user, drop this gate.
+function pushForThisAccount() { return !!lsGet(ADMIN_KEY, false); }
 function PushAlerts({ driveUser, onSignIn }) {
   const support = useMemo(() => pushSupport(window), []);
   const [on, setOn] = useState(null);         // null = checking
@@ -3053,7 +3062,7 @@ function FollowsModal({ follows, prefs, savePrefs, events, fmOf, onSetFollow, on
       ),
       React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.5, marginTop: '6px' } },
         "Follow or set Not following from an artist or venue page (tap its name on a show). Followed shows get a ♥ and count under NEW ♥; followed artists' shows also go into your starred-shows calendar. Syncs across devices when signed in."),
-      React.createElement(PushAlerts, { driveUser, onSignIn }),
+      pushForThisAccount() && React.createElement(PushAlerts, { driveUser, onSignIn }),
       head(`FOLLOWING (${following.length})`),
       following.length ? following.map(row) : React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)' } }, "Nothing yet."),
       React.createElement("div", { style: { display: 'flex', gap: '6px', marginTop: '8px' } },
