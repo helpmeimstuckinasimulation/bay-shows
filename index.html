@@ -65,7 +65,7 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.37
+// BAY SHOWS PWA  v19.38
 //
 // Changes vs v19.36:
 //   - The push alerts box (♥ Following) only shows for the owner (ADMIN_EMAILS
@@ -287,7 +287,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.37';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.38';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -634,6 +634,47 @@ function syncFollowsWithDrive(token) {
 }
 
 // DRIVE_IO_END
+
+// SYNC_STATUS_BEGIN (tested by apps-script/test/syncstatus.test.js)
+// v19.38: a device whose sync fails used to keep the full-colour Drive icon and
+// say nothing, so a computer that had lost its sign-in kept stars and mutes to
+// itself for days. Now each local change is noted per kind (stars, follows,
+// hidden) with its time; a sync that succeeds clears the kinds changed before it
+// started; a sync that can't run says why, and the header icon shows it.
+const SYNC_PENDING_KEY = 'bay-sync-pending-v1';   // {stars|follows|hidden: last local change ms}
+const SYNC_KINDS = ['stars', 'follows', 'hidden'];
+const SYNC_RETRY_MS = 5 * 60 * 1000;
+function syncPendingAdd(pending, kind, nowMs) {
+  return { ...(pending || {}), [kind]: nowMs };
+}
+// Clear only what the finished sync could have carried: a change made after it
+// started stays pending for the next one.
+function syncPendingClear(pending, kind, startedMs) {
+  const p = { ...(pending || {}) };
+  if (typeof p[kind] === 'number' && p[kind] <= startedMs) delete p[kind];
+  return p;
+}
+const syncPendingCount = p => SYNC_KINDS.filter(k => p && typeof p[k] === 'number').length;
+// Why a sync couldn't run. `auth` is the stored token record (or null), `err`
+// the error thrown (or null when there was simply no token).
+//   signin  - this browser has no session left: only a new sign-in fixes it
+//   offline - a session exists but the sign-in server or Drive couldn't be reached
+//   drive   - Drive answered with an error
+function syncProblemFor(err, auth) {
+  const msg = err && err.message ? String(err.message) : '';
+  if (msg === 'reauth_required' || msg === 'no_session' || (!err && !(auth && auth.session))) return { kind: 'signin', msg: 'Signed out on this device' };
+  if (/^drive_[a-z]+_(401|403)$/.test(msg)) return { kind: 'signin', msg: 'Drive access was refused' };
+  if (/^drive_/.test(msg)) return { kind: 'drive', msg: 'Drive error (' + msg.slice(6) + ')' };
+  if (!err || /^refresh_/.test(msg)) return { kind: 'offline', msg: "Couldn't reach the sign-in server" };
+  return { kind: 'offline', msg: "Couldn't reach Drive" };
+}
+function syncIconTitle(email, problem, pendingCount) {
+  if (!problem) return `Synced as ${email}\nTap to re-sync`;
+  const fix = problem.kind === 'signin' ? 'Tap to sign in again' : 'Tap to try again';
+  const waiting = pendingCount ? `\nChanges on this device aren't on your other devices yet.` : '';
+  return `Not syncing: ${problem.msg}${waiting}\n${fix}`;
+}
+// SYNC_STATUS_END
 
 // TICKETS_BEGIN (tested by apps-script/test/tickets-client.test.js)
 // v19.15: a price change the build saw (feed pp/pt, Tickets.js) in the last 7 days,
@@ -5073,38 +5114,68 @@ function App() {
   // State comes from localStorage, not the sync result: a star tapped while the
   // Drive writes were in flight is already saved there and must not be rolled back.
   const applyStarSync = useCallback(r => { setTags(lsGet(TAGS_KEY, {})); setUnstarred(lsGet(UNSTARRED_KEY, {})); return r; }, []);
-  const syncStars = useCallback(async (tok) => {
+  // v19.38: sync status per kind (see SYNC_STATUS). A problem shows on the
+  // Drive icon; changes made here stay "pending" until a sync carries them.
+  const [syncProblems, setSyncProblems] = useState({});
+  const [syncPending, setSyncPending] = useState(() => lsGet(SYNC_PENDING_KEY, {}));
+  const setProblem = (kind, problem) => setSyncProblems(cur => {
+    if (!problem && !cur[kind]) return cur;
+    const next = { ...cur };
+    if (problem) next[kind] = problem; else delete next[kind];
+    return next;
+  });
+  const notePending = kind => {
+    const p = syncPendingAdd(lsGet(SYNC_PENDING_KEY, {}), kind, Date.now());
+    lsSet(SYNC_PENDING_KEY, p); setSyncPending(p);
+  };
+  const trackedSync = useCallback(async (kind, tok, run) => {
+    const started = Date.now();
     const token = tok || await getOrRefreshToken();
-    if (!token) return null;
-    return applyStarSync(await syncStarsWithDrive(token));
-  }, [applyStarSync]);
+    if (!token) {
+      // Only a device that was signed in has something to warn about.
+      if (lsGet(GDRIVE_USER_KEY, null)) setProblem(kind, syncProblemFor(null, lsGet(GDRIVE_AUTH_KEY, null)));
+      return null;
+    }
+    try {
+      const r = await run(token);
+      const p = syncPendingClear(lsGet(SYNC_PENDING_KEY, {}), kind, started);
+      lsSet(SYNC_PENDING_KEY, p); setSyncPending(p);
+      setProblem(kind, null);
+      return r;
+    } catch (e) {
+      setProblem(kind, syncProblemFor(e, lsGet(GDRIVE_AUTH_KEY, null)));
+      throw e;
+    }
+  }, []);
+  const syncStars = useCallback(tok => trackedSync('stars', tok, async token =>
+    applyStarSync(await syncStarsWithDrive(token))), [trackedSync, applyStarSync]);
   const _debouncedStarSync = useRef(null);
   if (!_debouncedStarSync.current) {
-    _debouncedStarSync.current = debounce(() => { syncStars().catch(() => {}); }, 600);
+    const d = debounce(() => { syncStars().catch(() => {}); }, 600);
+    _debouncedStarSync.current = () => { notePending('stars'); d(); };
   }
   // v19.11: follow sync, same triggers as stars. State comes from localStorage.
-  const syncFollows = useCallback(async (tok) => {
-    const token = tok || await getOrRefreshToken();
-    if (!token) return null;
+  const syncFollows = useCallback(tok => trackedSync('follows', tok, async token => {
     const r = await syncFollowsWithDrive(token);
     setFollows(lsGet(FOLLOWS_KEY, {}));
     return r;
-  }, []);
+  }), [trackedSync]);
   const _debouncedFollowSync = useRef(null);
   if (!_debouncedFollowSync.current) {
-    _debouncedFollowSync.current = debounce(() => { syncFollows().catch(() => {}); }, 600);
+    const d = debounce(() => { syncFollows().catch(() => {}); }, 600);
+    _debouncedFollowSync.current = () => { notePending('follows'); d(); };
   }
-  const syncHidden = useCallback(async (tok) => {
-    const token = tok || await getOrRefreshToken();
-    if (!token) return null;
+  const syncHidden = useCallback(tok => trackedSync('hidden', tok, async token => {
     const r = await syncHiddenWithDrive(token);
     setHidden(lsGet(HIDDEN_KEY, {}));
     return r;
-  }, []);
+  }), [trackedSync]);
   const _debouncedHiddenSync = useRef(null);
   if (!_debouncedHiddenSync.current) {
-    _debouncedHiddenSync.current = debounce(() => { syncHidden().catch(() => {}); }, 600);
+    const d = debounce(() => { syncHidden().catch(() => {}); }, 600);
+    _debouncedHiddenSync.current = () => { notePending('hidden'); d(); };
   }
+  const syncProblem = syncProblems.stars || syncProblems.follows || syncProblems.hidden || null;
   const clearFollows = useCallback(keys => {
     const next = clearFollowKeys(lsGet(FOLLOWS_KEY, {}), keys, Date.now());
     lsSet(FOLLOWS_KEY, next); setFollows(next);
@@ -5146,7 +5217,11 @@ function App() {
     const savedUser = lsGet(GDRIVE_USER_KEY, null);
     if (savedUser && savedUser.email) setDriveUser(savedUser);
     getOrRefreshToken().then(tok => {
-      if (!tok) return;
+      if (!tok) {
+        // v19.38: signed in before but no token now: say so on the Drive icon.
+        if (savedUser && savedUser.email) setProblem('stars', syncProblemFor(null, lsGet(GDRIVE_AUTH_KEY, null)));
+        return;
+      }
       scheduleTokenRefresh();
       syncSeenWithDrive(tok).then(mergeDriveSeen).catch(() => {});
       syncStars(tok).catch(() => {});
@@ -5258,6 +5333,26 @@ function App() {
     };
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
+  }, [syncStars, syncFollows, syncHidden]);
+  // v19.38: changes that haven't reached Drive retry when the network comes
+  // back, on any return to the app, and every 5 minutes while it's open (a
+  // desktop tab can stay visible for days without a visibility change).
+  useEffect(() => {
+    const run = { stars: syncStars, follows: syncFollows, hidden: syncHidden };
+    const retry = () => {
+      if (document.visibilityState === 'hidden') return;
+      const p = lsGet(SYNC_PENDING_KEY, {});
+      for (const k of SYNC_KINDS) if (typeof p[k] === 'number') run[k]().catch(() => {});
+    };
+    const onVis = () => { if (document.visibilityState === 'visible') retry(); };
+    window.addEventListener('online', retry);
+    document.addEventListener('visibilitychange', onVis);
+    const iv = setInterval(retry, SYNC_RETRY_MS);
+    return () => {
+      window.removeEventListener('online', retry);
+      document.removeEventListener('visibilitychange', onVis);
+      clearInterval(iv);
+    };
   }, [syncStars, syncFollows, syncHidden]);
   const savePrefs = p => {
     setPrefs(p); lsSet(PREFS_KEY, p); syncPrefsToDrive(p);
@@ -5837,10 +5932,14 @@ function App() {
           React.createElement("button", { style: { ...S.refreshBtn, opacity: refreshing ? 0.5 : 1 }, onClick: () => load(true), disabled: refreshing }, refreshing ? '↻…' : '↻'),
           driveUser
             ? React.createElement("button", {
-                title: `Synced as ${driveUser.email}\nTap to re-sync`,
-                style: { background: 'none', border: 'none', padding: '2px', cursor: 'pointer', display: 'flex', alignItems: 'center', flexShrink: 0, opacity: driveSyncing ? 0.5 : 1, transition: 'opacity 0.2s' },
-                onClick: reSyncDrive
-              }, React.createElement("img", {
+                title: syncIconTitle(driveUser.email, syncProblem, syncPendingCount(syncPending)),
+                'aria-label': syncProblem ? 'Not syncing' : 'Synced with Google Drive',
+                style: { background: 'none', border: 'none', padding: '2px', cursor: 'pointer', display: 'flex', alignItems: 'center', flexShrink: 0, opacity: driveSyncing ? 0.5 : 1, transition: 'opacity 0.2s', position: 'relative' },
+                onClick: syncProblem && syncProblem.kind === 'signin' ? signInWithGoogle : reSyncDrive
+              }, syncProblem && React.createElement("span", {
+                'aria-hidden': true,
+                style: { position: 'absolute', top: '-3px', right: '-4px', minWidth: '12px', height: '12px', borderRadius: '6px', background: '#e5484d', color: '#fff', fontSize: '9px', fontWeight: 700, lineHeight: '12px', textAlign: 'center', border: '1.5px solid var(--bg)', pointerEvents: 'none' }
+              }, '!'), React.createElement("img", {
                 src: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4Ny4zIDc4Ij48cGF0aCBkPSJtNi42IDY2Ljg1IDMuODUgNi42NWMuOCAxLjQgMS45NSAyLjUgMy4zIDMuM2wxMy43NS0yMy44aC0yNy41YzAgMS41NS40IDMuMSAxLjIgNC41eiIgZmlsbD0iIzAwNjZkYSIvPjxwYXRoIGQ9Im00My42NSAyNS0xMy43NS0yMy44Yy0xLjM1LjgtMi41IDEuOS0zLjMgMy4zbC0yNS40IDQ0YTkuMDYgOS4wNiAwIDAgMCAtMS4yIDQuNWgyNy41eiIgZmlsbD0iIzAwYWM0NyIvPjxwYXRoIGQ9Im03My41NSA3Ni44YzEuMzUtLjggMi41LTEuOSAzLjMtMy4zbDEuNi0yLjc1IDcuNjUtMTMuMjVjLjgtMS40IDEuMi0yLjk1IDEuMi00LjVoLTI3LjUwMmw1Ljg1MiAxMS41eiIgZmlsbD0iI2VhNDMzNSIvPjxwYXRoIGQ9Im00My42NSAyNSAxMy43NS0yMy44Yy0xLjM1LS44LTIuOS0xLjItNC41LTEuMmgtMTguNWMtMS42IDAtMy4xNS40NS00LjUgMS4yeiIgZmlsbD0iIzAwODMyZCIvPjxwYXRoIGQ9Im01OS44IDUzaC0zMi4zbC0xMy43NSAyMy44YzEuMzUuOCAyLjkgMS4yIDQuNSAxLjJoNTAuOGMxLjYgMCAzLjE1LS40NSA0LjUtMS4yeiIgZmlsbD0iIzI2ODRmYyIvPjxwYXRoIGQ9Im03My40IDI2LjUtMTIuNy0yMmMtLjgtMS40LTEuOTUtMi41LTMuMy0zLjNsLTEzLjc1IDIzLjggMTYuMTUgMjdoMjcuNDVjMC0xLjU1LS40LTMuMS0xLjItNC41eiIgZmlsbD0iI2ZmYmEwMCIvPjwvc3ZnPg==',
                 width: 24, height: 21, alt: 'Google Drive',
                 style: driveSyncing ? { animation: 'spin 1s linear infinite' } : {}
