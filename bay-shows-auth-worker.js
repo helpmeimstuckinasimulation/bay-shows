@@ -23,6 +23,8 @@
  *   GET  /mb/callback — MusicBrainz OAuth redirect; stores the MB refresh token per Google account
  *   GET  /mb/recent — Apps Script (Bearer FEED_PUSH_SECRET): artists tagged from the app lately,
  *                     so the next lookup backfill re-reads their tags right away
+ *   POST /admin     — the app (Bearer session of an ADMIN_EMAILS account): list of signed-in
+ *                     users and their feature counts; {op:'forget', id} deletes one record
  *
  * Security model:
  *   /callback creates an opaque per-browser session id (32 random bytes) and
@@ -49,18 +51,22 @@
  *   MB_CLIENT_ID          — MusicBrainz OAuth app (musicbrainz.org/account/applications,
  *                           type "Web Application", callback WORKER_BASE/mb/callback).
  *   MB_CLIENT_SECRET      — encrypted. Both unset = POST /mb answers {configured:false}.
+ *   ADMIN_EMAILS          — optional, comma-separated. These Google accounts (verified
+ *                           email) can see the user list (POST /admin). Unset = nobody can.
  *
  * KV binding (Cloudflare dashboard → Worker → Settings → Bindings):
  *   BAY_SHOWS_KV          — KV namespace for PKCE state, sessions, refresh tokens,
  *                           the feed copy (feed:v2, feed:links, feed:built:<part>),
  *                           starred-show calendars (cal:<sub>, caltok:<sha256(token)>),
  *                           push subscriptions (push:<sub>, push:vapid),
- *                           and MusicBrainz connections (mb:<sub>, mbst:<state>, mb:recent)
+ *                           MusicBrainz connections (mb:<sub>, mbst:<state>, mb:recent),
+ *                           and who uses the app (user:<sub>, record kept in the key's metadata)
  */
 
 const GOOGLE_AUTH_URL  = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
-const SCOPE            = 'https://www.googleapis.com/auth/drive.file openid email';
+// profile (v2.x, user list): the account's name for the owner's user list. Non-sensitive.
+const SCOPE            = 'https://www.googleapis.com/auth/drive.file openid email profile';
 
 const WORKER_BASE  = 'https://bay-shows-auth.dranahan.workers.dev';
 const REDIRECT_URI = WORKER_BASE + '/callback';
@@ -242,6 +248,13 @@ async function handleCallback(request, env) {
   }
   await env.BAY_SHOWS_KV.delete(LEGACY_REFRESH_TOKEN_KEY);
 
+  // Who uses the app: email + name from the id_token. Never blocks sign-in.
+  try {
+    await noteUser(env, claims.sub, {
+      claims, signin: true, ua: request.headers.get('User-Agent') || '',
+    }, Date.now());
+  } catch {}
+
   // Opaque session id for this browser. Only its hash is stored.
   const session = newSessionId();
   await env.BAY_SHOWS_KV.put(
@@ -302,6 +315,21 @@ async function handleRefresh(request, env) {
     await env.BAY_SHOWS_KV.put(rtKey(sess.sub), tokens.refresh_token);
   }
 
+  // Who uses the app. The app (v19.36+) sends {v, a, u} as JSON; older
+  // versions send no body. At most one KV write per account per day unless
+  // something changed. A failure here never blocks the token.
+  let admin = false;
+  try {
+    let body = null;
+    try { body = await request.json(); } catch {}
+    const rec = await noteUser(env, sess.sub, {
+      claims: tokens.id_token ? idTokenClaims(tokens.id_token) : null,
+      v: body && body.v, app: !!(body && body.a), usage: body && body.u,
+      ua: request.headers.get('User-Agent') || '',
+    }, Date.now());
+    admin = isAdmin(env, rec);
+  } catch {}
+
   // Slide the session's expiry forward.
   await env.BAY_SHOWS_KV.put(
     sess.key,
@@ -309,7 +337,7 @@ async function handleRefresh(request, env) {
     { expirationTtl: SESSION_TTL_SECONDS }
   );
 
-  return json({ access_token: tokens.access_token, expires_in: tokens.expires_in || 3600 }, 200);
+  return json({ access_token: tokens.access_token, expires_in: tokens.expires_in || 3600, ...(admin ? { admin: true } : {}) }, 200);
 }
 
 // ── /logout handler ───────────────────────────────────────────────
@@ -1277,6 +1305,127 @@ async function handleMbCallback(request, env) {
   return back('connected');
 }
 
+
+// ── Who uses the app ──────────────────────────────────────────────
+// One KV key per Google account, user:<sub>, with the record in the key's
+// metadata so the owner's list is a single KV list() call (no per-user gets).
+// Fields: e email, x 1 if Google verified it, n name, f first seen ms,
+// l last seen ms, d days active, s sign-ins, v app version, k device kind,
+// u {feature: count} since first seen. Nothing else: no IP, no show ids.
+// Written at sign-in and at most once per day (Pacific) from /refresh,
+// sooner only when the version, device kind, name or email changed or the
+// app sent feature counts (it sends them at most once a day).
+
+const userKey = sub => 'user:' + sub;
+const USER_TZ = 'America/Los_Angeles';
+const USAGE_KEYS = ['star', 'follow', 'share', 'cal', 'map', 'near', 'push'];   // must match USAGE_FEATURES in index.html
+const USAGE_MAX = 1e6;
+const ADMIN_LIST_PAGES = 5;   // 5,000 users; list() returns up to 1,000 a call
+
+function userDay(ms) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: USER_TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+}
+
+function deviceKind(ua, app) {
+  const s = String(ua || '');
+  const k = /iPhone|iPod/.test(s) ? 'iPhone'
+    : /iPad/.test(s) ? 'iPad'
+    : /Android/.test(s) ? 'Android'
+    : /Macintosh|Mac OS X/.test(s) ? 'Mac'
+    : /Windows/.test(s) ? 'Windows'
+    : /CrOS/.test(s) ? 'Chromebook'
+    : /Linux/.test(s) ? 'Linux' : 'other';
+  return app ? k + ' app' : k;
+}
+
+function cleanUsage(u) {
+  const out = {};
+  if (!u || typeof u !== 'object' || Array.isArray(u)) return out;
+  for (const k of USAGE_KEYS) {
+    const n = u[k];
+    if (Number.isSafeInteger(n) && n > 0) out[k] = Math.min(n, 10000);
+  }
+  return out;
+}
+
+const cleanStr = (s, max) => String(s || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max);
+const VERSION_RE = /^\d{1,3}\.\d{1,3}(\.\d{1,3})?$/;
+
+async function readUser(env, sub) {
+  const { metadata } = await env.BAY_SHOWS_KV.getWithMetadata(userKey(sub));
+  return metadata && typeof metadata === 'object' ? metadata : null;
+}
+
+async function noteUser(env, sub, info, nowMs) {
+  const old = await readUser(env, sub);
+  const rec = old ? { ...old, u: { ...(old.u || {}) } } : { f: nowMs, l: 0, d: 0, s: 0, u: {} };
+  const c = info.claims || {};
+  const email = cleanStr(c.email, 120).toLowerCase();
+  const name = cleanStr(c.name, 80);
+  const v = VERSION_RE.test(String(info.v || '')) ? String(info.v) : '';
+  const kind = deviceKind(info.ua, info.app);
+  const usage = cleanUsage(info.usage);
+  const newDay = !rec.l || userDay(rec.l) !== userDay(nowMs);
+
+  let changed = !old || info.signin || newDay || Object.keys(usage).length > 0;
+  if (email && (email !== rec.e || (c.email_verified ? 1 : 0) !== (rec.x || 0))) changed = true;
+  if (name && name !== rec.n) changed = true;
+  if (v && v !== rec.v) changed = true;
+  if (kind !== rec.k && (info.signin || info.v)) changed = true;
+  if (!changed) return rec;
+
+  if (newDay) rec.d = (rec.d || 0) + 1;
+  rec.l = nowMs;
+  if (email) { rec.e = email; rec.x = c.email_verified ? 1 : 0; }
+  if (name) rec.n = name;
+  if (v) rec.v = v;
+  // Sign-in and the app's own refresh carry a real User-Agent for this device;
+  // an old app's refresh does too, but only update the kind when we know.
+  if (info.signin || info.v) rec.k = kind;
+  if (info.signin) rec.s = (rec.s || 0) + 1;
+  for (const [k, n] of Object.entries(usage)) rec.u[k] = Math.min((rec.u[k] || 0) + n, USAGE_MAX);
+  await env.BAY_SHOWS_KV.put(userKey(sub), '1', { metadata: rec });
+  return rec;
+}
+
+function adminEmails(env) {
+  return (env.ADMIN_EMAILS || '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean);
+}
+
+function isAdmin(env, rec) {
+  return !!(rec && rec.e && rec.x === 1 && adminEmails(env).includes(rec.e));
+}
+
+async function listUsers(env) {
+  const users = [];
+  let cursor;
+  for (let page = 0; page < ADMIN_LIST_PAGES; page++) {
+    const r = await env.BAY_SHOWS_KV.list({ prefix: 'user:', cursor });
+    for (const k of r.keys) {
+      if (k.metadata && typeof k.metadata === 'object') users.push({ id: k.name.slice(5), ...k.metadata });
+    }
+    if (r.list_complete || !r.cursor) return { users, complete: true };
+    cursor = r.cursor;
+  }
+  return { users, complete: false };
+}
+
+async function handleAdminPost(request, env) {
+  const sess = await lookupSession(request, env);
+  if (!sess || !sess.sub) return json({ error: 'invalid_session' }, 401);
+  if (!isAdmin(env, await readUser(env, sess.sub))) return json({ error: 'not_admin' }, 403);
+  let body = {};
+  try { body = await request.json(); } catch {}
+  if (body && body.op === 'forget') {
+    const id = String(body.id || '');
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return json({ error: 'bad_id' }, 400);
+    await env.BAY_SHOWS_KV.delete(userKey(id));
+    return json({ ok: true }, 200);
+  }
+  const { users, complete } = await listUsers(env);
+  return json({ users, complete, now: Date.now() }, 200);
+}
+
 // ── Main fetch handler (ES module format) ────────────────────────
 
 export default {
@@ -1323,7 +1472,7 @@ export default {
       return handleMbRecent(request, env);
     }
 
-    if (pathname === '/refresh' || pathname === '/logout' || pathname === '/cal' || pathname === '/push' || pathname === '/mb') {
+    if (pathname === '/refresh' || pathname === '/logout' || pathname === '/cal' || pathname === '/push' || pathname === '/mb' || pathname === '/admin') {
       if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
       // Not the security boundary (a script can forge Origin). The session is.
       // This just stops other websites from driving these endpoints.
@@ -1331,6 +1480,7 @@ export default {
       if (pathname === '/cal') return handleCalPost(request, env);
       if (pathname === '/push') return handlePushPost(request, env);
       if (pathname === '/mb') return handleMbPost(request, env);
+      if (pathname === '/admin') return handleAdminPost(request, env);
       return pathname === '/refresh' ? handleRefresh(request, env) : handleLogout(request, env);
     }
 

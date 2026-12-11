@@ -65,7 +65,16 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.35
+// BAY SHOWS PWA  v19.36
+//
+// Changes vs v19.35:
+//   - Who uses the app (USAGE_BEGIN): the token refresh sends the app version,
+//     home-screen app or browser, and once a day counts of a few actions
+//     (star, follow, share, calendar, map, near me, push on). The Worker keeps
+//     one record per Google account (user:<sub>); ADMIN_EMAILS accounts get a
+//     👥 button in the status bar with the list (UsersModal).
+//   - auth.html shows a short privacy note before the first sign-in on a
+//     browser; privacy.html has the full version.
 //
 // Changes vs v19.34:
 //   - "Add N links on MusicBrainz" skips a site the MB artist already links
@@ -274,6 +283,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
+const APP_RELEASE  = '19.36';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -357,9 +367,15 @@ const refreshViaWorker = async () => {
   const cur = lsGet(GDRIVE_AUTH_KEY, null);
   const session = cur && cur.session;
   if (!session) throw new Error('no_session');
+  // v19.36: app version, home-screen app or browser, and (once a day) the
+  // feature counts, for the owner's user list. See USAGE_BEGIN.
+  const today = usageDay(Date.now());
+  const due = usageDue(lsGet(USAGE_KEY, {}), today);
+  const standalone = navigator.standalone === true || !!(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
   const resp = await fetch(`${WORKER_BASE}/refresh`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${session}` },
+    headers: { Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ v: APP_RELEASE, a: standalone, ...(due ? { u: due } : {}) }),
   });
   if (resp.status === 401) {
     // Session expired or revoked: drop it so we stop retrying; next sign-in issues a new one.
@@ -369,6 +385,8 @@ const refreshViaWorker = async () => {
   if (!resp.ok) throw new Error(`refresh_failed:${resp.status}`);
   const data = await resp.json();
   if (!data.access_token) throw new Error('refresh_no_token');
+  lsSet(USAGE_KEY, usageAfterSend(lsGet(USAGE_KEY, {}), due, today));
+  lsSet(ADMIN_KEY, !!data.admin);
   lsSet(GDRIVE_AUTH_KEY, {
     access_token: data.access_token,
     expires_at: Date.now() + ((data.expires_in || 3600) * 1000),
@@ -845,6 +863,68 @@ const lsGet = (key, fallback = null) => {
   try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
 };
 const lsSet = (key, val) => { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} };
+// USAGE_BEGIN: who uses the app (v19.36; tested by apps-script/test/usage.test.js).
+// Signed-in only. Counts of a few actions (no show ids, no names) ride along
+// with the first token refresh of each Pacific day; the Worker adds them to
+// this account's record, which only ADMIN_EMAILS accounts can list.
+const USAGE_KEY = 'bay-usage-v1';     // {c: {feature: n}, sent: 'YYYY-MM-DD'}
+const ADMIN_KEY = 'bay-admin-v1';     // true when the Worker says this account can see the user list
+const USAGE_FEATURES = ['star', 'follow', 'share', 'cal', 'map', 'near', 'push'];   // Worker USAGE_KEYS
+function usageDay(ms) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+}
+function usageBump(store, k) {
+  if (!USAGE_FEATURES.includes(k)) return store;
+  const s = store && typeof store === 'object' ? store : {};
+  const c = { ...(s.c || {}) };
+  c[k] = Math.min((c[k] || 0) + 1, 10000);
+  return { ...s, c };
+}
+// The counts to send with this refresh, or null: once a day, and only if any.
+function usageDue(store, today) {
+  const s = store && typeof store === 'object' ? store : {};
+  if (s.sent === today) return null;
+  const c = {};
+  for (const k of USAGE_FEATURES) if (Number.isSafeInteger(s.c && s.c[k]) && s.c[k] > 0) c[k] = s.c[k];
+  return Object.keys(c).length ? c : null;
+}
+// After the Worker took `sent`: keep anything counted while the request was out.
+function usageAfterSend(store, sent, today) {
+  const s = store && typeof store === 'object' ? store : {};
+  const c = { ...(s.c || {}) };
+  for (const k of Object.keys(sent || {})) {
+    const left = (c[k] || 0) - sent[k];
+    if (left > 0) c[k] = left; else delete c[k];
+  }
+  return { c, sent: today };
+}
+function usageAgo(ms, now) {
+  if (!ms) return '';
+  const d = Math.floor((now - ms) / 86400000);
+  return d <= 0 ? 'today' : d === 1 ? 'yesterday' : d < 60 ? d + 'd ago' : Math.round(d / 30) + 'mo ago';
+}
+// The owner's summary of the user list.
+function usageSummary(users, now) {
+  const day = 86400000;
+  const out = { total: users.length, active7: 0, active30: 0, new7: 0, totals: {}, usedBy: {} };
+  for (const u of users) {
+    if (u.l && now - u.l < 7 * day) out.active7++;
+    if (u.l && now - u.l < 30 * day) out.active30++;
+    if (u.f && now - u.f < 7 * day) out.new7++;
+    for (const k of USAGE_FEATURES) {
+      const n = (u.u && u.u[k]) || 0;
+      if (n > 0) { out.totals[k] = (out.totals[k] || 0) + n; out.usedBy[k] = (out.usedBy[k] || 0) + 1; }
+    }
+  }
+  return out;
+}
+// USAGE_END
+// Glue (not in the tested block): counts only while signed in.
+const countUse = k => {
+  const a = lsGet(GDRIVE_AUTH_KEY, null);
+  if (!a || !a.session) return;
+  lsSet(USAGE_KEY, usageBump(lsGet(USAGE_KEY, {}), k));
+};
 // SPOTIFY_BEGIN: open Spotify links in the desktop app (v19.27; tested by apps-script/test/spotify.test.js)
 const SPOTIFY_APP_KEY = 'bay-spotify-app-v1';
 const SPOTIFY_TYPES = ['artist', 'album', 'track', 'playlist', 'show', 'episode', 'user'];
@@ -2427,6 +2507,7 @@ function CalButton({ event }) {
     ev.stopPropagation();
     if (held.current) { ev.preventDefault(); held.current = false; return; }
     setSheet(false);
+    countUse('cal');
     if (navigator.onLine === false) { ev.preventDefault(); downloadIcsLocally(event, tm); }
   };
   const item = { display: 'block', width: '100%', textAlign: 'left', padding: '14px 12px', fontSize: '14px', color: 'var(--text)', borderBottom: '1px solid var(--border2)' };
@@ -2453,7 +2534,7 @@ function CalButton({ event }) {
         React.createElement("div", { style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
           React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)', padding: '8px 12px', letterSpacing: '0.04em' } }, calTitle(event)),
           React.createElement("a", { href: icsHref(event, tm), style: item, onClick: ev => { held.current = false; onIcsClick(ev); } }, "📅  Calendar app (.ics)"),
-          React.createElement("a", { href: gcalUrl(event, tm), target: '_blank', rel: 'noopener', style: item, onClick: ev => { ev.stopPropagation(); setSheet(false); } }, "Google Calendar ↗"),
+          React.createElement("a", { href: gcalUrl(event, tm), target: '_blank', rel: 'noopener', style: item, onClick: ev => { ev.stopPropagation(); setSheet(false); countUse('cal'); } }, "Google Calendar ↗"),
           React.createElement("button", { style: { ...item, color: 'var(--text3)', borderBottom: 'none' }, onClick: ev => { ev.stopPropagation(); held.current = false; setSheet(false); } }, "Cancel")
         )
       ),
@@ -2496,6 +2577,7 @@ function ShareButton({ event }) {
     ev.stopPropagation();
     const tm = eventTimings(event);
     const url = shareUrl(event, tm, WORKER_BASE);
+    countUse('share');
     const touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
     if (touch && navigator.share) {
       try { await navigator.share({ title: calTitle(event), text: shareText(event, tm), url }); return; }
@@ -2845,7 +2927,7 @@ function PushAlerts({ driveUser, onSignIn }) {
   } else {
     body = React.createElement("div", null,
       React.createElement("button", { style: { ...primary, opacity: busy || on === null ? 0.5 : 1 }, disabled: busy || on === null,
-        onClick: () => run(async () => { await pushEnable(); setOn(true); }) }, busy ? 'Turning on…' : '🔔 Alert me about new shows'),
+        onClick: () => run(async () => { await pushEnable(); setOn(true); countUse('push'); }) }, busy ? 'Turning on…' : '🔔 Alert me about new shows'),
       React.createElement("div", { style: note }, "Get a notification on this device when an artist you follow gets a new Bay Area show, or a ★ starred show sells out or drops in price. Turn it on on each device you want alerts on."));
   }
   // Choices apply to every device with alerts on, so they show whenever signed in.
@@ -2859,6 +2941,70 @@ function PushAlerts({ driveUser, onSignIn }) {
     React.createElement("div", { style: note }, "Ticket alerts are for ★ starred shows and shows with an artist you follow.",
       !Object.values(r).some(Boolean) ? ' Everything is unchecked, so no alerts will be sent.' : ''));
   return React.createElement("div", { style: box }, title, body, choices, err);
+}
+
+// v19.36: the owner's list of signed-in users (Worker POST /admin, ADMIN_EMAILS only).
+const USAGE_LABELS = { star: '★ star', follow: '♥ follow', share: 'share', cal: '📅 calendar', map: 'map', near: 'near me', push: 'push on' };
+function UsersModal({ onClose }) {
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState('');
+  const [sort, setSort] = useState('l');
+  const call = async body => {
+    const a = lsGet(GDRIVE_AUTH_KEY, null);
+    if (!a || !a.session) throw new Error('sign_in');
+    const r = await fetch(`${WORKER_BASE}/admin`, {
+      method: 'POST', headers: { Authorization: `Bearer ${a.session}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}),
+    });
+    if (r.status === 403) { lsSet(ADMIN_KEY, false); throw new Error('not_admin'); }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  };
+  const load = () => call({}).then(d => { setData(d); setErr(''); }).catch(e => setErr(e.message));
+  useEffect(() => {
+    load();
+    const h = e => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', h);
+    return () => document.removeEventListener('keydown', h);
+  }, []);
+  const forget = async u => {
+    if (!window.confirm(`Delete the record for ${u.e || u.n || 'this user'}? It comes back if they sign in or open the app again.`)) return;
+    try { await call({ op: 'forget', id: u.id }); load(); } catch (e) { setErr(e.message); }
+  };
+  const now = (data && data.now) || Date.now();
+  const users = data ? [...data.users].sort((a, b) =>
+    sort === 'f' ? (b.f || 0) - (a.f || 0) : sort === 'd' ? (b.d || 0) - (a.d || 0) : (b.l || 0) - (a.l || 0)) : [];
+  const sum = data ? usageSummary(data.users, now) : null;
+  const small = { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.5 };
+  const sortBtn = (k, label) => React.createElement("button", {
+    style: { ...S.actionBtn, fontSize: '10px', padding: '2px 7px', color: sort === k ? 'var(--accent)' : 'var(--text3)', borderColor: sort === k ? 'var(--accent)' : 'var(--border)' },
+    onClick: () => setSort(k) }, label);
+  const row = u => React.createElement("div", { key: u.id, style: { padding: '7px 0', borderBottom: '1px solid var(--border2)' } },
+    React.createElement("div", { style: { display: 'flex', gap: '6px', alignItems: 'baseline' } },
+      React.createElement("span", { style: { fontSize: '12px', color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 } },
+        u.n ? `${u.n} · ` : '', u.e || '(email on next sign-in)'),
+      React.createElement("span", { style: { ...small, whiteSpace: 'nowrap' } }, usageAgo(u.l, now)),
+      React.createElement("button", { title: 'Delete this record', style: { color: 'var(--text3)', fontSize: '12px', padding: '0 2px' }, onClick: () => forget(u) }, "×")),
+    React.createElement("div", { style: small },
+      `since ${u.f ? new Date(u.f).toLocaleDateString([], { month: 'short', day: 'numeric', year: '2-digit' }) : '?'} · ${u.d || 0} day${u.d === 1 ? '' : 's'}`,
+      u.k ? ` · ${u.k}` : '', u.v ? ` · v${u.v}` : '',
+      Object.keys(u.u || {}).length ? ' · ' + USAGE_FEATURES.filter(k => u.u[k]).map(k => `${USAGE_LABELS[k]} ${u.u[k]}`).join(', ') : ''));
+  return React.createElement("div", { style: S.modal, onClick: onClose },
+    React.createElement("div", { style: S.modalInner, onClick: e => e.stopPropagation() },
+      React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
+        React.createElement("div", { style: S.modalTitle }, "👥 USERS"),
+        React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose }, "×")),
+      err ? React.createElement("div", { style: { ...small, color: 'var(--red)', marginTop: '8px' } },
+        err === 'not_admin' ? 'This account isn’t in ADMIN_EMAILS on the Worker.' : err === 'sign_in' ? 'Sign in with Google first.' : 'Could not load the list (' + err + ').') : null,
+      !data && !err ? React.createElement("div", { style: { ...small, marginTop: '8px' } }, "Loading…") : null,
+      sum ? React.createElement("div", { style: { fontSize: '12px', color: 'var(--text2)', margin: '8px 0 4px', lineHeight: 1.6 } },
+        `${sum.total} signed in · ${sum.active7} active this week · ${sum.active30} in 30 days · ${sum.new7} new this week`,
+        Object.keys(sum.usedBy).length ? React.createElement("div", { style: small },
+          'Used by: ' + USAGE_FEATURES.filter(k => sum.usedBy[k]).map(k => `${USAGE_LABELS[k]} ${sum.usedBy[k]} (${sum.totals[k]}×)`).join(' · ')) : null,
+        React.createElement("div", { style: small }, "Only people who sign in with Google appear here; anyone can browse without signing in. Feature counts start with v19.36.")) : null,
+      data ? React.createElement("div", { style: { display: 'flex', gap: '6px', margin: '6px 0' } },
+        sortBtn('l', 'last seen'), sortBtn('f', 'newest'), sortBtn('d', 'most days')) : null,
+      users.map(row),
+      data && !data.complete ? React.createElement("div", { style: small }, "List cut off at 5,000.") : null));
 }
 
 function FollowsModal({ follows, prefs, savePrefs, events, fmOf, onSetFollow, onArtistClick, onVenueClick, onClose, driveUser, onSignIn }) {
@@ -4229,6 +4375,7 @@ function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueC
   // the Safari Websites location setting.
   const goTonightNearMe = () => {
     setSel(null);
+    countUse('near');
     if (win !== 'tonight') onWinChange('tonight');
     if (!navigator.geolocation) { setNote('This browser can’t share your location. Showing all of tonight.'); return; }
     setLocating(true); setNote(null);
@@ -4789,6 +4936,7 @@ function App() {
   // v19.11: follows / not following ({key: {s, t, n}}), synced through Drive.
   const [follows, setFollows] = useState(() => lsGet(FOLLOWS_KEY, {}));
   const [showFollows, setShowFollows] = useState(false);
+  const [showUsers, setShowUsers] = useState(false);
   // v19.7: newSince is this visit's baseline (fixed for the visit so highlights
   // don't vanish as you look); the stored marker advances when the app is hidden.
   const [newSince, setNewSince] = useState(() => seenAt(lsGet(SEEN_KEY, null)));
@@ -4956,6 +5104,7 @@ function App() {
   const changeFollow = useCallback((kind, name, s) => {
     if (!name) return;
     const next = setFollow(lsGet(FOLLOWS_KEY, {}), kind, name, s, Date.now());
+    if (s === 'f') countUse('follow');
     lsSet(FOLLOWS_KEY, next); setFollows(next);
     _debouncedFollowSync.current();
   }, []);
@@ -5460,6 +5609,7 @@ function App() {
     } else {
       next[id] = Date.now();
       delete un[id];
+      countUse('star');
     }
     saveTags(next, un);
   };
@@ -5663,7 +5813,7 @@ function App() {
             title: mapPrefs.on ? 'Back to the list' : 'Map of these shows',
             'aria-label': mapPrefs.on ? 'List view' : 'Map view',
             style: { ...S.actionBtn, color: mapPrefs.on ? 'var(--bg)' : 'var(--text3)', background: mapPrefs.on ? 'var(--accent)' : 'transparent', borderColor: mapPrefs.on ? 'var(--accent)' : 'var(--border)' },
-            onClick: () => saveMapPrefs({ on: !mapPrefs.on })
+            onClick: () => { if (!mapPrefs.on) countUse('map'); saveMapPrefs({ on: !mapPrefs.on }); }
           }, mapPrefs.on ? "☰" : "⌖"),
           React.createElement("button", {
             style: { ...S.actionBtn, color: prefs.showSaved ? 'var(--accent)' : 'var(--text3)' },
@@ -5864,6 +6014,11 @@ function App() {
       ),
       error && React.createElement("span", { style: { color: 'var(--red)' } }, "⚠ ", error),
       driveUser && !driveSyncMsg && React.createElement("span", { style: { color: 'var(--text3)', fontSize: '10px' } }, driveUser.email.split('@')[0]),
+      driveUser && lsGet(ADMIN_KEY, false) && React.createElement("button", {
+        title: 'Who uses the app', 'aria-label': 'Users',
+        style: { fontSize: '10px', border: '1px solid var(--border2)', borderRadius: 'var(--radius)', padding: '1px 6px', color: 'var(--text3)' },
+        onClick: () => setShowUsers(true)
+      }, '👥'),
       driveSyncMsg && React.createElement("span", { style: { color: 'var(--accent)', fontSize: '10px' } }, driveSyncMsg),
       React.createElement("button", {
         title: "Check for app update",
@@ -5925,6 +6080,7 @@ function App() {
       onToggleDJ: toggleDJ,
       onClose: () => setEditingEvent(null),
     }),
+    showUsers && React.createElement(UsersModal, { onClose: () => setShowUsers(false) }),
     showFollows && React.createElement(FollowsModal, {
       follows, prefs, savePrefs, events: allEvents, fmOf, onSetFollow: changeFollow,
       driveUser, onSignIn: signInWithGoogle,
