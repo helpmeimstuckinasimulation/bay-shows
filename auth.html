@@ -23,6 +23,8 @@
     .title { font-size: 14px; color: #a0a0c0; letter-spacing: 0.05em; }
     .status { font-size: 12px; color: #6060a0; margin-top: 4px; min-height: 18px; }
     .error { color: #ff6060; font-size: 11px; max-width: 300px; line-height: 1.5; }
+    .note { font-size: 11px; color: #a0a0c0; max-width: 340px; line-height: 1.6; text-align: left; }
+    .note a { color: #8a96ff; }
     .btn {
       margin-top: 8px;
       padding: 8px 20px;
@@ -42,6 +44,13 @@
   <div class="title">BAY SHOWS</div>
   <div class="status" id="status">Connecting…</div>
   <div class="error" id="error" style="display:none"></div>
+  <div class="note" id="privacy" style="display:none">
+    Signing in saves your stars, follows and hidden shows to your own Google Drive, in files only this app can open.
+    The person who runs Bay Shows can see your name and email, when you first and last used the app, your app version
+    and kind of device, and how many times you've used a few features (star, follow, share, calendar, map).
+    Not which shows. <a href="privacy.html" target="_blank" rel="noopener">More</a>
+  </div>
+  <button class="btn" id="continueBtn" style="display:none" onclick="acceptPrivacy()">Continue with Google</button>
   <button class="btn" id="retryBtn" style="display:none" onclick="startAuth()">Try Again</button>
   <button class="btn" id="closeBtn" style="display:none" onclick="window.close()">Close Tab</button>
   <script>
@@ -61,6 +70,14 @@
     function showSuccess() {
       setStatus('Signed in ✓ — returning to app…');
       document.getElementById('closeBtn').style.display = 'inline-block';
+    }
+    // v19.36: the privacy note shows once per browser, before the first sign-in.
+    const PRIVACY_SEEN_KEY = 'bay-privacy-seen-v1';
+    function acceptPrivacy() {
+      try { localStorage.setItem(PRIVACY_SEEN_KEY, String(Date.now())); } catch(e) {}
+      document.getElementById('privacy').style.display = 'none';
+      document.getElementById('continueBtn').style.display = 'none';
+      startAuth();
     }
     function startAuth() {
       document.getElementById('error').style.display = 'none';
@@ -155,7 +172,15 @@
         return;
       }
 
-      // No params — fresh open, kick off the flow
+      // No params — fresh open, kick off the flow (after the note, the first time)
+      let seen = null;
+      try { seen = localStorage.getItem(PRIVACY_SEEN_KEY); } catch(e) {}
+      if (!seen) {
+        setStatus('Sign in with Google');
+        document.getElementById('privacy').style.display = 'block';
+        document.getElementById('continueBtn').style.display = 'inline-block';
+        return;
+      }
       startAuth();
     }
 

@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bay Shows — Privacy</title>
+  <style>
+    body { background: #0a0a0f; color: #d0d0e4; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 13px; line-height: 1.65; margin: 0; padding: 24px 18px 48px; }
+    main { max-width: 640px; margin: 0 auto; }
+    h1 { font-size: 16px; letter-spacing: 0.06em; color: #e0e0f0; }
+    h2 { font-size: 13px; letter-spacing: 0.06em; color: #a0a0c0; margin-top: 26px; }
+    a { color: #8a96ff; }
+    li { margin: 4px 0; }
+    .muted { color: #7070a0; font-size: 11px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>BAY SHOWS · PRIVACY</h1>
+  <p>Bay Shows is a personal, non-commercial project that lists Bay Area live shows. You can browse it without signing in.
+     This page says what is kept when you do sign in with Google, and who can see it.</p>
+
+  <h2>If you don't sign in</h2>
+  <p>Nothing about you is kept by the app. Your stars, filters and hidden shows stay in this browser's storage.
+     As with any website, the services the app loads from (GitHub Pages, Cloudflare, Google Fonts, unpkg, and OpenFreeMap
+     for the map) see ordinary request information such as your IP address, under their own policies.</p>
+
+  <h2>If you sign in with Google</h2>
+  <ul>
+    <li><b>Your Google Drive.</b> Your stars, follows, hidden shows and settings are saved as small files in your own Drive.
+        The app can only open files it created (Google's <code>drive.file</code> access), not the rest of your Drive.
+        The person who runs Bay Shows can't see these files.</li>
+    <li><b>The user list.</b> The app's server (a Cloudflare Worker) keeps one record per account: your name and email,
+        when you first and last used the app, how many days you've used it, how many times you've signed in, the app
+        version, the kind of device (for example "iPhone app"), and counts of how many times you've starred, followed,
+        shared, added to a calendar, opened the map, used "Tonight near me", or turned on push alerts. It does not record
+        which shows or artists. Only the person who runs Bay Shows can see this list.</li>
+    <li><b>Staying signed in.</b> The server keeps a Google sign-in token so you don't have to sign in every hour.
+        It is only used to give your browser access to your own Drive files.</li>
+  </ul>
+
+  <h2>Features that keep more, only if you turn them on</h2>
+  <ul>
+    <li><b>Subscribed calendar</b>: your starred shows and followed artists' shows (titles, dates, venues) are kept on
+        the server so your calendar app can fetch them.</li>
+    <li><b>Push alerts</b>: your device's push address, so alerts can reach it.</li>
+    <li><b>MusicBrainz</b>: your MusicBrainz sign-in token and username, so you can tag artists from the app.</li>
+    <li><b>Adding or editing a show</b>: your email is saved with the change, so it can be reviewed.</li>
+  </ul>
+
+  <h2>What isn't done</h2>
+  <p>No ads, no selling or sharing of your information, no advertising or tracking cookies, and no third-party analytics.</p>
+
+  <h2>Removing your information</h2>
+  <p>Ask the person who shared Bay Shows with you to delete your record. To cut off the app's access to your Google account,
+     remove Bay Shows at <a href="https://myaccount.google.com/connections" target="_blank" rel="noopener">myaccount.google.com/connections</a>.
+     You can delete the <code>bay_shows_*.json</code> files from your Drive at any time.</p>
+
+  <p class="muted">Source code: <a href="https://github.com/helpmeimstuckinasimulation/bay-shows" target="_blank" rel="noopener">github.com/helpmeimstuckinasimulation/bay-shows</a>.
+     Last updated December 2026.</p>
+  <p><a href="./">← Back to Bay Shows</a></p>
+</main>
+</body>
+</html>
