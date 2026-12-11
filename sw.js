@@ -56,6 +56,7 @@ keys
 });
 
 // Fetch strategy:
+//   - Google APIs (Drive, userinfo) -> not handled at all (network, v19.39)
 //   - Google auth endpoints -> always network, never cache
 //   - Cloudflare Worker (/refresh) -> always network, never cache
 //   - Apps Script -> network-first with DATA_CACHE fallback
@@ -64,6 +65,15 @@ keys
 //   - Everything else -> cache-first with network fallback
 self.addEventListener('fetch', (event) => {
 const url = new URL(event.request.url);
+
+// v19.39: Google APIs (Drive file reads, the file list, userinfo) are the
+// signed-in user's live data. They used to fall through to the app-shell rule
+// below, cache-first: each Drive file was served from Cache Storage, frozen at
+// its first read after a release, so star/follow sync merged against a stale
+// copy (and a stale merge could write other devices' stars out of Drive). The
+// page's cache: 'no-store' doesn't reach Cache Storage. Leave them to the
+// network entirely: no respondWith.
+if (url.hostname.endsWith('.googleapis.com') && url.hostname !== 'fonts.googleapis.com') return;
 
 // Google auth + Cloudflare Worker -- always network, never cache
 if (
