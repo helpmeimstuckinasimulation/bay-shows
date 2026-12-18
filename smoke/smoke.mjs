@@ -111,8 +111,15 @@ async function checkApp() {
   });
   page.on('requestfailed', (r) => {
     const u = r.url();
+    const why = r.failure() && r.failure().errorText;
+    // ERR_ABORTED = the browser cancelled the request itself, almost always
+    // because the page navigated away (the service worker claim reload or the
+    // explicit reload below) while a background feed refresh was in flight.
+    // It says nothing about the server; real outages show up as HTTP >= 400,
+    // other net:: errors, or the render / "feed came from the Worker" checks.
+    if (why === 'net::ERR_ABORTED') return;
     if (u.startsWith(APP_ORIGIN) || u.startsWith(WORKER_URL) || u.includes('unpkg.com')) {
-      badResponses.push(`failed (${r.failure() && r.failure().errorText}) ${u.split('?')[0]}`);
+      badResponses.push(`failed (${why}) ${u.split('?')[0]}`);
     }
   });
 
