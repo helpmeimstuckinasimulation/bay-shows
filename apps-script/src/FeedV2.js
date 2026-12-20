@@ -144,6 +144,8 @@ function buildArtistLinksV2_(artistLinks, builtAt) {
     });
     // v2.50: the artist's own genre (not a link; the artist page shows it).
     if (src.g) { o.g = String(src.g); any = true; }
+    // v2.57: an unconfirmed MusicBrainz match's id (not a link).
+    if (src.mw) { o.mw = String(src.mw); any = true; }
     if (any) out[artist] = o;
   });
   return { _meta: { built_at: builtAt, format: 2 }, prefixes: ARTIST_LINK_PREFIXES, artistLinks: out };

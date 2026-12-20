@@ -1,0 +1,226 @@
+'use strict';
+// Hand-set artist links (PWA v19.42 LINKFIX block + syncLinkFixesWithDrive,
+// Apps Script v2.57 applyAppLinkFixes_ / weakLookupLinks_ / buildArtistLinksMap).
+// Cases from the 2026-12-20 audit: Too Short is "Too $hort" on Spotify and
+// MusicBrainz, so the exact-name lookup misses it; 19hz DJ "Stiff" got an
+// unrelated same-name US band with no tags and no Spotify.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { loadScript } = require('./harness');
+
+const html = fs.readFileSync(path.join(__dirname, '..', '..', 'index.html'), 'utf8');
+const block = name => {
+  const m = html.match(new RegExp(`// ${name}_BEGIN[\\s\\S]*?// ${name}_END`));
+  assert.ok(m, `index.html is missing the ${name}_BEGIN/END block`);
+  return m[0];
+};
+const plain = o => JSON.parse(JSON.stringify(o));
+const EXPORTS = 'linkFixKey, linkFixParse, mergeLinkFixes, sameLinkFixes, setLinkFix, applyLinkFix, applyLinkFixes, linkFixActive, LINKFIX_KINDS, LINKFIX_LABELS, MB_ARTIST_URL';
+function loadApp() {
+  const ctx = { URL };
+  vm.createContext(ctx);
+  vm.runInContext(block('LINKFIX') + `\n;globalThis.__l = { ${EXPORTS} };`, ctx);
+  return ctx.__l;
+}
+const L = loadApp();
+const SP = 'https://open.spotify.com/artist/';
+const MBID = '66f5692f-f702-4852-ac6b-4061618864de';
+
+test('pasted links: kind from the host, Spotify artist ids only, tracking dropped', () => {
+  assert.deepEqual(plain(L.linkFixParse('https://open.spotify.com/artist/4l7dHXhHFsg2E8bk0rBqnB?si=abc123')), { kind: 'spotify', url: SP + '4l7dHXhHFsg2E8bk0rBqnB' });
+  assert.deepEqual(plain(L.linkFixParse('spotify:artist:4l7dHXhHFsg2E8bk0rBqnB')), { kind: 'spotify', url: SP + '4l7dHXhHFsg2E8bk0rBqnB' });
+  assert.deepEqual(plain(L.linkFixParse('https://open.spotify.com/intl-de/artist/4l7dHXhHFsg2E8bk0rBqnB')), { kind: 'spotify', url: SP + '4l7dHXhHFsg2E8bk0rBqnB' });
+  assert.equal(L.linkFixParse('https://open.spotify.com/track/1234567890abcdef'), null, 'a track is not the artist');
+  assert.deepEqual(plain(L.linkFixParse('sunblind.bandcamp.com')), { kind: 'bandcamp', url: 'https://sunblind.bandcamp.com/' });
+  assert.equal(L.linkFixParse('https://www.instagram.com/sunblind_band/?igsh=xyz').url, 'https://www.instagram.com/sunblind_band/');
+  assert.equal(L.linkFixParse('http://example.com/band').url, 'https://example.com/band', 'upgraded to https');
+  assert.equal(L.linkFixParse('https://example.com/band').kind, 'homepage');
+  assert.equal(L.linkFixParse('https://m.youtube.com/@band').kind, 'youtube');
+  assert.equal(L.linkFixParse('https://musicbrainz.org/artist/' + MBID).kind, 'musicbrainz');
+  assert.equal(L.linkFixParse('https://musicbrainz.org/search?query=x'), null);
+  assert.equal(L.linkFixParse('javascript:alert(1)'), null);
+  assert.equal(L.linkFixParse('not a link'), null);
+  assert.equal(L.linkFixParse(''), null);
+  assert.equal(L.linkFixParse('https://user:pw@example.com/'), null);
+});
+
+test('the app key matches the build key (artistCacheKey) and the artist page', () => {
+  const s = loadScript({ now: '2026-12-20T12:00:00Z' });
+  for (const n of ['Too Short', 'Too $hort', '  Sigur Rós ', 'Mø', 'Björk', 'Łona', 'E-40', 'DJ Caro']) {
+    assert.equal(L.linkFixKey(n), s.artistCacheKey(n), n);
+  }
+});
+
+test('set, merge newest wins per artist, reset is kept as a record', () => {
+  let st = L.setLinkFix({}, 'Too Short', { l: { spotify: SP + 'a' } }, 100);
+  assert.deepEqual(plain(st), { 'too short': { t: 100, n: 'Too Short', l: { spotify: SP + 'a' } } });
+  st = L.setLinkFix(st, 'Stiff', { l: {}, x: true }, 200);
+  assert.equal(st.stiff.x, true);
+  const other = { 'too short': { t: 150, n: 'Too Short', l: { bandcamp: 'https://x.bandcamp.com/' } }, stiff: { t: 50, n: 'Stiff', l: {} } };
+  const m = plain(L.mergeLinkFixes(st, other));
+  assert.deepEqual(m['too short'].l, { bandcamp: 'https://x.bandcamp.com/' }, 'newer remote wins');
+  assert.equal(m.stiff.x, true, 'newer local wins');
+  const reset = L.setLinkFix(m, 'Stiff', { l: {}, x: false }, 300);
+  assert.deepEqual(plain(reset.stiff), { t: 300, n: 'Stiff', l: {} });
+  assert.equal(L.linkFixActive(reset.stiff), false);
+  // Same-ms edits still move forward so they beat the record they replace.
+  assert.ok(L.setLinkFix(reset, 'Stiff', { x: true }, 300).stiff.t > 300);
+  // Junk is dropped: bad records, non-https links, unknown kinds.
+  const j = plain(L.mergeLinkFixes({ a: { t: 'x' }, b: null, c: { t: 5, l: { spotify: 'javascript:x', evil: 'https://e.com', bandcamp: 'https://b.bandcamp.com/' } } }, null));
+  assert.deepEqual(j, { c: { t: 5, n: '', l: { bandcamp: 'https://b.bandcamp.com/' } } });
+  assert.ok(L.sameLinkFixes(m, plain(m)));
+  assert.ok(!L.sameLinkFixes(m, reset));
+});
+
+test('shown links: hand links on top, wrong match hides the lookup, genre stays', () => {
+  const feed = {
+    'too short': { g: 'Hip-Hop/R&B' },
+    stiff: { mw: MBID },
+    cursive: { spotify: SP + 'c', musicbrainz: 'https://musicbrainz.org/artist/x', g: 'Indie/Alt' },
+  };
+  const fixes = {
+    'too short': { t: 1, n: 'Too Short', l: { spotify: SP + 'ts' } },
+    stiff: { t: 1, n: 'Stiff', l: {}, x: true },
+    cursive: { t: 1, n: 'Cursive', l: { bandcamp: 'https://cursive.bandcamp.com/' } },
+    gone: { t: 1, n: 'Gone', l: {} },
+  };
+  const out = plain(L.applyLinkFixes(feed, fixes));
+  assert.deepEqual(out['too short'], { g: 'Hip-Hop/R&B', spotify: SP + 'ts' });
+  assert.deepEqual(out.stiff, {}, 'wrong match drops the possible MusicBrainz id too');
+  assert.equal(out.cursive.spotify, SP + 'c');
+  assert.equal(out.cursive.bandcamp, 'https://cursive.bandcamp.com/');
+  assert.equal(out.gone, undefined, 'a reset record adds nothing');
+  assert.equal(L.applyLinkFixes(feed, {}), feed, 'no fixes = same object (no re-render churn)');
+  // Confirming a possible MusicBrainz match = a hand-set musicbrainz link.
+  const conf = plain(L.applyLinkFix({ mw: MBID }, { t: 2, l: { musicbrainz: L.MB_ARTIST_URL + MBID } }));
+  assert.deepEqual(conf, { musicbrainz: 'https://musicbrainz.org/artist/' + MBID });
+  for (const k of L.LINKFIX_KINDS) assert.ok(L.LINKFIX_LABELS[k], k);
+});
+
+// ── Drive sync ───────────────────────────────────────────────────────────────
+function fakeDrive(files) {
+  const store = { ...files };
+  const writes = [];
+  const fetch = async (url, opts = {}) => {
+    const u = new URL(url);
+    const m = (opts.method || 'GET').toUpperCase();
+    if (u.pathname === '/drive/v3/files' && m === 'GET') {
+      const name = /name='([^']+)'/.exec(u.searchParams.get('q'))[1];
+      return Response.json({ files: name in store ? [{ id: 'id:' + name, name }] : [] });
+    }
+    if (u.pathname === '/drive/v3/files' && m === 'POST') {
+      const { name } = JSON.parse(opts.body);
+      store[name] = '';
+      return Response.json({ id: 'id:' + name });
+    }
+    const name = decodeURIComponent(u.pathname.split('/').pop()).slice(3);
+    if (u.pathname.startsWith('/drive/v3/files/') && m === 'GET') {
+      if (!(name in store)) return new Response('not found', { status: 404 });
+      return new Response(store[name], { status: 200 });
+    }
+    if (u.pathname.startsWith('/upload/') && m === 'PATCH') {
+      store[name] = await opts.body.get('file').text();
+      writes.push(name);
+      return Response.json({ id: 'id:' + name });
+    }
+    return new Response('?', { status: 400 });
+  };
+  return { store, writes, fetch, json: n => (store[n] ? JSON.parse(store[n]) : null) };
+}
+const FILE = 'bay_shows_artist_fixes.json';
+function device(drive, local) {
+  const ls = new Map(Object.entries(local || {}).map(([k, v]) => [k, JSON.stringify(v)]));
+  const ctx = {
+    fetch: drive.fetch, setTimeout, clearTimeout, AbortController, FormData, Blob, Response, URL, encodeURIComponent, Promise, JSON, Object, Array, Math, Date, Error, Set,
+    _driveFileIds: {}, _saveFileIdCache() {},
+    lsGet: (k, fb = null) => (ls.has(k) ? JSON.parse(ls.get(k)) : fb),
+    lsSet: (k, v) => ls.set(k, JSON.stringify(v)),
+    todayStr: () => '2026-12-20', GDRIVE_AUTH_KEY: 'auth',
+  };
+  vm.createContext(ctx);
+  vm.runInContext(block('LINKFIX') + '\n' + block('DRIVE_IO') + '\n;globalThis.__d = { syncLinkFixesWithDrive, setLinkFix };', ctx);
+  return {
+    sync: () => ctx.__d.syncLinkFixesWithDrive('tok'),
+    fixes: () => ctx.lsGet('bay-artist-fixes-v1', {}),
+    set: (name, patch, t) => ctx.lsSet('bay-artist-fixes-v1', ctx.__d.setLinkFix(ctx.lsGet('bay-artist-fixes-v1', {}), name, patch, t)),
+  };
+}
+
+test('two devices: a fix on the phone reaches the laptop; nothing written when there is nothing', async () => {
+  const drive = fakeDrive({});
+  const laptop = device(drive);
+  await laptop.sync();
+  assert.deepEqual(drive.writes, [], 'no fixes anywhere: no write');
+  const phone = device(drive);
+  phone.set('Too Short', { l: { spotify: SP + 'ts' } }, 1000);
+  await phone.sync();
+  assert.deepEqual(drive.json(FILE)['too short'].l, { spotify: SP + 'ts' });
+  await laptop.sync();
+  assert.deepEqual(laptop.fixes()['too short'].l, { spotify: SP + 'ts' });
+  // Laptop resets it later; the phone's older copy can't bring it back.
+  laptop.set('Too Short', { l: {}, x: false }, 2000);
+  await laptop.sync();
+  await phone.sync();
+  assert.deepEqual(phone.fixes()['too short'].l, {});
+  assert.deepEqual(drive.json(FILE)['too short'].l, {});
+  const n = drive.writes.length;
+  await phone.sync();
+  assert.equal(drive.writes.length, n, 'in sync: no write');
+});
+
+// ── Build side ───────────────────────────────────────────────────────────────
+const MB = n => 'https://musicbrainz.org/artist/' + String(n).padStart(8, '0') + '-0000-0000-0000-000000000000';
+test('build: app fixes go on top of the sheet, x hides lookup links, junk ignored', () => {
+  const s = loadScript({ now: '2026-12-20T12:00:00Z' });
+  const overrides = { artists: { cursive: { tags: ['emo'], genre: 'Punk/HC', links: { homepage: 'https://sheet.example/' }, clearLinks: false } }, venues: {} };
+  const n = s.applyAppLinkFixes_(overrides, {
+    'too short': { t: 1, n: 'Too Short', l: { spotify: SP + 'ts' } },
+    cursive: { t: 1, l: { homepage: 'https://app.example/', bandcamp: 'https://cursive.bandcamp.com/' } },
+    stiff: { t: 1, l: {}, x: true },
+    reset: { t: 1, l: {} },
+    bad: { t: 1, l: { spotify: 'javascript:alert(1)', evil: 'https://e.com/' } },
+  });
+  assert.equal(n, 3);
+  const a = plain(overrides.artists);
+  assert.deepEqual(a['too short'], { tags: [], genre: '', links: { spotify: SP + 'ts' }, clearLinks: false });
+  assert.deepEqual(a.cursive, { tags: ['emo'], genre: 'Punk/HC', links: { homepage: 'https://app.example/', bandcamp: 'https://cursive.bandcamp.com/' }, clearLinks: false });
+  assert.equal(a.stiff.clearLinks, true);
+  assert.equal(a.reset, undefined);
+  assert.equal(a.bad, undefined);
+  assert.equal(s.applyAppLinkFixes_(overrides, null), 0);
+  assert.equal(s.applyAppLinkFixes_(overrides, []), 0);
+
+  const cache = {
+    stiff: { links: { musicbrainz: MB(1), discogs: 'https://www.discogs.com/artist/4041590' } },
+    'san francisco 49ers': { links: { lastfm: 'https://www.last.fm/music/San+Francisco+49ers' } },
+    sweat: { links: { musicbrainz: MB(2), instagram: 'https://www.instagram.com/sweat_rockers/' } },
+    godstomper: { tags: [{ name: 'grindcore', count: 1 }], links: { musicbrainz: MB(3) } },
+    moth: { links: { musicbrainz: MB(4) } },
+  };
+  const events = [{ a: ['Stiff', 'moth', 'San Francisco 49ers'] }, { a: ['Sweat', 'Godstomper', 'Too Short'] }];
+  const ov = { artists: { moth: { tags: [], genre: '', links: { musicbrainz: MB(4) }, clearLinks: false } }, venues: {} };
+  s.applyAppLinkFixes_(ov, { 'too short': { t: 1, l: { spotify: SP + 'ts' } } });
+  const map = plain(s.buildArtistLinksMap(cache, events, ov, null));
+  assert.deepEqual(map.stiff, { mw: '00000001-0000-0000-0000-000000000000' }, 'unconfirmed: links held back, id kept');
+  assert.equal(map['san francisco 49ers'], undefined, 'Last.fm-only guess: nothing');
+  assert.equal(map.sweat.musicbrainz, MB(2), 'another kind of link confirms the match');
+  assert.equal(map.godstomper.musicbrainz, MB(3), 'tags confirm the match');
+  assert.equal(map.moth.musicbrainz, MB(4), 'a person-set row keeps it');
+  assert.equal(map['too short'].spotify, SP + 'ts');
+  const v2 = plain(s.buildArtistLinksV2_(map, 't'));
+  assert.equal(v2.artistLinks.stiff.mw, '00000001-0000-0000-0000-000000000000', 'mw survives the v2 links part');
+});
+
+test('the artist page offers Fix links to the owner only, and syncs them as kind "links"', () => {
+  assert.ok(html.includes("isOwner && onSetLinkFix && React.createElement(\"button\""));
+  assert.ok(html.includes("isOwner: !!(driveUser && lsGet(ADMIN_KEY, false))"));
+  assert.ok(html.includes("if (!lsGet(ADMIN_KEY, false)) return Promise.resolve(null);"));
+  assert.ok(html.includes("trackedSync('links'"));
+  assert.ok(html.includes("notePending('links')"));
+  assert.ok(html.includes("links: syncLinks"));
+  assert.ok(/ARTIST_FIXES_FILE = 'bay_shows_artist_fixes.json'/.test(fs.readFileSync(path.join(__dirname, '..', 'src', 'ArtistLookup.js'), 'utf8')));
+  assert.ok(html.includes("const GOOG_LINKFIX_FILE = 'bay_shows_artist_fixes.json';"));
+});

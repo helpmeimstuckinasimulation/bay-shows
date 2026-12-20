@@ -65,7 +65,16 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.41
+// BAY SHOWS PWA  v19.42
+//
+// Changes vs v19.41:
+//   - Artist page "Fix links" (owner only): paste a Spotify / Bandcamp / other
+//     link, mark a looked-up match wrong, or confirm a possible MusicBrainz
+//     match. Saved per artist in localStorage + Drive bay_shows_artist_fixes.json
+//     (newest wins, sync kind 'links'); the build (v2.57) reads the same file.
+//     LINKFIX block, linkfix.test.js.
+//   - Feed `mw` (v2.57): a same-name MusicBrainz artist nothing confirms. Shown
+//     as "MusicBrainz? ↗" with no "Add to MusicBrainz" (it may already exist).
 //
 // Changes vs v19.40:
 //   - "A–Z" (next to ♥ Following) opens BrowseModal: every artist or venue
@@ -295,7 +304,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.41';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.42';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -665,6 +674,23 @@ function syncFollowsWithDrive(token) {
   return p;
 }
 
+// v19.42: hand-set artist links, same pattern as follows. Owner only (the
+// caller checks), so nobody else gets an empty fixes file in their Drive.
+let _linkFixSyncChain = Promise.resolve();
+function syncLinkFixesWithDrive(token) {
+  const run = async () => {
+    const remote = await driveRead(token, GOOG_LINKFIX_FILE);
+    const m = mergeLinkFixes(lsGet(LINKFIX_KEY, {}), remote);
+    const m2 = mergeLinkFixes(lsGet(LINKFIX_KEY, {}), m);
+    lsSet(LINKFIX_KEY, m2);
+    if ((remote || Object.keys(m2).length) && !sameLinkFixes(m2, remote || {})) await driveWrite(token, GOOG_LINKFIX_FILE, m2);
+    return m2;
+  };
+  const p = withSyncTimeout(_linkFixSyncChain.then(run, run), syncRunTimeoutMs());
+  _linkFixSyncChain = p.catch(() => {});
+  return p;
+}
+
 // DRIVE_IO_END
 
 // SYNC_STATUS_BEGIN (tested by apps-script/test/syncstatus.test.js)
@@ -674,7 +700,7 @@ function syncFollowsWithDrive(token) {
 // hidden) with its time; a sync that succeeds clears the kinds changed before it
 // started; a sync that can't run says why, and the header icon shows it.
 const SYNC_PENDING_KEY = 'bay-sync-pending-v1';   // {stars|follows|hidden: last local change ms}
-const SYNC_KINDS = ['stars', 'follows', 'hidden'];
+const SYNC_KINDS = ['stars', 'follows', 'hidden', 'links'];   // v19.42: links = hand-set artist links (owner)
 const SYNC_RETRY_MS = 5 * 60 * 1000;   // v19.40: also the pull interval while the app is open
 // A focus pull is due when the last one started at least gapMs ago.
 const syncPullDue = (lastPullMs, nowMs, gapMs) => !(nowMs - lastPullMs < gapMs);
@@ -931,6 +957,120 @@ function followCalUnstars(events, matchOf, onCal, uid, todayStr) {
   return [...byU.values()].sort((a, b) => (a.u < b.u ? -1 : 1));
 }
 // FOLLOW_END
+// LINKFIX_BEGIN: artist links set by hand (v19.42; tested by apps-script/test/linkfix.test.js)
+// The owner's artist page has "Fix links": paste a link (Spotify, Bandcamp, a
+// website, ...), mark the looked-up match wrong, or confirm an unconfirmed
+// MusicBrainz match (feed `mw`). Saved per artist in localStorage and in Drive
+// (bay_shows_artist_fixes.json, newest wins per artist, like follows). The
+// nightly build reads the Drive file (applyAppLinkFixes_ in ArtistLookup.js),
+// and the app lays the same fixes over the feed's links right away.
+// Record: {t: ms, n: display name, l: {kind: https url}, x: true = wrong match}.
+// No links and no x = reset to the lookup; kept so other devices pick it up.
+const LINKFIX_KEY = 'bay-artist-fixes-v1';
+const GOOG_LINKFIX_FILE = 'bay_shows_artist_fixes.json';
+const LINKFIX_KINDS = ['spotify', 'bandcamp', 'homepage', 'apple_music', 'youtube', 'soundcloud', 'instagram', 'discogs', 'musicbrainz', 'lastfm'];
+const LINKFIX_LABELS = { spotify: 'Spotify', bandcamp: 'Bandcamp', homepage: 'Website', apple_music: 'Apple Music', youtube: 'YouTube', soundcloud: 'SoundCloud', instagram: 'Instagram', discogs: 'Discogs', musicbrainz: 'MusicBrainz', lastfm: 'Last.fm' };
+const MB_ARTIST_URL = 'https://musicbrainz.org/artist/';
+// Same key as the build's artistCacheKey and the artist page's lookup.
+function linkFixKey(name) {
+  return String(name || '').toLowerCase().trim()
+    .replace(/[øØ]/g, 'o').replace(/[æÆ]/g, 'ae').replace(/[åÅ]/g, 'a')
+    .replace(/[ðÐ]/g, 'd').replace(/[þÞ]/g, 'th').replace(/ß/g, 'ss')
+    .replace(/[łŁ]/g, 'l').replace(/[œŒ]/g, 'oe')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+// A pasted link -> {kind, url}, or null. Accepts spotify:artist: URIs and bare
+// hosts ("foo.bandcamp.com"); drops Spotify/Instagram share tracking (?si=, ?igsh=).
+function linkFixParse(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return null;
+  const uri = s.match(/^spotify:artist:([A-Za-z0-9]{10,40})$/);
+  if (uri) return { kind: 'spotify', url: 'https://open.spotify.com/artist/' + uri[1] };
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = 'https://' + s;
+  let u;
+  try { u = new URL(s); } catch (e) { return null; }
+  if (u.protocol === 'http:') u.protocol = 'https:';
+  if (u.protocol !== 'https:' || !u.hostname.includes('.') || u.username || u.password) return null;
+  const h = u.hostname.toLowerCase().replace(/^(www|m)\./, '');
+  const kind = h === 'open.spotify.com' || h === 'spotify.com' ? 'spotify'
+    : h === 'bandcamp.com' || h.endsWith('.bandcamp.com') ? 'bandcamp'
+    : h === 'music.apple.com' ? 'apple_music'
+    : h === 'youtube.com' || h === 'youtu.be' || h === 'music.youtube.com' ? 'youtube'
+    : h === 'soundcloud.com' || h === 'on.soundcloud.com' ? 'soundcloud'
+    : h === 'instagram.com' ? 'instagram'
+    : h === 'discogs.com' ? 'discogs'
+    : h === 'musicbrainz.org' ? 'musicbrainz'
+    : h === 'last.fm' || h.endsWith('.last.fm') ? 'lastfm'
+    : 'homepage';
+  if (kind === 'spotify') {
+    const m = u.pathname.match(/\/artist\/([A-Za-z0-9]{10,40})/);
+    if (!m) return null;   // a track or album link isn't the artist
+    return { kind, url: 'https://open.spotify.com/artist/' + m[1] };
+  }
+  if (kind === 'musicbrainz' && !/\/artist\/[0-9a-f-]{36}/i.test(u.pathname)) return null;
+  if (kind === 'instagram' || kind === 'soundcloud' || kind === 'bandcamp') u.search = '';
+  u.hash = '';
+  const url = u.toString();
+  return url.length <= 400 ? { kind, url } : null;
+}
+function validLinkFix(r) {
+  return !!(r && typeof r === 'object' && typeof r.t === 'number' && isFinite(r.t) && r.t > 0);
+}
+function cleanLinkFix(r) {
+  const l = {};
+  const src = r.l && typeof r.l === 'object' ? r.l : {};
+  for (const k of LINKFIX_KINDS) if (typeof src[k] === 'string' && /^https:\/\/\S+$/i.test(src[k]) && src[k].length <= 400) l[k] = src[k];
+  const out = { t: r.t, n: typeof r.n === 'string' ? r.n.slice(0, 200) : '', l };
+  if (r.x === true) out.x = true;
+  return out;
+}
+const linkFixActive = r => !!(r && (r.x === true || Object.keys(r.l || {}).length));
+// Per artist, the newer record wins (tie: the remote one, so devices agree).
+function mergeLinkFixes(local, remote) {
+  const out = {};
+  for (const src of [local, remote]) {
+    if (!src || typeof src !== 'object') continue;
+    for (const k of Object.keys(src)) {
+      const r = src[k];
+      if (!validLinkFix(r)) continue;
+      if (!out[k] || r.t >= out[k].t) out[k] = cleanLinkFix(r);
+    }
+  }
+  return out;
+}
+const sameLinkFixes = (a, b) => {
+  const ka = Object.keys(a || {}).sort(), kb = Object.keys(b || {}).sort();
+  if (ka.join('\n') !== kb.join('\n')) return false;
+  return ka.every(k => JSON.stringify(cleanLinkFix(a[k])) === JSON.stringify(validLinkFix(b[k]) ? cleanLinkFix(b[k]) : null));
+};
+// Change one artist's fix: patch = {l?, x?}; l replaces the whole link set.
+function setLinkFix(state, name, patch, now) {
+  const k = linkFixKey(name);
+  if (!k) return state;
+  const cur = state && validLinkFix(state[k]) ? cleanLinkFix(state[k]) : { t: 0, n: name, l: {} };
+  const next = { ...cur, ...patch, t: Math.max(now, cur.t + 1), n: name };
+  if (next.x !== true) delete next.x;
+  return { ...(state || {}), [k]: cleanLinkFix(next) };
+}
+// One artist's links as shown: the looked-up ones (none when x), with the hand
+// set ones on top. `g` (genre) always stays; `mw` goes once anything is set.
+function applyLinkFix(base, fix) {
+  const b = base || {};
+  if (!linkFixActive(fix)) return b;
+  const out = {};
+  if (!fix.x) for (const k in b) if (k !== 'mw') out[k] = b[k];
+  if (typeof b.g === 'string') out.g = b.g;
+  Object.assign(out, fix.l || {});
+  return out;
+}
+function applyLinkFixes(artistLinks, fixes) {
+  const keys = Object.keys(fixes || {}).filter(k => linkFixActive(fixes[k]));
+  if (!keys.length) return artistLinks || {};
+  const out = { ...(artistLinks || {}) };
+  for (const k of keys) out[k] = applyLinkFix(out[k], fixes[k]);
+  return out;
+}
+// LINKFIX_END
 // DIRECTORY_BEGIN: browse all artists / all venues with show counts (v19.41; tested by apps-script/test/directory.test.js)
 // Rows are grouped by the same name key that following uses (followNameKey),
 // so a row's Follow / Not following is the record its shows are matched on.
@@ -3502,7 +3642,63 @@ function MbTagPicker({ mbid, defaultTop }) {
 }
 
 // ── Artist Panel ─────────────────────────────────────────────────
-function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onVenueClick, onBack, onClose }) {
+// v19.42: owner-only "Fix links" box on the artist page (LINKFIX block).
+function LinkFixEditor({ name, links, fix, onSet }) {
+  const [text, setText] = useState('');
+  const [err, setErr] = useState('');
+  const own = (fix && fix.l) || {};
+  const wrong = !!(fix && fix.x);
+  const save = patch => onSet(name, { l: own, ...(wrong ? { x: true } : {}), ...patch });
+  const add = () => {
+    const p = linkFixParse(text);
+    if (!p) { setErr('That isn\u2019t a link I can use. For Spotify, use the artist page link.'); return; }
+    setErr(''); setText('');
+    save({ l: { ...own, [p.kind]: p.url } });
+  };
+  const small = { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid var(--border2)', color: 'var(--text2)', background: 'transparent', cursor: 'pointer', textDecoration: 'none' };
+  const q = encodeURIComponent(name);
+  return React.createElement("div", { style: { border: '1px dashed var(--border2)', borderRadius: '4px', padding: '8px', marginBottom: '10px', fontSize: '11px', color: 'var(--text2)' } },
+    React.createElement("div", { style: { display: 'flex', gap: '6px', marginBottom: '6px' } },
+      React.createElement("input", {
+        type: 'url', value: text, placeholder: 'Paste a link (Spotify, Bandcamp, site…)',
+        onChange: e => { setText(e.target.value); setErr(''); },
+        onKeyDown: e => { if (e.key === 'Enter') add(); },
+        style: { flex: 1, minWidth: 0, fontSize: '12px', padding: '4px 6px', background: 'var(--bg2, transparent)', color: 'var(--text)', border: '1px solid var(--border2)', borderRadius: '3px' }
+      }),
+      React.createElement("button", { onClick: add, disabled: !text.trim(), style: { ...small, color: 'var(--text)' } }, "Add")
+    ),
+    err && React.createElement("div", { style: { color: '#ff6b6b', marginBottom: '6px' } }, err),
+    React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '6px' } },
+      React.createElement("a", { href: `https://open.spotify.com/search/${q}/artists`, target: '_blank', rel: 'noopener', style: small }, "Find on Spotify \u2197"),
+      React.createElement("a", { href: `https://bandcamp.com/search?q=${q}&item_type=b`, target: '_blank', rel: 'noopener', style: small }, "Find on Bandcamp \u2197")
+    ),
+    Object.keys(own).length > 0 && React.createElement("div", { style: { marginBottom: '6px' } },
+      Object.keys(own).map(k => React.createElement("div", { key: k, style: { display: 'flex', alignItems: 'center', gap: '6px', padding: '2px 0' } },
+        React.createElement("span", { style: { color: 'var(--text)', flexShrink: 0 } }, LINKFIX_LABELS[k] || k),
+        React.createElement("span", { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text3)' } }, own[k]),
+        React.createElement("button", {
+          onClick: () => { const l = { ...own }; delete l[k]; save({ l }); },
+          title: 'Remove this link', style: { color: 'var(--text3)', fontSize: '14px', lineHeight: 1, padding: '0 4px', cursor: 'pointer' }
+        }, "\u00d7")
+      ))
+    ),
+    links.mw && !own.musicbrainz && React.createElement("button", {
+      onClick: () => save({ l: { ...own, musicbrainz: MB_ARTIST_URL + links.mw } }),
+      title: 'The lookup found this MusicBrainz artist but nothing confirms it is this act. Check it, then confirm.',
+      style: { ...small, marginBottom: '6px', marginRight: '6px' }
+    }, "Confirm MusicBrainz match"),
+    React.createElement("label", { style: { display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', marginBottom: '6px' }, title: 'Hides every link the lookup found for this name; links you add here still show' },
+      React.createElement("input", { type: 'checkbox', checked: wrong, onChange: () => save(wrong ? { x: false } : { x: true }), style: { margin: 0 } }),
+      "Wrong artist: hide the looked-up links"
+    ),
+    React.createElement("div", { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', color: 'var(--text3)', fontSize: '10px' } },
+      React.createElement("span", null, "Saved to your Drive. The nightly build uses these too."),
+      linkFixActive(fix) && React.createElement("button", { onClick: () => onSet(name, { l: {}, x: false }), style: small }, "Reset to automatic")
+    )
+  );
+}
+
+function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSetLinkFix, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onVenueClick, onBack, onClose }) {
   const artistEvents = events.filter(e =>
     artistArray(e.a).some(a => a.toLowerCase() === artistName.toLowerCase())
   ).sort((a, b) => a.d < b.d ? -1 : 1);
@@ -3517,6 +3713,8 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex,
   const [spotifyApp, setSpotifyApp] = useState(() => lsGet(SPOTIFY_APP_KEY, false) === true);
   const toggleSpotifyApp = () => { const v = !spotifyApp; setSpotifyApp(v); lsSet(SPOTIFY_APP_KEY, v); };
   const [mbPickerOpen, setMbPickerOpen] = useState(false);
+  const [fixOpen, setFixOpen] = useState(false);
+  const linkFix = (linkFixes || {})[linkFixKey(artistName)] || null;
   // undefined = checking (or no MBID), null = check failed, array = URLs on MB.
   const [mbExisting, setMbExisting] = useState(undefined);
   const mbId = mbArtistId(mbLinks.musicbrainz);
@@ -3581,11 +3779,15 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex,
           }, label + ' ↗')
         ),
         React.createElement("a", {
-          href: mbLinks.musicbrainz || `https://musicbrainz.org/search?query=${encodeURIComponent(artistName)}&type=artist`,
+          href: mbLinks.musicbrainz || (mbLinks.mw ? MB_ARTIST_URL + mbLinks.mw : `https://musicbrainz.org/search?query=${encodeURIComponent(artistName)}&type=artist`),
           target: '_blank', rel: 'noopener',
+          // v19.42: `mw` = a same-name MusicBrainz artist nothing ties to this act.
+          title: !mbLinks.musicbrainz && mbLinks.mw ? 'Possible match: the lookup found this artist on MusicBrainz but nothing confirms it is this act' : undefined,
           style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid #ba478f44', color: '#ba478f', background: '#ba478f11', textDecoration: 'none' }
-        }, "MusicBrainz ↗"),
+        }, !mbLinks.musicbrainz && mbLinks.mw ? "MusicBrainz? ↗" : "MusicBrainz ↗"),
         (() => {
+          // A possible match exists: don't invite a duplicate "Add to MusicBrainz".
+          if (!mbLinks.musicbrainz && mbLinks.mw) return null;
           const t = mbTagLink(mbLinks.musicbrainz, artistName, mbLinks);
           return t && React.createElement("a", {
             href: t.href, target: '_blank', rel: 'noopener',
@@ -3615,8 +3817,14 @@ function ArtistPanel({ artistName, events, artistLinks, tags, tickets, tagIndex,
           href: mbLinks.lastfm || `https://www.last.fm/search/artists?q=${encodeURIComponent(artistName)}`,
           target: '_blank', rel: 'noopener',
           style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid #d5100744', color: '#d51007', background: '#d5100711', textDecoration: 'none' }
-        }, "Last.fm ↗")
+        }, "Last.fm ↗"),
+        isOwner && onSetLinkFix && React.createElement("button", {
+          onClick: () => setFixOpen(o => !o),
+          title: 'Add a link the lookup missed, or hide a wrong match (only you see this)',
+          style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid var(--border2)', color: fixOpen ? 'var(--text)' : 'var(--text2)', background: 'transparent', cursor: 'pointer' }
+        }, (fixOpen ? 'Fix links ▴' : 'Fix links ▾') + (linkFixActive(linkFix) ? ' ✓' : ''))
       ),
+      fixOpen && isOwner && onSetLinkFix && React.createElement(LinkFixEditor, { name: artistName, links: mbLinks, fix: linkFix, onSet: onSetLinkFix }),
       mbPickerOpen && mbId && React.createElement(MbTagPicker, { mbid: mbId, defaultTop: typeof mbLinks.g === 'string' ? resolveGenre(mbLinks.g) : null }),
       mbLinks.spotify && !coarse && React.createElement("label", {
         style: { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '10px', color: 'var(--text3)', marginBottom: '8px', cursor: 'pointer' },
@@ -5400,7 +5608,29 @@ function App() {
     const d = debounce(() => { syncHidden().catch(() => {}); }, 600);
     _debouncedHiddenSync.current = () => { notePending('hidden'); d(); };
   }
-  const syncProblem = syncProblems.stars || syncProblems.follows || syncProblems.hidden || null;
+  // v19.42: hand-set artist links (LINKFIX). Only the owner's account syncs them.
+  const [linkFixes, setLinkFixes] = useState(() => lsGet(LINKFIX_KEY, {}));
+  const syncLinks = useCallback(tok => {
+    if (!lsGet(ADMIN_KEY, false)) return Promise.resolve(null);
+    return trackedSync('links', tok, async token => {
+      const r = await syncLinkFixesWithDrive(token);
+      setLinkFixes(lsGet(LINKFIX_KEY, {}));
+      return r;
+    });
+  }, [trackedSync]);
+  const _debouncedLinkSync = useRef(null);
+  if (!_debouncedLinkSync.current) {
+    const d = debounce(() => { syncLinks().catch(() => {}); }, 600);
+    _debouncedLinkSync.current = () => { notePending('links'); d(); };
+  }
+  const changeLinkFix = useCallback((name, patch) => {
+    if (!name) return;
+    const next = setLinkFix(lsGet(LINKFIX_KEY, {}), name, patch, Date.now());
+    lsSet(LINKFIX_KEY, next); setLinkFixes(next);
+    _debouncedLinkSync.current();
+  }, []);
+  const shownArtistLinks = useMemo(() => applyLinkFixes(artistLinks, linkFixes), [artistLinks, linkFixes]);
+  const syncProblem = syncProblems.stars || syncProblems.follows || syncProblems.hidden || syncProblems.links || null;
   const clearFollows = useCallback(keys => {
     const next = clearFollowKeys(lsGet(FOLLOWS_KEY, {}), keys, Date.now());
     lsSet(FOLLOWS_KEY, next); setFollows(next);
@@ -5430,13 +5660,14 @@ function App() {
       const r = await syncStars(token);
       try { await syncFollows(token); } catch {}
       try { await syncHidden(token); } catch {}
+      try { await syncLinks(token); } catch {}
       const n = Object.keys(r.stars).length;
       setDriveSyncMsg(r.firstBackup ? `Signed in · ${n} shows backed up`
         : r.restored > 0 ? `Synced — ${r.restored} saved show${r.restored > 1 ? 's' : ''} restored`
         : 'Synced with Drive');
     } catch (e) { setDriveSyncMsg('Sync error: ' + e.message); }
     finally { setDriveSyncing(false); setTimeout(() => setDriveSyncMsg(''), 6000); }
-  }, [prefs, syncStars, syncFollows, syncHidden]);
+  }, [prefs, syncStars, syncFollows, syncHidden, syncLinks]);
 
   useEffect(() => {
     const savedUser = lsGet(GDRIVE_USER_KEY, null);
@@ -5452,6 +5683,7 @@ function App() {
       syncStars(tok).catch(() => {});
       syncFollows(tok).catch(() => {});
       syncHidden(tok).catch(() => {});
+      syncLinks(tok).catch(() => {});
       fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: `Bearer ${tok}` } })
         .then(r => r.json())
         .then(u => { if (u.email) { setDriveUser({ email: u.email }); lsSet(GDRIVE_USER_KEY, { email: u.email }); } })
@@ -5553,12 +5785,13 @@ function App() {
         syncStars().catch(() => {});
         syncFollows().catch(() => {});
         syncHidden().catch(() => {});
+        syncLinks().catch(() => {});
       }
       hiddenAt = null;
     };
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
-  }, [syncStars, syncFollows, syncHidden]);
+  }, [syncStars, syncFollows, syncHidden, syncLinks]);
   // v19.38: changes that haven't reached Drive retry when the network comes
   // back and on any return to the app.
   // v19.40: while the app is open and visible it also pulls everything from
@@ -5566,7 +5799,7 @@ function App() {
   // last pull (a desktop window next to another one gets focus without ever
   // being hidden), so a window left open picks up the phone's changes.
   useEffect(() => {
-    const run = { stars: syncStars, follows: syncFollows, hidden: syncHidden };
+    const run = { stars: syncStars, follows: syncFollows, hidden: syncHidden, links: syncLinks };
     let lastPull = Date.now();   // the mount sync just ran
     const syncKinds = kinds => { for (const k of kinds) run[k]().catch(() => {}); };
     const pullAll = () => { lastPull = Date.now(); syncKinds(SYNC_KINDS); };
@@ -5594,7 +5827,7 @@ function App() {
       document.removeEventListener('visibilitychange', onVis);
       clearInterval(iv);
     };
-  }, [syncStars, syncFollows, syncHidden]);
+  }, [syncStars, syncFollows, syncHidden, syncLinks]);
   const savePrefs = p => {
     setPrefs(p); lsSet(PREFS_KEY, p); syncPrefsToDrive(p);
     if (p.regions && p.regions.length > 0) setHeaderRegion('all');
@@ -6397,7 +6630,8 @@ function App() {
       onClose: () => setShowBrowse(false),
     }),
     artistPanel && React.createElement(ArtistPanel, {
-      artistName: artistPanel.name, events: allEvents, artistLinks,
+      artistName: artistPanel.name, events: allEvents, artistLinks: shownArtistLinks,
+      isOwner: !!(driveUser && lsGet(ADMIN_KEY, false)), linkFixes, onSetLinkFix: changeLinkFix,
       tags, tickets, tagIndex, follows, onSetFollow: changeFollow,
       onToggleTag: toggleTag, onToggleTicket: toggleTicket, onHide: hideEvent,
       onVenueClick: (vname) => {
