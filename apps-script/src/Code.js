@@ -1,6 +1,15 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.57 (artist links, 2026-12-20 audit: 62% linked, 54% Spotify):
+ *   - Links fixed in the app's artist page (PWA v19.42 "Fix links", owner only)
+ *     are read from bay_shows_artist_fixes.json in the owner's Drive and go on
+ *     top of the overrides sheet (applyAppLinkFixes_, ArtistLookup.js).
+ *   - Unconfirmed lookup matches (only MusicBrainz / Discogs / Last.fm links, no
+ *     tags) are held back from artistLinks; their MBID goes out as `mw` so the
+ *     page can offer it (weakLookupLinks_). ~91 such links, mostly 19hz DJs and
+ *     sports teams given same-name acts. The lookup cache is unchanged.
+ *
  * CHANGES IN v2.56:
  *   - Feed taxonomy.mb {subgenre: [MusicBrainz genre]}: the Tag Mapping sheet's
  *     tags that are MB genres (list cached weekly in bay_shows_mb_genres), for
@@ -320,7 +329,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.56';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.57';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1301,6 +1310,9 @@ function buildBayShows() {
   const venueRegistry  = loadVenueRegistry();
   const recurringStore = loadRecurring();
   const overrides      = loadOverrides();
+  // v2.57: links fixed in the app (owner's Drive) go on top of the sheet's.
+  try { var nFix = applyAppLinkFixes_(overrides, readOwnerJson_(ARTIST_FIXES_FILE)); if (nFix) Logger.log('App link fixes: ' + nFix + ' artists'); }
+  catch (e) { Logger.log('App link fixes not read: ' + e); }
   const taxonomy       = loadTaxonomy();
   // v2.56: subgenre chips also use the Tag Mapping sheet (MbGenres.js).
   var tagMapping = null;
@@ -1929,18 +1941,22 @@ function mbDerivedSubgenre(tags,tops){if(!tags||!tags.length)return null;var map
 function buildArtistLinksMap(mbCache,events,overrides,taxonomy){
   var activeKeys={};
   (events||[]).forEach(function(ev){(ev.a||[]).forEach(function(a){if(a&&String(a).trim())activeKeys[artistCacheKey(a)]=a;});});
-  var ovArtists=(overrides&&overrides.artists)||{},map={},withLinks=0;
+  var ovArtists=(overrides&&overrides.artists)||{},map={},withLinks=0,weakCount=0;
   Object.keys(activeKeys).forEach(function(key){
     var entry=mbCache[key]||{};
-    var links=mergeArtistLinks_(entry.links&&typeof entry.links==='object'?entry.links:{},ovArtists[key]);
+    var ov=ovArtists[key];
+    // v2.57: unconfirmed lookup matches stay off the page unless a person set links.
+    var weak=!ov&&weakLookupLinks_(entry);
+    var links=weak?{}:mergeArtistLinks_(entry.links&&typeof entry.links==='object'?entry.links:{},ov);
     var hasLinks=Object.keys(links).length>0;
+    if(weak){weakCount++;var mw=mbIdFromUrl_(entry.links.musicbrainz);if(mw)links.mw=mw;}
     var g=artistOwnGenre_(activeKeys[key],mbCache,overrides,taxonomy||SG2G);
-    if(!hasLinks&&!g)return;
+    if(!hasLinks&&!g&&!links.mw)return;
     if(hasLinks)withLinks++;
     if(g)links.g=g;
     map[key]=links;
   });
-  Logger.log('buildArtistLinksMap: '+withLinks+' artists with links, '+Object.keys(map).length+' entries');
+  Logger.log('buildArtistLinksMap: '+withLinks+' artists with links, '+weakCount+' unconfirmed matches held back, '+Object.keys(map).length+' entries');
   return map;
 }
 

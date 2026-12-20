@@ -524,3 +524,58 @@ function mergeArtistLinks_(cacheLinks, ov) {
   if (ov && ov.links) Object.keys(ov.links).forEach(function(k) { if (ov.links[k]) out[k] = ov.links[k]; });
   return out;
 }
+
+// ── Links fixed in the app (v2.57) ───────────────────────────────────────────
+// The owner's artist page has "Fix links" (PWA v19.42): paste a link, mark a
+// lookup match wrong, or confirm an unconfirmed MusicBrainz match. The app saves
+// these to bay_shows_artist_fixes.json in the owner's Drive (read like
+// Digest.js reads the follows file): {<artist key>: {t, n, l: {kind: url},
+// x: true = hide the looked-up links}}. A record with no links and no x is a
+// reset (kept so other devices pick it up). Fixes go on top of the overrides
+// sheet row: the app's link wins per kind, and x works like the sheet's "none".
+var ARTIST_FIXES_FILE = 'bay_shows_artist_fixes.json';
+var ARTIST_FIX_KINDS_ = { spotify: 1, bandcamp: 1, homepage: 1, apple_music: 1, youtube: 1, soundcloud: 1, instagram: 1, discogs: 1, musicbrainz: 1, lastfm: 1 };
+function applyAppLinkFixes_(overrides, fixes) {
+  if (!overrides || !fixes || typeof fixes !== 'object' || Array.isArray(fixes)) return 0;
+  overrides.artists = overrides.artists || {};
+  var n = 0;
+  Object.keys(fixes).forEach(function(raw) {
+    var r = fixes[raw];
+    if (!r || typeof r !== 'object') return;
+    var src = r.l && typeof r.l === 'object' ? r.l : {}, links = {};
+    Object.keys(src).forEach(function(k) {
+      var u = String(src[k] || '');
+      if (ARTIST_FIX_KINDS_[k] === 1 && /^https:\/\/\S+$/i.test(u) && u.length <= 400) links[k] = u;
+    });
+    var clear = r.x === true;
+    if (!clear && !Object.keys(links).length) return;
+    var key = artistCacheKey(String(raw));
+    if (!key) return;
+    var ov = overrides.artists[key] || { tags: [], genre: '', links: {}, clearLinks: false };
+    var merged = {};
+    Object.keys(ov.links || {}).forEach(function(k) { merged[k] = ov.links[k]; });
+    Object.keys(links).forEach(function(k) { merged[k] = links[k]; });
+    overrides.artists[key] = { tags: ov.tags || [], genre: ov.genre || '', links: merged, clearLinks: !!ov.clearLinks || clear };
+    n++;
+  });
+  return n;
+}
+
+// v2.57: a lookup match that nothing confirms. The 2026-12-20 audit found ~91
+// artists whose only links were MusicBrainz / Discogs / Last.fm, with no tags
+// and no Spotify: mostly 19hz DJs given an unrelated same-name US act ("Stiff",
+// "moth") and sports teams. Their links are held back from the artist page and
+// the MBID goes out as `mw`, which the page offers as an unconfirmed match (one
+// tap in "Fix links" confirms it). Tags, or any other kind of link (Spotify,
+// Bandcamp, Instagram, a website), make the match count. The cache is unchanged.
+var WEAK_LINK_KINDS_ = { musicbrainz: 1, discogs: 1, lastfm: 1 };
+function weakLookupLinks_(entry) {
+  if (!entry || (entry.tags && entry.tags.length)) return false;
+  var l = entry.links && typeof entry.links === 'object' ? entry.links : {};
+  var kinds = Object.keys(l).filter(function(k) { return l[k]; });
+  return kinds.length > 0 && kinds.every(function(k) { return WEAK_LINK_KINDS_[k] === 1; });
+}
+function mbIdFromUrl_(u) {
+  var m = String(u || '').match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+  return m ? m[1].toLowerCase() : '';
+}
