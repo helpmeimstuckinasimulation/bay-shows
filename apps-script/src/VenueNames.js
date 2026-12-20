@@ -99,17 +99,45 @@ function venueNamesOff_() {
   catch (e) { return false; }
 }
 
+// v2.61: "Deluxe, 1511 Haight Street" -> "Deluxe". The List (foopee) often
+// writes a one-off venue as "Name, <street address>"; the address is already
+// on the show (addr / map pin), so the card only needs the name. The part
+// before the first comma that is followed by a street number, when it has a
+// letter in it. Pure addresses ("125 Quint St") and names with no address are
+// left alone. Only used when the registry has no Display Name for the venue.
+var VENUE_ADDR_SUFFIX_RE_ = /^(.*?[a-z].*?)\s*,\s*\d{1,5}[a-z]?\s+[a-z].*$/i;
+function venueNameWithoutAddress_(v) {
+  var m = String(v || '').match(VENUE_ADDR_SUFFIX_RE_);
+  var name = m ? m[1].trim() : '';
+  return name.length >= 3 && name !== v ? name : null;
+}
+function venuePlaceKey_(ev) {
+  return String((ev && (ev.addr || ev.city)) || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
 // Renames ev.v in place; returns {old name: new name} for the names it changed.
 function applyCanonicalVenueNames_(events, registry) {
   var aliases = {};
   try {
     if (!registry || venueNamesOff_()) return aliases;
     var memo = {};
+    // v2.61: a shortened name must not land on a different place that already
+    // uses it (two "Odd Fellows Hall"s): name -> place keys seen this build.
+    var places = {};
+    (events || []).forEach(function(ev) {
+      if (!ev || !ev.v) return;
+      (places[ev.v] = places[ev.v] || {})[venuePlaceKey_(ev)] = true;
+    });
     (events || []).forEach(function(ev) {
       var v = ev && ev.v;
       if (!v) return;
       if (!Object.prototype.hasOwnProperty.call(memo, v)) memo[v] = canonicalVenueName_(v, registry);
       var to = memo[v];
+      if (!to) {
+        var short = venueNameWithoutAddress_(v);
+        var here = venuePlaceKey_(ev), seen = short && places[short];
+        if (short && (!seen || Object.keys(seen).every(function(k) { return !k || !here || k === here; }))) to = short;
+      }
       if (!to || to === v) return;
       ev.v = to;
       aliases[v] = to;

@@ -1,6 +1,12 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.61 (shorter venue names):
+ *   - "Deluxe, 1511 Haight Street" is listed as "Deluxe" when the registry has
+ *     no Display Name for it (venueNameWithoutAddress_, VenueNames.js). The
+ *     address stays on the show. Not when the short name is already a
+ *     different place in this build. 14 venues on the 12-20 feed.
+ *
  * CHANGES IN v2.60 (Apple Music links):
  *   - backfillMusicBrainz looks up Apple Music after Spotify with the free
  *     iTunes Search API (appleEnrichEntry_, ArtistLookup.js): one exact
@@ -353,7 +359,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.60';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.61';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
