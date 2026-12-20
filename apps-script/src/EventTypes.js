@@ -97,6 +97,15 @@ function screenEventType_(artists, venue, ev) {
   if (acts.length && CLUB_WEEKLY_RE_.test(acts[0])) return 'dj';
   // Every act is a DJ ("LETTUCE ROCK DJs", "DJ Huffy and D Unico"). A live
   // bill with a DJ opener has at least one act that isn't.
-  if (acts.length && acts.every(function (a) { return DJ_ACT_RE_.test(a); })) return 'dj';
+  if (billIsAllDjs_(acts)) return 'dj';
   return null;
+}
+
+// An act named as a DJ ("dj Nate", "LETTUCE ROCK DJs", "DJ Huffy and D Unico").
+function isDjActName_(name) { return DJ_ACT_RE_.test(String(name || '').trim()); }
+
+// True when the bill has acts and every one is a DJ.
+function billIsAllDjs_(artists) {
+  var acts = (artists || []).map(function (a) { return String(a || '').trim(); }).filter(Boolean);
+  return acts.length > 0 && acts.every(isDjActName_);
 }

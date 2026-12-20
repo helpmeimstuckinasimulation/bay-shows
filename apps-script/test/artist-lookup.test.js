@@ -508,3 +508,25 @@ test('Spotify (v2.53): long Retry-After pauses across runs; per-run and daily ca
   fakeFetch(s4, spotifyRoutes(() => ({ code: 200, body: { artists: { items: [] } } })));
   assert.equal(s4.spotifySearchArtist_('Anyone').status, 'none');
 });
+
+test('v2.59: a DJ opener on a band bill does not make it House', () => {
+  const s = setup();
+  const registry = { 'bottom of the hill': { genre: 'Punk/HC', regionOverride: 'SF', location: null, website: null, display: null } };
+  // Real foopee bills from the 2026-12-20 feed that read House.
+  assert.deepEqual(plain(s.inferGenres([], 'Bottom of the Hill', ["Swingin' Utters", 'Western Addiction', 'Seized Up', 'dj Nate'], {}, registry, {}, null)), ['Punk/HC']);
+  assert.deepEqual(plain(s.inferGenres([], 'Bottom of the Hill', ['Man Or Astro-Man?', 'Subsonics', 'dj Fuzz'], {}, registry, {}, null)), ['Punk/HC']);
+  // No venue genre: no genre, rather than a wrong one.
+  assert.deepEqual(plain(s.inferGenres([], 'Somewhere', ['Book Of Love', 'dj Shindog'], {}, {}, {}, null)), []);
+  // Other name keywords on the bill still count.
+  assert.deepEqual(plain(s.inferGenres([], 'Somewhere', ['Marcus Shelby Quartet', 'dj The Singapore Selector'], {}, {}, {}, null)), ['Jazz/Soul']);
+  // Name keywords are whole words.
+  assert.equal(s.classifyByArtistName("Swingin' Utters"), null);
+  assert.equal(s.classifyByArtistName('Patriot'), null);
+  assert.equal(s.classifyByArtistName('The Operators'), null);
+  assert.equal(s.classifyByArtistName('Western Swing Band'), 'Jazz/Soul');
+  assert.equal(s.classifyByArtistName('Bay Area Sinfonietta'), 'Ambient/Classical');
+  assert.equal(s.classifyByArtistName('Hip Hop Night'), 'Hip-Hop/R&B');
+  // All-DJ bills keep the DJ keyword.
+  assert.deepEqual(plain(s.inferGenres([], 'Somewhere', ['DJ Huffy and D Unico'], {}, {}, {}, null)), ['House']);
+  assert.deepEqual(plain(s.inferGenres([], 'Somewhere', ['dj Foodcourt', 'dj Sasquatch Borracho'], {}, {}, {}, null)), ['House']);
+});
