@@ -65,7 +65,21 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.45
+// BAY SHOWS PWA  v19.46
+//
+// Changes vs v19.45 (declutter):
+//   - Show cards keep tickets/info, ☆ and a new "⋯"; map, calendar (.ics and
+//     Google), share, "I have tickets", hide, edit and mark DJ/live moved into
+//     the ⋯ sheet (CardMore), which a long press or right-click on the card also
+//     opens (useCardHold; links and buttons keep their own taps). 🎫 still shows
+//     on the card when set. Artist/venue page show rows use the same ⋯.
+//     CalButton and ShareButton are gone. On touch screens card text can't be
+//     selected (long press opens the sheet instead).
+//   - A subgenre chip that only repeats the genre ("Folk / Americana" + "Folk")
+//     is dropped (sgRepeatsGenre).
+//   - Header: "Mine" only when it has something, "clear filters" only when a
+//     filter is on (headerChips); A–Z removed (♥ Following > Browse all).
+//   - CLUTTER block, clutter.test.js.
 //
 // Changes vs v19.44:
 //   - Artist page: one "▶ <streamer>" Listen button instead of a button per
@@ -324,7 +338,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.45';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.46';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1849,6 +1863,25 @@ const fmtSg = (sg) => {
   return String(sg).trim();
 };
 
+// CLUTTER_BEGIN: less on screen (v19.46; tested by apps-script/test/clutter.test.js)
+// A subgenre chip that only repeats the genre tag ("Folk / Americana" + "Folk")
+// is dropped; one that adds something ("Punk / HC" + "Hardcore") stays.
+function sgRepeatsGenre(sgText, genreLabels) {
+  const words = x => String(x || '').toLowerCase().split(/[^a-z0-9&-]+/).filter(Boolean);
+  const have = new Set((genreLabels || []).flatMap(words));
+  const parts = String(sgText || '').split(',').map(x => x.trim()).filter(Boolean);
+  return parts.length > 0 && parts.every(x => words(x).every(w => have.has(w)));
+}
+// Header chips: "Mine" only when there is something in it (or it is open);
+// "clear filters" only when something is filtered.
+function headerChips({ signedIn, myChangeCount, myChangesView, secondaryCount, searchQuery, headerRegion }) {
+  return {
+    mine: !!signedIn && (myChangeCount > 0 || !!myChangesView),
+    clear: secondaryCount > 0 || !!searchQuery || (headerRegion && headerRegion !== 'all') || !!myChangesView,
+  };
+}
+// CLUTTER_END
+
 // SEARCH_BEGIN: the search box (v19.18; tested by apps-script/test/search.test.js)
 // Every word typed must appear somewhere in the show (artists, venue, title,
 // subgenre tags, main genre, city, region), in any order. Case, accents and
@@ -2850,52 +2883,8 @@ function downloadIcsLocally(e, tm) {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60 * 1000);
 }
-function CalButton({ event }) {
-  const [sheet, setSheet] = useState(false);
-  const hold = useRef(null);
-  const held = useRef(false);
-  const tm = eventTimings(event);
-  const cancelHold = () => { if (hold.current) { clearTimeout(hold.current.t); hold.current = null; } };
-  const openSheet = () => { held.current = true; cancelHold(); setSheet(true); try { navigator.vibrate && navigator.vibrate(10); } catch (_) {} };
-  const onIcsClick = ev => {
-    ev.stopPropagation();
-    if (held.current) { ev.preventDefault(); held.current = false; return; }
-    setSheet(false);
-    countUse('cal');
-    if (navigator.onLine === false) { ev.preventDefault(); downloadIcsLocally(event, tm); }
-  };
-  const item = { display: 'block', width: '100%', textAlign: 'left', padding: '14px 12px', fontSize: '14px', color: 'var(--text)', borderBottom: '1px solid var(--border2)' };
-  return React.createElement(React.Fragment, null,
-    React.createElement("a", {
-      href: icsHref(event, tm),
-      style: { ...S.actionBtn, WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' },
-      title: 'Add to calendar (hold for Google Calendar)',
-      onPointerDown: ev => {
-        held.current = false;
-        if (ev.button !== undefined && ev.button !== 0) return;
-        hold.current = { x: ev.clientX, y: ev.clientY, t: setTimeout(openSheet, CAL_HOLD_MS) };
-      },
-      onPointerMove: ev => { const h = hold.current; if (h && Math.hypot(ev.clientX - h.x, ev.clientY - h.y) > 10) cancelHold(); },
-      onPointerUp: cancelHold, onPointerCancel: cancelHold, onPointerLeave: cancelHold,
-      onContextMenu: ev => { ev.preventDefault(); ev.stopPropagation(); openSheet(); },
-      onClick: onIcsClick,
-    }, "📅"),
-    sheet && ReactDOM.createPortal(
-      React.createElement("div", {
-        style: { position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.45)' },
-        onClick: ev => { ev.stopPropagation(); held.current = false; setSheet(false); },
-      },
-        React.createElement("div", { style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
-          React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)', padding: '8px 12px', letterSpacing: '0.04em' } }, calTitle(event)),
-          React.createElement("a", { href: icsHref(event, tm), style: item, onClick: ev => { held.current = false; onIcsClick(ev); } }, "📅  Calendar app (.ics)"),
-          React.createElement("a", { href: gcalUrl(event, tm), target: '_blank', rel: 'noopener', style: item, onClick: ev => { ev.stopPropagation(); setSheet(false); countUse('cal'); } }, "Google Calendar ↗"),
-          React.createElement("button", { style: { ...item, color: 'var(--text3)', borderBottom: 'none' }, onClick: ev => { ev.stopPropagation(); held.current = false; setSheet(false); } }, "Cancel")
-        )
-      ),
-      document.body
-    )
-  );
-}
+// v19.46: the 📅 button (tap = .ics, hold = Google Calendar) became two rows
+// of the card's ⋯ sheet (CardMore).
 
 // ── Share a show (v19.20) ────────────────────────────────────────
 // Phones/tablets: the system share sheet (Messages, WhatsApp, Copy, ...).
@@ -2921,33 +2910,92 @@ const SHARE_ICON = React.createElement("svg", {
   React.createElement("circle", { cx: 18, cy: 19, r: 3 }),
   React.createElement("path", { d: 'M8.6 13.5l6.8 4M15.4 6.5l-6.8 4' })
 );
-function ShareButton({ event }) {
-  const [note, setNote] = useState('');
-  const timer = useRef(null);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  if (!canShareEvent(event)) return null;
-  const flash = msg => { setNote(msg); clearTimeout(timer.current); timer.current = setTimeout(() => setNote(''), 2000); };
-  const onClick = async ev => {
-    ev.stopPropagation();
-    const tm = eventTimings(event);
-    const url = shareUrl(event, tm, WORKER_BASE);
-    countUse('share');
-    const touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-    if (touch && navigator.share) {
-      try { await navigator.share({ title: calTitle(event), text: shareText(event, tm), url }); return; }
-      catch (err) { if (err && err.name === 'AbortError') return; }
-    }
-    flash((await copyText(url)) ? 'copied' : 'failed');
-  };
-  // v19.21: an icon instead of the word (narrower). Three linked nodes, not
-  // the header's ↑ (Share / Subscribe), so the two don't read as the same thing.
-  const ok = note === 'copied';
-  return React.createElement("button", {
-    style: { ...S.actionBtn, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minWidth: '24px', ...(note ? { color: ok ? 'var(--accent)' : 'var(--red)' } : null) },
-    title: note ? (ok ? 'Link copied' : 'Could not copy the link') : 'Share this show',
-    'aria-label': note ? (ok ? 'Link copied' : 'Could not copy the link') : 'Share this show', onClick,
-  }, note ? (ok ? '✓' : '!') : SHARE_ICON);
+// v19.46: sharing moved into the card's ⋯ sheet (CardMore, shareEventNow).
+
+// v19.46: a show's less-used actions (map, calendar, share, have tickets,
+// hide, edit, DJ/live) in one sheet, opened by "⋯" or a long press on the
+// card, so a card shows only tickets, ☆ and ⋯ (and 🎫 when set).
+async function shareEventNow(event) {
+  const tm = eventTimings(event);
+  const url = shareUrl(event, tm, WORKER_BASE);
+  countUse('share');
+  const touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+  if (touch && navigator.share) {
+    try { await navigator.share({ title: calTitle(event), text: shareText(event, tm), url }); return 'shared'; }
+    catch (err) { if (err && err.name === 'AbortError') return 'cancel'; }
+  }
+  return (await copyText(url)) ? 'copied' : 'failed';
 }
+function CardMore({ event, opener, hasTicket, onToggleTicket, onHide, onEdit, isDJ, onToggleDJ }) {
+  const [sheet, setSheet] = useState(false);
+  const [note, setNote] = useState('');
+  if (opener) opener.current = () => { setNote(''); setSheet(true); try { navigator.vibrate && navigator.vibrate(10); } catch (_) {} };
+  const close = () => { setSheet(false); setNote(''); };
+  const tm = eventTimings(event);
+  const item = { display: 'block', width: '100%', textAlign: 'left', padding: '14px 12px', fontSize: '14px', color: 'var(--text)', borderBottom: '1px solid var(--border2)', textDecoration: 'none', cursor: 'pointer' };
+  const act = fn => ev => { ev.stopPropagation(); fn(); close(); };
+  const djToggle = isDJ ? 'live' : (event.s === '19hz' || event.dj === true || EB_DJ_SOURCES.has(event.s || '')) ? 'dj' : null;
+  return React.createElement(React.Fragment, null,
+    React.createElement("button", {
+      style: { ...S.actionBtn, minWidth: '28px', letterSpacing: '1px' },
+      title: 'More: map, calendar, share, hide…', 'aria-label': 'More actions',
+      onClick: ev => { ev.stopPropagation(); opener && opener.current ? opener.current() : setSheet(true); },
+    }, "⋯"),
+    sheet && ReactDOM.createPortal(
+      React.createElement("div", {
+        style: { position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.45)' },
+        onClick: ev => { ev.stopPropagation(); close(); },
+      },
+        React.createElement("div", { style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
+          React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)', padding: '8px 12px', letterSpacing: '0.04em' } }, calTitle(event)),
+          event.maps_url && React.createElement("a", { href: event.maps_url, target: '_blank', rel: 'noopener', style: item, onClick: ev => { ev.stopPropagation(); close(); } }, "📍  Map"),
+          React.createElement("a", {
+            href: icsHref(event, tm), style: item,
+            onClick: ev => { ev.stopPropagation(); countUse('cal'); if (navigator.onLine === false) { ev.preventDefault(); downloadIcsLocally(event, tm); } close(); },
+          }, "📅  Add to calendar"),
+          React.createElement("a", { href: gcalUrl(event, tm), target: '_blank', rel: 'noopener', style: item, onClick: ev => { ev.stopPropagation(); countUse('cal'); close(); } }, "📅  Google Calendar"),
+          canShareEvent(event) && React.createElement("button", {
+            style: item,
+            onClick: async ev => {
+              ev.stopPropagation();
+              const r = await shareEventNow(event);
+              if (r === 'copied' || r === 'failed') { setNote(r === 'copied' ? 'Link copied' : 'Could not copy the link'); setTimeout(close, 1200); }
+              else close();
+            },
+          }, note ? '✓  ' + note : React.createElement("span", { style: { display: 'inline-flex', alignItems: 'center', gap: '10px' } }, SHARE_ICON, "Share")),
+          onToggleTicket && React.createElement("button", { style: item, onClick: act(() => onToggleTicket(event.id)) }, hasTicket ? "🎫  I have tickets ✓ (tap to clear)" : "🎟  I have tickets"),
+          onHide && React.createElement("button", { style: item, onClick: act(() => onHide(event.id)) }, "✕  Hide this show"),
+          onEdit && React.createElement("button", { style: item, onClick: act(() => onEdit(event)) }, "✎  Edit this show"),
+          onToggleDJ && djToggle && React.createElement("button", { style: item, onClick: act(() => onToggleDJ(event.id, djToggle)) }, djToggle === 'live' ? "Mark as a live show" : "Mark as a DJ / club night"),
+          React.createElement("button", { style: { ...item, color: 'var(--text3)', borderBottom: 'none' }, onClick: ev => { ev.stopPropagation(); close(); } }, "Cancel")
+        )
+      ),
+      document.body
+    )
+  );
+}
+// Long press (or right-click) on a card's empty space or text opens its ⋯ sheet.
+// Links and buttons keep their own taps. Returns props for the card element.
+function useCardHold(openerRef) {
+  const hold = useRef(null);
+  const held = useRef(false);
+  const skip = ev => !!(ev.target && ev.target.closest && ev.target.closest('a,button,input,select,textarea,label'));
+  const cancel = () => { if (hold.current) { clearTimeout(hold.current.t); hold.current = null; } };
+  const open = () => { held.current = true; cancel(); openerRef.current && openerRef.current(); };
+  return {
+    onPointerDown: ev => {
+      held.current = false;
+      if ((ev.button !== undefined && ev.button !== 0) || skip(ev)) return;
+      hold.current = { x: ev.clientX, y: ev.clientY, t: setTimeout(open, CAL_HOLD_MS) };
+    },
+    onPointerMove: ev => { const h = hold.current; if (h && Math.hypot(ev.clientX - h.x, ev.clientY - h.y) > 10) cancel(); },
+    onPointerUp: cancel, onPointerCancel: cancel, onPointerLeave: cancel,
+    onContextMenu: ev => { if (skip(ev)) return; ev.preventDefault(); open(); },
+    // The tap that ends a long press must not also open an artist or venue.
+    onClickCapture: ev => { if (held.current) { ev.stopPropagation(); ev.preventDefault(); held.current = false; } },
+  };
+}
+const COARSE_POINTER = !!(typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
 
 // A show opened from a shared link (?show=<id>), on top of whatever tab and
 // filters are active, so a hidden, muted or filtered-out show still appears.
@@ -3029,6 +3077,8 @@ function EtBadge({ et }) {
 
 // ── EventCard ─────────────────────────────────────────────────────
 function EventCard({ event, fm, showHidden, onUnhide, onUnmute, tags, tickets, hidden, djOverrides, tagIndex, newSince, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit, driveUser, showEtBadge }) {
+  const moreRef = useRef(null);
+  const holdProps = useCardHold(moreRef);
   const tagged = isTagged(event, tags, tagIndex);
   const hasTicket = tickets && tickets[event.id];
   const isHidden = hidden && hidden[event.id];
@@ -3054,7 +3104,8 @@ function EventCard({ event, fm, showHidden, onUnhide, onUnmute, tags, tickets, h
     })
     .map(gRaw => ({ key: resolveGenre(gRaw), ...GENRES[resolveGenre(gRaw)] }))
     .filter((item, idx, arr) => arr.findIndex(x => x.key === item.key) === idx);
-  const sgText = fmtSg(event.sg);
+  const sgRaw = fmtSg(event.sg);
+  const sgText = sgRepeatsGenre(sgRaw, genreBadges.map(g => g.label)) ? '' : sgRaw;
 
   const venueTimeParts = (() => {
     const { startMins, endMins, doorsMins, showMins, endExplicit, hasTime } = eventTimings(event);
@@ -3078,7 +3129,9 @@ function EventCard({ event, fm, showHidden, onUnhide, onUnmute, tags, tickets, h
 
   return React.createElement("div", {
     className: dimmed ? 'card-hover card-dim' : 'card-hover',
+    ...holdProps,
     style: { ...S.card, position: 'relative',
+             ...(COARSE_POINTER ? { WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' } : null),
              ...(newEvent && !dimmed ? { boxShadow: 'inset 3px 0 0 var(--accent)', background: 'linear-gradient(90deg, #e8ff4714, transparent 45%)' } : null) },
   },
     dimmed && React.createElement("div", { className: 'dim-keep', style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', fontSize: '9px', color: 'var(--text2)', letterSpacing: '0.05em' }, onClick: e => e.stopPropagation() },
@@ -3158,27 +3211,9 @@ function EventCard({ event, fm, showHidden, onUnhide, onUnmute, tags, tickets, h
       ),
       React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '4px', flex: '0 0 auto', flexWrap: 'wrap', justifyContent: 'flex-end' } },
         React.createElement(EventLinks, { event: event }),
-        event.maps_url && React.createElement("a", { href: event.maps_url, target: "_blank", rel: "noopener", style: S.actionBtn }, "map ↗"),
-        React.createElement(CalButton, { event: event }),
-        React.createElement(ShareButton, { event: event }),
-        React.createElement("button", { style: S.tagBtn(!!tagged), onClick: () => onToggleTag(event.id) }, tagged ? '★' : '☆'),
-        React.createElement("button", { style: S.ticketBtn(!!hasTicket), onClick: () => onToggleTicket(event.id) }, hasTicket ? '🎫' : '🎟'),
-        React.createElement("button", { style: S.hideBtn, title: "Hide this event", onClick: () => onHide(event.id) }, "✕"),
-        driveUser && onEdit && React.createElement("button", {
-          style: { ...S.actionBtn, fontSize: '11px', color: 'var(--text3)', padding: '2px 6px' },
-          title: "Edit this event",
-          onClick: () => onEdit(event)
-        }, "✎"),
-        isDJ && React.createElement("button", {
-          style: { ...S.actionBtn, fontSize: '9px', color: 'var(--text3)' },
-          title: 'Mark as live event',
-          onClick: () => onToggleDJ(event.id, 'live')
-        }, "mark live"),
-        !isDJ && (event.s === '19hz' || event.dj === true || EB_DJ_SOURCES.has(event.s || '')) && React.createElement("button", {
-          style: { ...S.actionBtn, fontSize: '9px', color: 'var(--text3)' },
-          title: 'Mark as DJ/club event',
-          onClick: () => onToggleDJ(event.id, 'dj')
-        }, "mark DJ")
+        React.createElement("button", { style: S.tagBtn(!!tagged), onClick: () => onToggleTag(event.id), title: tagged ? 'Starred' : 'Star this show' }, tagged ? '★' : '☆'),
+        hasTicket && React.createElement("button", { style: S.ticketBtn(true), title: 'You have tickets (tap to clear)', onClick: () => onToggleTicket(event.id) }, '🎫'),
+        React.createElement(CardMore, { event, opener: moreRef, hasTicket: !!hasTicket, onToggleTicket, onHide, onEdit: driveUser && onEdit ? onEdit : null, isDJ, onToggleDJ })
       )
     ),
     event.n && React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', marginTop: '2px', lineHeight: 1.4 } }, event.n)
@@ -3885,7 +3920,8 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
           .filter(gRaw => gRaw && typeof gRaw === 'string' && gRaw.trim() && (() => { const k = resolveGenre(gRaw); return k !== 'other' && GENRE_KEYS_SET.has(k); })())
           .map(gRaw => ({ key: resolveGenre(gRaw), ...GENRES[resolveGenre(gRaw)] }))
           .filter((item, idx, arr) => arr.findIndex(x => x.key === item.key) === idx);
-        const sgText = fmtSg(src.sg);
+        const sgRaw = fmtSg(src.sg);
+        const sgText = sgRepeatsGenre(sgRaw, genreBadges.map(g => g.label)) ? '' : sgRaw;
         if (!genreBadges.length && !sgText) return null;
         return React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '10px' } },
           genreBadges.map((g, gi) => React.createElement("span", { key: gi, style: S.tag(g.color) }, g.label)),
@@ -3979,11 +4015,9 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
               ),
               React.createElement("div", { style: { display: 'flex', gap: '4px', alignItems: 'center', flex: '0 0 auto', flexWrap: 'wrap' } },
                 (e.lk || (e.links && Object.keys(e.links).length > 0)) && React.createElement(EventLinks, { event: e }),
-                e.maps_url && React.createElement("a", { href: e.maps_url, target: '_blank', rel: 'noopener', style: S.actionBtn }, "map ↗"),
-                React.createElement(CalButton, { event: e }),
                 React.createElement("button", { style: S.tagBtn(!!tagged), onClick: () => onToggleTag && onToggleTag(e.id) }, tagged ? '★' : '☆'),
-                React.createElement("button", { style: S.ticketBtn(!!hasTicket), onClick: () => onToggleTicket && onToggleTicket(e.id) }, hasTicket ? '🎫' : '🎟'),
-                React.createElement("button", { style: S.hideBtn, title: "Hide this event", onClick: () => { onHide && onHide(e.id); } }, "✕")
+                hasTicket && React.createElement("button", { style: S.ticketBtn(true), title: 'You have tickets (tap to clear)', onClick: () => onToggleTicket && onToggleTicket(e.id) }, '🎫'),
+                React.createElement(CardMore, { event: e, hasTicket: !!hasTicket, onToggleTicket, onHide })
               )
             ),
             React.createElement("div", null,
@@ -4074,11 +4108,9 @@ function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSet
             ),
             React.createElement("div", { style: { display: 'flex', gap: '4px', alignItems: 'center', flex: '0 0 auto', flexWrap: 'wrap' } },
               (e.lk || (e.links && Object.keys(e.links).length > 0)) && React.createElement(EventLinks, { event: e }),
-              e.maps_url && React.createElement("a", { href: e.maps_url, target: '_blank', rel: 'noopener', style: S.actionBtn }, "map ↗"),
-              React.createElement(CalButton, { event: e }),
               React.createElement("button", { style: S.tagBtn(!!tagged), onClick: () => onToggleTag && onToggleTag(e.id) }, tagged ? '★' : '☆'),
-              React.createElement("button", { style: S.ticketBtn(!!hasTicket), onClick: () => onToggleTicket && onToggleTicket(e.id) }, hasTicket ? '🎫' : '🎟'),
-              React.createElement("button", { style: S.hideBtn, title: "Hide this event", onClick: () => { onHide && onHide(e.id); } }, "✕")
+              hasTicket && React.createElement("button", { style: S.ticketBtn(true), title: 'You have tickets (tap to clear)', onClick: () => onToggleTicket && onToggleTicket(e.id) }, '🎫'),
+              React.createElement(CardMore, { event: e, hasTicket: !!hasTicket, onToggleTicket, onHide })
             )
           ),
           React.createElement("div", { style: { display: 'flex', flexWrap: 'wrap', gap: '4px', alignItems: 'center' } },
@@ -6450,6 +6482,7 @@ function App() {
     prefs.regions && prefs.regions.length > 0,
     prefs.followingOnly,
   ].filter(Boolean).length;
+  const hdrChips = headerChips({ signedIn: !!driveUser, myChangeCount, myChangesView, secondaryCount: activeSecondaryCount, searchQuery, headerRegion });
 
   const subtitleText = useMemo(() => {
     if (loading) return 'loading…';
@@ -6556,7 +6589,7 @@ function App() {
       ),
       React.createElement("div", { style: { display: 'flex', gap: '8px', marginTop: '8px', alignItems: 'center' } },
         React.createElement("div", { style: S.sectionToggle },
-          driveUser && React.createElement("button", {
+          hdrChips.mine && React.createElement("button", {
             key: 'mychanges',
             style: { ...S.sectionBtn(myChangesView), borderRight: 'none' },
             onClick: () => setMyChangesView(v => !v)
@@ -6568,13 +6601,9 @@ function App() {
           title: 'Artists and venues you follow or have set to Not following',
           onClick: () => setShowFollows(true)
         }, `♥ Following${(() => { const n = Object.values(follows).filter(r => r && r.s === 'f').length; return n ? ` (${n})` : ''; })()}`),
-        React.createElement("button", {
-          style: { ...S.actionBtn, fontSize: '10px', whiteSpace: 'nowrap' },
-          title: 'Every artist and venue with upcoming shows, by number of shows',
-          onClick: () => setShowBrowse(true)
-        }, "A–Z"),
-        React.createElement("button", {
-          style: { ...S.actionBtn, fontSize: '9px', color: activeSecondaryCount > 0 || searchQuery || headerRegion !== 'all' ? 'var(--accent)' : 'var(--text3)' },
+        // v19.46: A–Z lives in ♥ Following ("Browse all artists and venues").
+        hdrChips.clear && React.createElement("button", {
+          style: { ...S.actionBtn, fontSize: '9px', color: 'var(--accent)' },
           onClick: () => { savePrefs({ ...PREFS_DEFAULTS, mutedMode: prefs.mutedMode }); setSearchQuery(''); setMyChangesView(false); setHeaderRegion('all'); }
         }, "clear filters"),
         React.createElement("button", {
