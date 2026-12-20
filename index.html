@@ -65,7 +65,7 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.46
+// BAY SHOWS PWA  v19.47
 //
 // Changes vs v19.45 (declutter):
 //   - Show cards keep tickets/info, ☆ and a new "⋯"; map, calendar (.ics and
@@ -338,7 +338,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.46';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.47';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1872,6 +1872,37 @@ function sgRepeatsGenre(sgText, genreLabels) {
   const parts = String(sgText || '').split(',').map(x => x.trim()).filter(Boolean);
   return parts.length > 0 && parts.every(x => words(x).every(w => have.has(w)));
 }
+// v19.47 (Darin): a show's tags are its subgenres when it has any; the
+// genre chip only shows for a genre with no subgenre of its own ("Metal" +
+// "Black Metal" -> "Black Metal"). Each subgenre takes its genre's colour
+// (matched against the taxonomy, else the first genre). Genre filters still
+// use e.g. A subgenre that only repeats its genre ("Folk") counts as none.
+// max caps the subgenre chips (a card shows 3, then "+N").
+function genreChips(badges, sg, max) {
+  const words = x => String(x || '').toLowerCase().split(/[^a-z0-9&-]+/).filter(Boolean);
+  const norm = x => words(x).join(' ');
+  const list = (Array.isArray(sg) ? sg : String(sg || '').split(','))
+    .map(x => String(x || '').trim()).filter(Boolean)
+    .filter((x, i, a) => a.findIndex(y => norm(y) === norm(x)) === i);
+  const allGenreWords = new Set((badges || []).flatMap(b => words(b.label)));
+  const subs = list.filter(x => !words(x).every(w => allGenreWords.has(w)));
+  const owner = x => {
+    const n = norm(x);
+    const hit = (badges || []).find(b => (SUBGENRES_BY_TOP[b.key] || []).some(t => norm(t) === n));
+    return hit || (badges || [])[0] || null;
+  };
+  const chips = [];
+  const covered = new Set();
+  const cap = max > 0 ? max : Infinity;
+  subs.forEach((x, i) => {
+    const b = owner(x);
+    if (b) covered.add(b.key);
+    if (i < cap) chips.push({ label: x, color: b ? b.color : '#888899', sub: true });
+  });
+  if (subs.length > cap) chips.push({ label: '+' + (subs.length - cap), color: '#888899', sub: true, more: true });
+  const genres = (badges || []).filter(b => !covered.has(b.key)).map(b => ({ label: b.label, color: b.color, sub: false }));
+  return genres.concat(chips);
+}
 // Header chips: "Mine" only when there is something in it (or it is open);
 // "clear filters" only when something is filtered.
 function headerChips({ signedIn, myChangeCount, myChangesView, secondaryCount, searchQuery, headerRegion }) {
@@ -3104,8 +3135,6 @@ function EventCard({ event, fm, showHidden, onUnhide, onUnmute, tags, tickets, h
     })
     .map(gRaw => ({ key: resolveGenre(gRaw), ...GENRES[resolveGenre(gRaw)] }))
     .filter((item, idx, arr) => arr.findIndex(x => x.key === item.key) === idx);
-  const sgRaw = fmtSg(event.sg);
-  const sgText = sgRepeatsGenre(sgRaw, genreBadges.map(g => g.label)) ? '' : sgRaw;
 
   const venueTimeParts = (() => {
     const { startMins, endMins, doorsMins, showMins, endExplicit, hasTime } = eventTimings(event);
@@ -3159,10 +3188,9 @@ function EventCard({ event, fm, showHidden, onUnhide, onUnmute, tags, tickets, h
         showEtBadge && event.et && OTHER_ET_TYPES.has(event.et) &&
           React.createElement(EtBadge, { et: event.et }),
         // Only show music genre badges for non-other events
-        !OTHER_ET_TYPES.has(event.et) && genreBadges.map((g, gi) =>
+        !OTHER_ET_TYPES.has(event.et) && genreChips(genreBadges, event.sg, 3).map((g, gi) =>
           React.createElement("span", { key: `g${gi}`, style: inlineBadge(g.color) }, g.label)
         ),
-        !OTHER_ET_TYPES.has(event.et) && sgText && React.createElement("span", { style: inlineBadge('#888899') }, sgText),
         newEvent && React.createElement("span", { style: inlineBadge('#e8ff47') }, "NEW"),
         isDJ && React.createElement("span", { style: inlineBadge('#5b6cff') }, "DJ"),
         event.rec && React.createElement("span", { style: inlineBadge('#888855') }, "recurring"),
@@ -3920,12 +3948,10 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
           .filter(gRaw => gRaw && typeof gRaw === 'string' && gRaw.trim() && (() => { const k = resolveGenre(gRaw); return k !== 'other' && GENRE_KEYS_SET.has(k); })())
           .map(gRaw => ({ key: resolveGenre(gRaw), ...GENRES[resolveGenre(gRaw)] }))
           .filter((item, idx, arr) => arr.findIndex(x => x.key === item.key) === idx);
-        const sgRaw = fmtSg(src.sg);
-        const sgText = sgRepeatsGenre(sgRaw, genreBadges.map(g => g.label)) ? '' : sgRaw;
-        if (!genreBadges.length && !sgText) return null;
+        const chips = genreChips(genreBadges, src.sg, 0);
+        if (!chips.length) return null;
         return React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '10px' } },
-          genreBadges.map((g, gi) => React.createElement("span", { key: gi, style: S.tag(g.color) }, g.label)),
-          sgText && React.createElement("span", { style: { ...S.tag('#888899'), fontSize: '9px' } }, sgText)
+          chips.map((g, gi) => React.createElement("span", { key: gi, style: S.tag(g.color) }, g.label))
         );
       })(),
       // v19.45: one Listen button (preferred streamer, ▾ for the rest) plus
@@ -4130,11 +4156,7 @@ function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSet
                 .filter(gRaw => gRaw && typeof gRaw === 'string' && gRaw.trim() && (() => { const k = resolveGenre(gRaw); return k !== 'other' && GENRE_KEYS_SET.has(k); })())
                 .map(gRaw => ({ key: resolveGenre(gRaw), ...GENRES[resolveGenre(gRaw)] }))
                 .filter((item, idx, arr) => arr.findIndex(x => x.key === item.key) === idx);
-              const sgText = fmtSg(e.sg);
-              return [
-                ...genreBadges.map((g, gi) => React.createElement("span", { key: `g${gi}`, style: { ...S.tag(g.color), fontSize: '9px' } }, g.label)),
-                sgText ? React.createElement("span", { key: 'sg', style: { ...S.tag('#888899'), fontSize: '9px' } }, sgText) : null
-              ].filter(Boolean);
+              return genreChips(genreBadges, e.sg, 3).map((g, gi) => React.createElement("span", { key: `g${gi}`, style: { ...S.tag(g.color), fontSize: '9px' } }, g.label));
             })()
           )
         );
