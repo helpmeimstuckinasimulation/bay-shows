@@ -377,6 +377,87 @@ function spotifyEnrichEntry_(entry, name, today) {
   return true;
 }
 
+// ── Apple Music (v2.58) ──────────────────────────────────────────────────────
+// Free iTunes Search API (no key): GET itunes.apple.com/search?entity=
+// musicArtist&country=US. Same rule as Spotify: the one artist whose name
+// matches exactly (artistMatchKey_), else nothing. Apple asks for about 20
+// calls a minute, so searches are 3.2 s apart, 25 per run, 250 per Pacific day
+// (APPLE_DAY_COUNT). A 403/429 stops Apple for the run. The cache stores only
+// the artist URL (music.apple.com/us/artist/<id>) and the date checked (amAt).
+// Script Property APPLE_LOOKUP_OFF = 1 turns it off.
+var APPLE_SEARCH_URL_ = 'https://itunes.apple.com/search';
+var APPLE_RECHECK_DAYS = 30;
+var APPLE_GAP_MS = 3200;
+var APPLE_MAX_PER_RUN = 25;
+var APPLE_MAX_PER_DAY = 250;
+var appleState_ = { stopped: false, stopReason: '', runCount: 0, lastAt: 0 };
+
+function appleStop_(reason) {
+  if (!appleState_.stopped) Logger.log('Apple Music lookups stopped for this run: ' + reason);
+  appleState_.stopped = true;
+  appleState_.stopReason = reason;
+}
+function appleDayCount_(add) {
+  var props = PropertiesService.getScriptProperties();
+  var day = Utilities.formatDate(new Date(), 'America/Los_Angeles', 'yyyy-MM-dd');
+  var cur = {};
+  try { cur = JSON.parse(props.getProperty('APPLE_DAY_COUNT') || '{}') || {}; } catch (e) {}
+  var n = cur.day === day ? (cur.n || 0) : 0;
+  if (add) props.setProperty('APPLE_DAY_COUNT', JSON.stringify({ day: day, n: n + add }));
+  return n + (add || 0);
+}
+function appleAvailable_() {
+  if (appleState_.stopped) return false;
+  if (PropertiesService.getScriptProperties().getProperty('APPLE_LOOKUP_OFF')) { appleStop_('APPLE_LOOKUP_OFF is set'); return false; }
+  if (appleState_.runCount >= APPLE_MAX_PER_RUN) { appleStop_(APPLE_MAX_PER_RUN + ' searches this run (cap)'); return false; }
+  if (appleDayCount_(0) >= APPLE_MAX_PER_DAY) { appleStop_(APPLE_MAX_PER_DAY + ' searches today (daily cap)'); return false; }
+  return true;
+}
+function appleArtistUrl_(a) {
+  return a && a.artistId ? 'https://music.apple.com/us/artist/' + a.artistId : null;
+}
+function appleSearchArtist_(name) {
+  if (!appleAvailable_()) return { status: 'stopped' };
+  var qk = artistMatchKey_(name);
+  if (!qk) return { status: 'none' };
+  var url = APPLE_SEARCH_URL_ + '?entity=musicArtist&media=music&country=US&limit=10&term=' + encodeURIComponent(String(name).slice(0, 200));
+  var gap = appleState_.lastAt + APPLE_GAP_MS - Date.now();
+  if (gap > 0) Utilities.sleep(gap);
+  appleState_.lastAt = Date.now();
+  appleState_.runCount++;
+  appleDayCount_(1);
+  var resp;
+  try { resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true }); }
+  catch (e) { Logger.log('Apple Music search failed for "' + name + '": ' + e); return { status: 'error' }; }
+  var code = resp.getResponseCode();
+  if (code === 403 || code === 429) { appleStop_(code + ' from iTunes Search (rate limit)'); return { status: 'stopped' }; }
+  if (code !== 200) { Logger.log('Apple Music search "' + name + '" returned ' + code); return { status: 'error' }; }
+  var results;
+  try { results = (JSON.parse(resp.getContentText()) || {}).results || []; } catch (e) { return { status: 'error' }; }
+  var ids = {};
+  results.forEach(function(a) {
+    if (a && a.wrapperType === 'artist' && a.artistId && artistMatchKey_(a.artistName) === qk) ids[a.artistId] = a;
+  });
+  var uniq = Object.keys(ids);
+  if (!uniq.length) return { status: 'none' };
+  if (uniq.length > 1) return { status: 'ambiguous', n: uniq.length };
+  return { status: 'found', url: appleArtistUrl_(ids[uniq[0]]) };
+}
+// Adds an Apple Music link to a cache entry when it has none and is due a
+// check. Returns true if it made a request. Entries the build holds back as
+// unconfirmed (weakLookupLinks_) are skipped: a same-name guess on top of a
+// guess would look confirmed.
+function appleEnrichEntry_(entry, name, today) {
+  if (!entry || entry.manual || (entry.links && entry.links.apple_music)) return false;
+  if (entry.amAt && entry.amAt > offsetDate(-APPLE_RECHECK_DAYS)) return false;
+  if (looksLikeEventTitle_(name) || weakLookupLinks_(entry)) return false;
+  var r = appleSearchArtist_(name);
+  if (r.status === 'stopped' || r.status === 'error') return r.status === 'error';
+  entry.amAt = today;
+  if (r.status === 'found' && r.url) { entry.links = entry.links || {}; entry.links.apple_music = r.url; }
+  return true;
+}
+
 // ── Genre tags -> top genre ──────────────────────────────────────────────────
 // Tags that are places or listening notes, never genres.
 var GENRE_TAG_STOPLIST_ = {

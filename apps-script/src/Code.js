@@ -1,6 +1,13 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.60 (Apple Music links):
+ *   - backfillMusicBrainz looks up Apple Music after Spotify with the free
+ *     iTunes Search API (appleEnrichEntry_, ArtistLookup.js): one exact
+ *     same-name artist or nothing, 3.2 s apart, 25 per run, 250 per day. 776
+ *     of 3,130 upcoming artists had an Apple link (MusicBrainz only) on 12-20.
+ *     Off: Script Property APPLE_LOOKUP_OFF=1.
+ *
  * CHANGES IN v2.59 (DJ openers no longer set a bill's genre):
  *   - Band bills with a "dj X" support act (mostly foopee) got genre House from
  *     the "dj " name keyword when the headliner had no lookup genre. In the
@@ -346,7 +353,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.59';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.60';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -2247,11 +2254,20 @@ function backfillMusicBrainz() {
       if (spotifyEnrichEntry_(e, allArtists[k], today)) { spTried++; if (e.links && e.links.spotify) spFound++; }
     });
   }
+  // v2.58: Apple Music via the iTunes Search API (no key), after Spotify.
+  var amTried = 0, amFound = 0;
+  Object.keys(allArtists).forEach(function(k) {
+    if (isTitle[k] || spotifyTimeUp() || appleState_.stopped) return;
+    var e = mbCache[k];
+    if (!e) return;
+    if (appleEnrichEntry_(e, allArtists[k], today)) { amTried++; if (e.links && e.links.apple_music) amFound++; }
+  });
   if (timeUp()) Logger.log('backfillMusicBrainz: time limit reached. The next run continues.');
-  Logger.log('backfillMusicBrainz v2.56: ' + done + ' lookups (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm), ' +
+  Logger.log('backfillMusicBrainz v2.60: ' + done + ' lookups (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm), ' +
              relinked + ' relinked, ' + rechecked + ' rechecked (' + replaced + ' replaced), ' + appTagged + ' tagged in the app re-read, ' +
              tagFresh + ' newly tagged (' + tagDue.length + ' untagged due, ' + tagCalls + ' calls), ' + transient + ' MB busy (retry next run), ' +
-             (mbTooBusy_() ? 'MB stopped early (busy), ' : '') + 'Spotify ' + (spotifyOn ? spFound + '/' + spTried + ' found' + (spotifyState_.stopped ? ' (' + spotifyState_.stopReason + ')' : '') : 'off (no key)'));
+             (mbTooBusy_() ? 'MB stopped early (busy), ' : '') + 'Spotify ' + (spotifyOn ? spFound + '/' + spTried + ' found' + (spotifyState_.stopped ? ' (' + spotifyState_.stopReason + ')' : '') : 'off (no key)') +
+             ', Apple Music ' + amFound + '/' + amTried + ' found' + (appleState_.stopped ? ' (' + appleState_.stopReason + ')' : ''));
 
   mbCache = pruneMbCache(mbCache, allArtists);
   saveMbCache(mbCache);

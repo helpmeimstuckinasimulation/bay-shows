@@ -65,7 +65,17 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.44
+// BAY SHOWS PWA  v19.45
+//
+// Changes vs v19.44:
+//   - Artist page: one "▶ <streamer>" Listen button instead of a button per
+//     site. Opens the preferred streamer (prefs.streamer, default Spotify,
+//     synced with prefs) or the next one with a link; "▾" or a long press lists
+//     all of them and sets "Open first". Apple Music links use the US
+//     storefront. Website and Instagram stay; Discogs, MusicBrainz, Last.fm and
+//     the MusicBrainz tools move into the owner's Fix links box (others never
+//     see them). The Spotify desktop-app checkbox moved into the ▾ sheet.
+//     STREAMERS block, streamers.test.js.
 //
 // Changes vs v19.43:
 //   - Text boxes and pickers that were under 16px are now 16px (Fix links paste
@@ -314,7 +324,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.44';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.45';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1081,6 +1091,44 @@ function applyLinkFixes(artistLinks, fixes) {
   return out;
 }
 // LINKFIX_END
+// STREAMERS_BEGIN: listening links on the artist page (v19.45; tested by apps-script/test/streamers.test.js)
+// One "▶ <streamer>" button: the person's preferred streamer (prefs.streamer,
+// synced with the other prefs) when the artist has a link there, else the
+// first one in STREAMERS order that does. "▾" or a long press lists them all.
+const STREAMERS = [
+  { key: 'spotify',     label: 'Spotify',     color: '#1db954' },
+  { key: 'apple_music', label: 'Apple Music', color: '#fa57c1' },
+  { key: 'youtube',     label: 'YouTube',     color: '#ff4444' },
+  { key: 'bandcamp',    label: 'Bandcamp',    color: '#4a8fbb' },
+  { key: 'soundcloud',  label: 'SoundCloud',  color: '#ff5500' },
+];
+const STREAMER_BY_KEY = Object.fromEntries(STREAMERS.map(s => [s.key, s]));
+const DEFAULT_STREAMER = 'spotify';
+// Shown to everyone next to the Listen button.
+const ARTIST_OTHER_LINKS = [
+  { key: 'homepage',  label: 'Website',   color: '#aaaacc' },
+  { key: 'instagram', label: 'Instagram', color: '#c13584' },
+];
+// Lookup plumbing: only in the owner's Fix links box.
+const ARTIST_BACKEND_LINKS = [
+  { key: 'discogs', label: 'Discogs', color: '#8888bb' },
+];
+// Streamers this artist has links for, the preferred one first.
+function pickStreamers(links, preferred) {
+  const l = links || {};
+  const have = STREAMERS.filter(s => typeof l[s.key] === 'string' && l[s.key]).map(s => s.key);
+  const p = STREAMER_BY_KEY[preferred] ? preferred : DEFAULT_STREAMER;
+  return have.includes(p) ? [p, ...have.filter(k => k !== p)] : have;
+}
+// MusicBrainz often links another storefront (music.apple.com/gb/...), which
+// can show "not available in your country": use the US one.
+function appleMusicUrl(u) {
+  return String(u || '').replace(/^https?:\/\/(?:geo\.)?music\.apple\.com\/[a-z]{2}\//i, 'https://music.apple.com/us/');
+}
+function streamerHref(key, url) {
+  return key === 'apple_music' ? appleMusicUrl(url) : url;
+}
+// STREAMERS_END
 // DIRECTORY_BEGIN: browse all artists / all venues with show counts (v19.41; tested by apps-script/test/directory.test.js)
 // Rows are grouped by the same name key that following uses (followNameKey),
 // so a row's Follow / Not following is the record its shows are matched on.
@@ -3652,6 +3700,78 @@ function MbTagPicker({ mbid, defaultTop }) {
 }
 
 // ── Artist Panel ─────────────────────────────────────────────────
+// v19.45: the artist page's one Listen button (STREAMERS block). Tap opens the
+// preferred streamer (or the next one with a link); "▾" or a long press lists
+// every streamer the artist has and sets which one opens first.
+function ListenButton({ links, streamer, onSetStreamer, spotifyApp, onToggleSpotifyApp, coarse }) {
+  const [sheet, setSheet] = useState(false);
+  const hold = useRef(null);
+  const held = useRef(false);
+  const avail = pickStreamers(links, streamer);
+  if (!avail.length) return null;
+  const first = STREAMER_BY_KEY[avail[0]];
+  const cancelHold = () => { if (hold.current) { clearTimeout(hold.current.t); hold.current = null; } };
+  const openSheet = () => { held.current = true; cancelHold(); setSheet(true); try { navigator.vibrate && navigator.vibrate(10); } catch (_) {} };
+  const linkProps = key => key === 'spotify'
+    ? spotifyLinkProps(links.spotify, spotifyApp, coarse)
+    : { href: streamerHref(key, links[key]), target: '_blank', rel: 'noopener' };
+  const box = color => ({ fontSize: '11px', padding: '4px 10px', border: `1px solid ${color}66`, color, background: `${color}14`, textDecoration: 'none', fontWeight: 600 });
+  const item = { display: 'block', width: '100%', textAlign: 'left', padding: '14px 12px', fontSize: '14px', borderBottom: '1px solid var(--border2)', textDecoration: 'none' };
+  return React.createElement(React.Fragment, null,
+    React.createElement("span", { style: { display: 'inline-flex' } },
+      React.createElement("a", {
+        ...linkProps(first.key),
+        style: { ...box(first.color), borderRadius: '3px 0 0 3px', WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' },
+        title: `Listen on ${first.label} (hold for other streamers)`,
+        onPointerDown: ev => {
+          held.current = false;
+          if (ev.button !== undefined && ev.button !== 0) return;
+          hold.current = { x: ev.clientX, y: ev.clientY, t: setTimeout(openSheet, CAL_HOLD_MS) };
+        },
+        onPointerMove: ev => { const h = hold.current; if (h && Math.hypot(ev.clientX - h.x, ev.clientY - h.y) > 10) cancelHold(); },
+        onPointerUp: cancelHold, onPointerCancel: cancelHold, onPointerLeave: cancelHold,
+        onContextMenu: ev => { ev.preventDefault(); openSheet(); },
+        onClick: ev => { if (held.current) { ev.preventDefault(); held.current = false; } },
+      }, `▶ ${first.label}`),
+      React.createElement("button", {
+        onClick: openSheet, 'aria-label': 'Other streamers', title: 'Other streamers',
+        style: { ...box(first.color), borderLeft: 'none', borderRadius: '0 3px 3px 0', padding: '4px 8px', cursor: 'pointer' },
+      }, "▾")
+    ),
+    sheet && ReactDOM.createPortal(
+      React.createElement("div", {
+        style: { position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.45)' },
+        onClick: ev => { ev.stopPropagation(); held.current = false; setSheet(false); },
+      },
+        React.createElement("div", { style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
+          React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)', padding: '8px 12px', letterSpacing: '0.04em' } }, "LISTEN ON"),
+          avail.map(k => React.createElement("a", {
+            key: k, ...linkProps(k), style: { ...item, color: STREAMER_BY_KEY[k].color },
+            onClick: () => { held.current = false; setSheet(false); },
+          }, STREAMER_BY_KEY[k].label + (k === avail[0] ? '  ·  opens first' : ''))),
+          React.createElement("label", { style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '12px', fontSize: '13px', color: 'var(--text2)' } },
+            "Open first:",
+            React.createElement("select", {
+              value: STREAMER_BY_KEY[streamer] ? streamer : DEFAULT_STREAMER,
+              onChange: e => onSetStreamer(e.target.value),
+              style: { ...S.input, width: 'auto', fontSize: '16px', padding: '4px 6px' },
+            }, STREAMERS.map(s => React.createElement("option", { key: s.key, value: s.key }, s.label)))
+          ),
+          links.spotify && !coarse && React.createElement("label", {
+            style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '0 12px 12px', fontSize: '12px', color: 'var(--text3)', cursor: 'pointer' },
+            title: 'This device only. Leave off on a computer without the Spotify app.'
+          },
+            React.createElement("input", { type: 'checkbox', checked: spotifyApp, onChange: onToggleSpotifyApp, style: { accentColor: '#1db954', margin: 0 } }),
+            "Open Spotify links in the desktop app (this device)"
+          ),
+          React.createElement("button", { style: { ...item, color: 'var(--text3)', borderBottom: 'none' }, onClick: ev => { ev.stopPropagation(); held.current = false; setSheet(false); } }, "Close")
+        )
+      ),
+      document.body
+    )
+  );
+}
+
 // v19.42: owner-only "Fix links" box on the artist page (LINKFIX block).
 function LinkFixEditor({ name, links, fix, onSet }) {
   const [text, setText] = useState('');
@@ -3670,7 +3790,7 @@ function LinkFixEditor({ name, links, fix, onSet }) {
   return React.createElement("div", { style: { border: '1px dashed var(--border2)', borderRadius: '4px', padding: '8px', marginBottom: '10px', fontSize: '11px', color: 'var(--text2)' } },
     React.createElement("div", { style: { display: 'flex', gap: '6px', marginBottom: '6px' } },
       React.createElement("input", {
-        type: 'url', value: text, placeholder: 'Paste a link (Spotify, Bandcamp, site…)',
+        type: 'url', value: text, placeholder: 'Paste a Spotify, Bandcamp… link',
         onChange: e => { setText(e.target.value); setErr(''); },
         onKeyDown: e => { if (e.key === 'Enter') add(); },
         style: { flex: 1, minWidth: 0, fontSize: '16px', padding: '4px 6px', background: 'var(--bg2, transparent)', color: 'var(--text)', border: '1px solid var(--border2)', borderRadius: '3px' }
@@ -3708,7 +3828,7 @@ function LinkFixEditor({ name, links, fix, onSet }) {
   );
 }
 
-function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSetLinkFix, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onVenueClick, onBack, onClose }) {
+function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSetLinkFix, streamer, onSetStreamer, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onVenueClick, onBack, onClose }) {
   const artistEvents = events.filter(e =>
     artistArray(e.a).some(a => a.toLowerCase() === artistName.toLowerCase())
   ).sort((a, b) => a.d < b.d ? -1 : 1);
@@ -3730,11 +3850,12 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
   const mbId = mbArtistId(mbLinks.musicbrainz);
   useEffect(() => {
     setMbExisting(undefined);
-    if (!mbId || !mbMissingLinks(mbLinks, []).length) return;
+    // v19.45: the MusicBrainz tools only show in the owner's Fix links box.
+    if (!isOwner || !fixOpen || !mbId || !mbMissingLinks(mbLinks, []).length) return;
     let live = true;
     mbFetchUrlRels(mbId).then(v => { if (live) setMbExisting(v); });
     return () => { live = false; };
-  }, [mbId]);
+  }, [mbId, isOwner, fixOpen]);
 
   useEffect(() => {
     const h = e => { if (e.key === 'Escape') onClose(); };
@@ -3771,20 +3892,27 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
           sgText && React.createElement("span", { style: { ...S.tag('#888899'), fontSize: '9px' } }, sgText)
         );
       })(),
-      React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '8px' } },
-        ...[
-          { key: 'spotify',     label: 'Spotify',     color: '#1db954' },
-          { key: 'bandcamp',    label: 'Bandcamp',    color: '#4a8fbb' },
-          { key: 'homepage',    label: 'Website',     color: '#aaaacc' },
-          { key: 'apple_music', label: 'Apple Music', color: '#fa57c1' },
-          { key: 'youtube',     label: 'YouTube',     color: '#ff4444' },
-          { key: 'soundcloud',  label: 'SoundCloud',  color: '#ff5500' },
-          { key: 'instagram',   label: 'Instagram',   color: '#c13584' },
-          { key: 'discogs',     label: 'Discogs',     color: '#333366' },
-        ].filter(({ key }) => mbLinks[key]).map(({ key, label, color }) =>
+      // v19.45: one Listen button (preferred streamer, ▾ for the rest) plus
+      // Website / Instagram. Discogs, MusicBrainz, Last.fm and the MusicBrainz
+      // tools are lookup plumbing: only in the owner's Fix links box.
+      React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '10px' } },
+        React.createElement(ListenButton, { links: mbLinks, streamer, onSetStreamer: onSetStreamer || (() => {}), spotifyApp, onToggleSpotifyApp: toggleSpotifyApp, coarse }),
+        ...ARTIST_OTHER_LINKS.filter(({ key }) => mbLinks[key]).map(({ key, label, color }) =>
           React.createElement("a", {
-            key,
-            ...(key === 'spotify' ? spotifyLinkProps(mbLinks[key], spotifyApp, coarse) : { href: mbLinks[key], target: '_blank', rel: 'noopener' }),
+            key, href: mbLinks[key], target: '_blank', rel: 'noopener',
+            style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: `1px solid ${color}44`, color, background: `${color}11`, textDecoration: 'none' }
+          }, label + ' ↗')
+        ),
+        isOwner && onSetLinkFix && React.createElement("button", {
+          onClick: () => setFixOpen(o => !o),
+          title: 'Add a link the lookup missed, or hide a wrong match (only you see this)',
+          style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid var(--border2)', color: fixOpen ? 'var(--text)' : 'var(--text2)', background: 'transparent', cursor: 'pointer' }
+        }, (fixOpen ? 'Fix links ▴' : 'Fix links ▾') + (linkFixActive(linkFix) ? ' ✓' : ''))
+      ),
+      fixOpen && isOwner && onSetLinkFix && React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '8px' } },
+        ...ARTIST_BACKEND_LINKS.filter(({ key }) => mbLinks[key]).map(({ key, label, color }) =>
+          React.createElement("a", {
+            key, href: mbLinks[key], target: '_blank', rel: 'noopener',
             style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: `1px solid ${color}44`, color, background: `${color}11`, textDecoration: 'none' }
           }, label + ' ↗')
         ),
@@ -3827,22 +3955,10 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
           href: mbLinks.lastfm || `https://www.last.fm/search/artists?q=${encodeURIComponent(artistName)}`,
           target: '_blank', rel: 'noopener',
           style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid #d5100744', color: '#d51007', background: '#d5100711', textDecoration: 'none' }
-        }, "Last.fm ↗"),
-        isOwner && onSetLinkFix && React.createElement("button", {
-          onClick: () => setFixOpen(o => !o),
-          title: 'Add a link the lookup missed, or hide a wrong match (only you see this)',
-          style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid var(--border2)', color: fixOpen ? 'var(--text)' : 'var(--text2)', background: 'transparent', cursor: 'pointer' }
-        }, (fixOpen ? 'Fix links ▴' : 'Fix links ▾') + (linkFixActive(linkFix) ? ' ✓' : ''))
+        }, "Last.fm ↗")
       ),
       fixOpen && isOwner && onSetLinkFix && React.createElement(LinkFixEditor, { name: artistName, links: mbLinks, fix: linkFix, onSet: onSetLinkFix }),
-      mbPickerOpen && mbId && React.createElement(MbTagPicker, { mbid: mbId, defaultTop: typeof mbLinks.g === 'string' ? resolveGenre(mbLinks.g) : null }),
-      mbLinks.spotify && !coarse && React.createElement("label", {
-        style: { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '10px', color: 'var(--text3)', marginBottom: '8px', cursor: 'pointer' },
-        title: 'This device only. Leave off on a computer without the Spotify app.'
-      },
-        React.createElement("input", { type: 'checkbox', checked: spotifyApp, onChange: toggleSpotifyApp, style: { accentColor: '#1db954', margin: 0 } }),
-        "Open Spotify links in desktop app (this device)"
-      ),
+      fixOpen && mbPickerOpen && mbId && React.createElement(MbTagPicker, { mbid: mbId, defaultTop: typeof mbLinks.g === 'string' ? resolveGenre(mbLinks.g) : null }),
       artistEvents.length > 0 && React.createElement("div", null,
         React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', letterSpacing: '0.1em', marginBottom: '8px' } },
           `UPCOMING SHOWS (${artistEvents.length})`),
@@ -6642,6 +6758,7 @@ function App() {
     artistPanel && React.createElement(ArtistPanel, {
       artistName: artistPanel.name, events: allEvents, artistLinks: shownArtistLinks,
       isOwner: !!(driveUser && lsGet(ADMIN_KEY, false)), linkFixes, onSetLinkFix: changeLinkFix,
+      streamer: prefs.streamer || DEFAULT_STREAMER, onSetStreamer: k => savePrefs({ ...prefs, streamer: k }),
       tags, tickets, tagIndex, follows, onSetFollow: changeFollow,
       onToggleTag: toggleTag, onToggleTicket: toggleTicket, onHide: hideEvent,
       onVenueClick: (vname) => {
