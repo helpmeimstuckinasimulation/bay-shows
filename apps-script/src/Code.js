@@ -1,6 +1,15 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.58 (non-live-music screen, 2026-12-20 audit):
+ *   - DJ nights, ballet, film screenings, ice shows, wrestling and -oke
+ *     karaoke nights from venue scrapers were typed 'live' and listed on Bay
+ *     Shows. screenEventType_ (EventTypes.js) now types them from the ticket
+ *     seller's category (Ticketmaster segment/genre, SeatGeek taxonomy) and
+ *     per-act title rules, so they move to Bay Club ('dj') or Bay Other.
+ *     ~47 of 1,390 Bay Shows events moved on the 12-20 feed, none wrongly.
+ *     Off: Script Property EVENT_SCREEN_OFF=1.
+ *
  * CHANGES IN v2.57 (artist links, 2026-12-20 audit: 62% linked, 54% Spotify):
  *   - Links fixed in the app's artist page (PWA v19.42 "Fix links", owner only)
  *     are read from bay_shows_artist_fixes.json in the owner's Drive and go on
@@ -329,7 +338,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.57';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.58';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1752,6 +1761,9 @@ function inferEventType(rawTitle, artists, venue, ev) {
   // Dance night / dance party → dj
   if (/\bdance\s+(night|party)\b/i.test(tl)) return 'dj';
   if (/\ball\s+vinyl\b/i.test(tl)) return 'dj';
+  // v2.58: ticket-seller category + per-act title screen (EventTypes.js).
+  var screened = screenEventType_(artists, venue, ev);
+  if (screened) return screened;
   return ev._ebIsDJ ? 'dj' : 'live';
 }
 
@@ -3019,7 +3031,7 @@ function sgParseEvent(eventObj,venueConfig){if(!eventObj)return null;var dt=even
 if(TM_GENRE_MAP[top]&&TM_GENRE_MAP[top].sg)sgTag=TM_GENRE_MAP[top].sg.toLowerCase();}
 var isSports = (eventObj.taxonomies && eventObj.taxonomies.length &&
   (eventObj.taxonomies[0].name || '').toLowerCase() === 'sports');
-  return{date:iso,venue:venueConfig.name,maps_url:venueConfig.maps||'',_city: venueConfig.city,meta:timeStr+(price?' · '+price:''),bands:bands,lk:ticketUrl,so:false,_source:venueConfig.source||'seatgeek',_tmSg:sgTag, _isSports: isSports};}
+  return{date:iso,venue:venueConfig.name,maps_url:venueConfig.maps||'',_city: venueConfig.city,meta:timeStr+(price?' · '+price:''),bands:bands,lk:ticketUrl,so:false,_source:venueConfig.source||'seatgeek',_tmSg:sgTag, _isSports: isSports, _sgType: (eventObj.taxonomies && eventObj.taxonomies.length && eventObj.taxonomies[0].name) || eventObj.type || ''};}
 
 // ─── Ticketmaster API ─────────────────────────────────────────────────────────
 function fetchTicketmaster(){if(!TM_API_KEY)return[];var allEvents=[],today=new Date(),startIso=apiWindowStartUtc_(today),future=new Date(today.getTime()+180*86400000),endIso=future.toISOString().substring(0,19)+'Z';TM_VENUES.forEach(function(v){if(!v.id){var id=tmResolveVenueId(v.keyword);if(!id){Logger.log('fetchTicketmaster: no venue ID for "'+v.keyword+'" — skipping');return;}v.id=id;}var page=0,totalPages=1;while(page<totalPages&&page<5){Utilities.sleep(300);var url=TM_API_BASE+'/events.json?apikey='+TM_API_KEY+'&venueId='+v.id+'&startDateTime='+startIso+'&endDateTime='+endIso+'&size=50&page='+page;try{var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200){Logger.log('fetchTicketmaster HTTP '+resp.getResponseCode()+' for venue '+v.keyword);break;}var data=JSON.parse(resp.getContentText());var events=data._embedded&&data._embedded.events||[];events.forEach(function(ev){var parsed=tmParseEvent(ev,v);if(parsed)allEvents.push(parsed);});var pg=data.page||{};totalPages=pg.totalPages||1;page++;}catch(e){Logger.log('fetchTicketmaster error venue "'+v.keyword+'": '+e);break;}}});Logger.log('fetchTicketmaster: '+allEvents.length+' total events');return allEvents;}
@@ -3038,11 +3050,13 @@ function tmParseEvent(eventObj,venueConfig){
   return null;var ticketUrl=eventObj.url||'',price='';
   if(eventObj.priceRanges&&eventObj.priceRanges.length){var pr=eventObj.priceRanges[0];if(pr.min)price='$'+pr.min;}var tmSg=null;if(eventObj.classifications&&eventObj.classifications.length){var cls=eventObj.classifications[0],genreName=(cls.genre&&cls.genre.name)||'';
   if(TM_GENRE_MAP[genreName]&&TM_GENRE_MAP[genreName].sg)tmSg=TM_GENRE_MAP[genreName].sg.toLowerCase();}
-  var isSports = false;
+  var isSports = false, tmSeg = '', tmGenre = '';
   if (eventObj.classifications && eventObj.classifications.length) {
   var seg = eventObj.classifications[0].segment;
   if (seg && seg.name === 'Sports') isSports = true;
-}return{date:iso,venue:venueConfig.name,maps_url:venueConfig.maps||'',_city: venueConfig.city,meta:timeStr+(price?' · '+price:''),bands:bands,lk:ticketUrl,so:false,_source:venueConfig.source||'ticketmaster',_tmSg:tmSg, _isSports: isSports };}
+  tmSeg = (seg && seg.name) || '';
+  tmGenre = (eventObj.classifications[0].genre && eventObj.classifications[0].genre.name) || '';
+}return{date:iso,venue:venueConfig.name,maps_url:venueConfig.maps||'',_city: venueConfig.city,meta:timeStr+(price?' · '+price:''),bands:bands,lk:ticketUrl,so:false,_source:venueConfig.source||'ticketmaster',_tmSg:tmSg, _isSports: isSports, _tmSeg: tmSeg, _tmGenre: tmGenre };}
 
 // Yoshi's parser: see Yoshis.js (v2.41).
 
