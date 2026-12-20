@@ -65,7 +65,12 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.42
+// BAY SHOWS PWA  v19.43
+//
+// Changes vs v19.42:
+//   - "Find on Spotify" links to open.spotify.com/search/<name> (no /artists):
+//     the iOS Spotify app read the last path part as the query and searched
+//     for "artists".
 //
 // Changes vs v19.41:
 //   - Artist page "Fix links" (owner only): paste a Spotify / Bandcamp / other
@@ -304,7 +309,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.42';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.43';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -3669,7 +3674,7 @@ function LinkFixEditor({ name, links, fix, onSet }) {
     ),
     err && React.createElement("div", { style: { color: '#ff6b6b', marginBottom: '6px' } }, err),
     React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '6px' } },
-      React.createElement("a", { href: `https://open.spotify.com/search/${q}/artists`, target: '_blank', rel: 'noopener', style: small }, "Find on Spotify \u2197"),
+      React.createElement("a", { href: `https://open.spotify.com/search/${q}`, target: '_blank', rel: 'noopener', style: small }, "Find on Spotify \u2197"),
       React.createElement("a", { href: `https://bandcamp.com/search?q=${q}&item_type=b`, target: '_blank', rel: 'noopener', style: small }, "Find on Bandcamp \u2197")
     ),
     Object.keys(own).length > 0 && React.createElement("div", { style: { marginBottom: '6px' } },

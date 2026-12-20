@@ -223,4 +223,7 @@ test('the artist page offers Fix links to the owner only, and syncs them as kind
   assert.ok(html.includes("links: syncLinks"));
   assert.ok(/ARTIST_FIXES_FILE = 'bay_shows_artist_fixes.json'/.test(fs.readFileSync(path.join(__dirname, '..', 'src', 'ArtistLookup.js'), 'utf8')));
   assert.ok(html.includes("const GOOG_LINKFIX_FILE = 'bay_shows_artist_fixes.json';"));
+  // v19.43: the iOS Spotify app searched for "artists" when the link ended in /artists.
+  assert.ok(html.includes("href: `https://open.spotify.com/search/${q}`"));
+  assert.ok(!html.includes('open.spotify.com/search/${q}/'));
 });
