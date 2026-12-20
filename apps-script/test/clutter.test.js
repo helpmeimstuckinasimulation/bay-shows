@@ -16,7 +16,8 @@ const block = name => {
 };
 const ctx = {};
 vm.createContext(ctx);
-vm.runInContext(block('CLUTTER') + '\n;globalThis.__c = { sgRepeatsGenre, headerChips };', ctx);
+ctx.SUBGENRES_BY_TOP = { Metal: ['Black/Death Metal', 'Doom/Sludge'], 'Punk/HC': ['Hardcore'], Electronic: ['House', 'Techno'] };
+vm.runInContext(block('CLUTTER') + '\n;globalThis.__c = { sgRepeatsGenre, headerChips, genreChips };', ctx);
 const C = ctx.__c;
 
 test('a subgenre chip that only repeats the genre is dropped', () => {
@@ -83,4 +84,29 @@ test('build: "Name, street address" venues are listed by name', () => {
   assert.equal(ev[1].v, 'Odd Fellows Hall, 342 Georgia Street', 'a different place already has that name');
   assert.equal(ev[3].v, 'Castro Theatre', 'registry Display Name still wins');
   assert.equal(al['Deluxe, 1511 Haight Street'], 'Deluxe');
+});
+
+const B = (key, label, color) => ({ key, label, color });
+const metal = B('Metal', 'Metal', '#a00'), punk = B('Punk/HC', 'Punk / HC', '#0a0'), elec = B('Electronic', 'Electronic', '#00a');
+const labels = x => plain(x).map(c => c.label);
+
+test('subgenres replace their genre chip', () => {
+  assert.deepEqual(labels(C.genreChips([metal], ['Black/Death Metal'])), ['Black/Death Metal']);
+  assert.equal(C.genreChips([metal], ['Black/Death Metal'])[0].color, '#a00', 'takes the genre colour');
+  assert.deepEqual(labels(C.genreChips([metal], ['Black/Death Metal', 'Doom/Sludge'])), ['Black/Death Metal', 'Doom/Sludge']);
+  assert.deepEqual(labels(C.genreChips([metal], null)), ['Metal'], 'no subgenre keeps the genre');
+  assert.deepEqual(labels(C.genreChips([B('Folk/Americana', 'Folk / Americana', '#ccc')], ['Folk'])), ['Folk / Americana'], 'a repeat counts as none');
+});
+
+test('a second genre with no subgenre of its own keeps its chip', () => {
+  assert.deepEqual(labels(C.genreChips([metal, punk], ['Black/Death Metal'])), ['Punk / HC', 'Black/Death Metal']);
+  assert.deepEqual(labels(C.genreChips([metal, punk], ['Black/Death Metal', 'Hardcore'])), ['Black/Death Metal', 'Hardcore']);
+});
+
+test('raw tags go to the first genre; cap adds +N; duplicates once', () => {
+  const r = C.genreChips([elec], ['club music', 'breaks', 'baile funk', 'house', 'House'], 3);
+  assert.deepEqual(labels(r), ['club music', 'breaks', 'baile funk', '+1']);
+  assert.deepEqual(labels(C.genreChips([elec], ['club music', 'breaks', 'baile funk', 'house'], 0)), ['club music', 'breaks', 'baile funk', 'house']);
+  assert.deepEqual(labels(C.genreChips([], ['house'])), ['house']);
+  assert.deepEqual(labels(C.genreChips([], null)), []);
 });
