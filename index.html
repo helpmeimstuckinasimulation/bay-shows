@@ -65,7 +65,12 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.43
+// BAY SHOWS PWA  v19.44
+//
+// Changes vs v19.43:
+//   - Text boxes and pickers that were under 16px are now 16px (Fix links paste
+//     box, Following add box + Artist/Venue picker, A–Z filters, which now wrap
+//     two per row). iOS Safari zooms the page into any box or picker under 16px.
 //
 // Changes vs v19.42:
 //   - "Find on Spotify" links to open.spotify.com/search/<name> (no /artists):
@@ -309,7 +314,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.43';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.44';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -3350,7 +3355,7 @@ function BrowseModal({ events, follows, prefs, activePage, headerRegion, onSetFo
   const regionIds = Object.keys(REGIONS);
   const mode = prefs && prefs.mutedMode === 'hide' ? 'hidden' : 'greyed out';
   const noun = kind === 'v' ? ['venue', 'venues'] : ['artist', 'artists'];
-  const sel = { ...S.input, width: 'auto', flex: '1 1 0', minWidth: 0, fontSize: '11px', padding: '5px 2px' };
+  const sel = { ...S.input, width: 'auto', flex: '1 1 40%', minWidth: 0, fontSize: '16px', padding: '4px 4px' };
   const chip = on => ({ fontSize: '10px', padding: '3px 8px', borderRadius: '20px', cursor: 'pointer', whiteSpace: 'nowrap',
     border: `1px solid ${on ? 'var(--accent)' : 'var(--border)'}`, color: on ? 'var(--bg)' : 'var(--text2)', background: on ? 'var(--accent)' : 'transparent' });
   const iconBtn = (on, color) => ({ width: '34px', height: '30px', flexShrink: 0, borderRadius: '4px', cursor: 'pointer', fontSize: '14px', lineHeight: 1,
@@ -3397,7 +3402,7 @@ function BrowseModal({ events, follows, prefs, activePage, headerRegion, onSetFo
           style: { ...S.input, marginTop: '10px', padding: '5px 10px' }, value: q, placeholder: `Find ${noun[0] === 'artist' ? 'an artist' : 'a venue'}…`,
           onChange: e => setQ(e.target.value), 'aria-label': 'Find by name'
         }),
-        React.createElement("div", { style: { display: 'flex', gap: '6px', marginTop: '8px' } },
+        React.createElement("div", { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' } },
           React.createElement("select", { style: sel, value: scope, onChange: e => setScope(e.target.value), 'aria-label': 'Which tab' },
             PAGES.map(p => React.createElement("option", { key: p.id, value: p.id }, p.id === 'events' ? 'All tabs' : p.label[0] + p.label.slice(1).toLowerCase()))),
           React.createElement("select", { style: sel, value: days, onChange: e => setDays(Number(e.target.value)), 'aria-label': 'When' },
@@ -3478,10 +3483,10 @@ function FollowsModal({ follows, prefs, savePrefs, events, fmOf, onSetFollow, on
       React.createElement("div", { style: { display: 'flex', gap: '6px', marginTop: '8px' } },
         React.createElement("select", {
           value: addKind, onChange: e => setAddKind(e.target.value),
-          style: { ...S.input, width: 'auto', fontSize: '12px', padding: '4px 6px' }
+          style: { ...S.input, width: 'auto', fontSize: '16px', padding: '4px 6px' }
         }, React.createElement("option", { value: 'a' }, "Artist"), React.createElement("option", { value: 'v' }, "Venue")),
         React.createElement("input", {
-          style: { ...S.input, fontSize: '14px', padding: '4px 8px' }, value: adding, placeholder: 'Follow a name not listed yet…',
+          style: { ...S.input, fontSize: '16px', padding: '4px 8px' }, value: adding, placeholder: 'Follow a name not listed yet…',
           onChange: e => setAdding(e.target.value), onKeyDown: e => { if (e.key === 'Enter') add(); }
         }),
         React.createElement("button", { style: { ...S.actionBtn, color: 'var(--accent)', borderColor: 'var(--accent)', whiteSpace: 'nowrap' }, onClick: add }, "♡ Follow")
@@ -3668,7 +3673,7 @@ function LinkFixEditor({ name, links, fix, onSet }) {
         type: 'url', value: text, placeholder: 'Paste a link (Spotify, Bandcamp, site…)',
         onChange: e => { setText(e.target.value); setErr(''); },
         onKeyDown: e => { if (e.key === 'Enter') add(); },
-        style: { flex: 1, minWidth: 0, fontSize: '12px', padding: '4px 6px', background: 'var(--bg2, transparent)', color: 'var(--text)', border: '1px solid var(--border2)', borderRadius: '3px' }
+        style: { flex: 1, minWidth: 0, fontSize: '16px', padding: '4px 6px', background: 'var(--bg2, transparent)', color: 'var(--text)', border: '1px solid var(--border2)', borderRadius: '3px' }
       }),
       React.createElement("button", { onClick: add, disabled: !text.trim(), style: { ...small, color: 'var(--text)' } }, "Add")
     ),
