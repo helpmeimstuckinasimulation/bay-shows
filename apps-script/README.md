@@ -114,6 +114,28 @@ https://myaccount.google.com/permissions (this also logs out Cloud Shell), then
 `clasp login --no-localhost` in Cloud Shell and re-run the `gh secret set` line.
 Redo the `gh secret set` line any time you log clasp in again.
 
+## Build schedule and trigger budget (`src/Schedule.js`, v2.62)
+
+`buildBayShows` runs at **4:40, 8:40, 11:40 AM and 2:40, 5:40, 8:40 PM Pacific**
+(each within ~15 min). The triggers live in code: after every build,
+`ensureBuildSchedule_` keeps exactly one daily trigger per hour in Script
+Property `BUILD_HOURS` (default `4,8,11,14,17,20`) and deletes any other
+`buildBayShows` clock trigger, including the old hand-made daily one.
+
+- Change the hours: set `BUILD_HOURS` (e.g. `4,9,13,18`). It takes effect after
+  the next build, or right away with `setupBuildSchedule()` in the editor.
+- `BUILD_HOURS = off`: the script leaves the build triggers alone.
+- Budget: a consumer account gets 90 min/day of trigger runtime, 6 min per run,
+  20,000 UrlFetch calls/day. Triggered builds and backfills log their run time
+  per Pacific day in `TRIGGER_RUNTIME`. Once a day passes `RUNTIME_BUDGET_MIN`
+  (default 75), later triggered builds that day are skipped; the day's first
+  build always runs; editor runs never count or skip. `showTriggerRuntime()`
+  logs the last 8 days; the Monday health email has the week's peak.
+- What runs once a day regardless: the follow digest (first build of the
+  Pacific day, so 4:40 AM) and the Monday health email. Push alerts go out from
+  every build outside quiet hours (22-8), so 8:40 AM is the first of the day.
+- The dedupe shadow sheet's Builds column counts days seen (one per day).
+
 ## Build health alerts (`src/Health.js`)
 
 Each `buildBayShows` run compares per-source counts (rl, hz, yoshis, paramount,

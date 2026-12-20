@@ -1,6 +1,18 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.62 (more builds a day):
+ *   - buildBayShows runs at 4, 8, 11 AM and 2, 5, 8 PM Pacific (Script Property
+ *     BUILD_HOURS; "off" = manage triggers by hand). ensureBuildSchedule_
+ *     (Schedule.js) installs the triggers after each build and removes the old
+ *     hand-made daily one. setupBuildSchedule() applies a change right away.
+ *   - Trigger runtime budget: triggered builds and backfills log their run time
+ *     per Pacific day (TRIGGER_RUNTIME); past RUNTIME_BUDGET_MIN (default 75 of
+ *     the 90 min/day quota) later builds that day are skipped. Monday health
+ *     email shows the week's peak. showTriggerRuntime() logs it.
+ *   - Dedupe shadow sheet: "Builds" now counts days seen (at most +1 a day), so
+ *     more builds don't inflate it.
+ *
  * CHANGES IN v2.61 (shorter venue names):
  *   - "Deluxe, 1511 Haight Street" is listed as "Deluxe" when the registry has
  *     no Display Name for it (venueNameWithoutAddress_, VenueNames.js). The
@@ -359,7 +371,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.61';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.62';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1284,7 +1296,19 @@ function migrateFromCommunitySheet(){var folder=DriveApp.getFolderById(FOLDER_ID
 // ─── buildBayShows (v2.24) ────────────────────────────────────────────────────
 // MB enrichment removed — build reads mbCache only, never writes.
 // All MB lookups run in backfillMusicBrainz() on its own 4-hour trigger.
-function buildBayShows() {
+// v2.62: runs several times a day from triggers kept by ensureBuildSchedule_
+// (Schedule.js). e = the trigger event (undefined from the editor).
+function buildBayShows(e) {
+  if (buildOverBudget_(e)) return;
+  var t0 = Date.now();
+  try { buildBayShowsRun_(); }
+  finally {
+    if (isTriggeredRun_(e)) recordTriggerRuntime_('build', Date.now() - t0);
+    ensureBuildSchedule_();
+  }
+}
+
+function buildBayShowsRun_() {
   const buildStartMs = Date.now();
   const today = formatLocalDate(new Date());
   Logger.log('buildBayShows ' + BUILD_VERSION + ' start ' + today);
@@ -2113,7 +2137,14 @@ function backfillArtistsFromSources_(mbCache) {
 }
 
 // Collects artists from ALL sources. Runs every 4 hours via setupBackfillTrigger().
-function backfillMusicBrainz() {
+// v2.62: triggered runs record their run time (Schedule.js runtime budget).
+function backfillMusicBrainz(e) {
+  var t0 = Date.now();
+  try { return backfillMusicBrainzRun_(); }
+  finally { if (isTriggeredRun_(e)) recordTriggerRuntime_('backfill', Date.now() - t0); }
+}
+
+function backfillMusicBrainzRun_() {
   Logger.log('backfillMusicBrainz v2.56: starting');
   mbBusyState_.streak = 0;
   const startMs = Date.now(), cutoffMs = MB_BACKFILL_CUTOFF * 1000;

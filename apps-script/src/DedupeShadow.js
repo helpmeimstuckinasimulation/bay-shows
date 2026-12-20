@@ -17,7 +17,7 @@
 // The log is the Google Sheet bay_shows_dedupe_shadow in the Bay Shows folder,
 // one row per pair. A pair is keyed by date|venue key|both event ids (ids are
 // frozen in meta since v2.36, so the key holds across builds): a pair seen again
-// only gets Last seen and Builds updated. Rows are only ever appended, never
+// only gets Last seen and Builds (days seen, since v2.62) updated. Rows are only ever appended, never
 // reordered, and the build writes columns A-O only, so the Verdict and Notes
 // columns (P, Q) are safe to fill in by hand.
 // Off with Script Property DEDUPE_SHADOW_OFF = 1. Never throws into the build.
@@ -105,8 +105,11 @@ function dedupeShadowFold_(existing, pairs, stamp) {
     seen[p.key] = 1;
     if (at.hasOwnProperty(p.key)) {
       var r = rows[at[p.key]];
+      // v2.62: counts days seen, not builds (several builds a day now).
+      // Sheets may hand back Last seen as a Date; compare the Pacific day.
+      var lastDay = Object.prototype.toString.call(r[2]) === '[object Date]' ? Utilities.formatDate(r[2], 'America/Los_Angeles', 'yyyy-MM-dd') : String(r[2] || '').slice(0, 10);
+      if (lastDay !== String(stamp).slice(0, 10)) r[3] = (parseInt(r[3], 10) || 0) + 1;
       r[2] = stamp;
-      r[3] = (parseInt(r[3], 10) || 0) + 1;
       changed.push(at[p.key]);
     } else {
       appends.push([p.key, stamp, stamp, 1, p.date, p.venue, p.gap,

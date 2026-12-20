@@ -124,9 +124,15 @@ test('sheet write: appends new rows, rewrites only Last seen / Builds, and never
   rows[1][15] = 'different';
   g.logDedupeShadowAfterBuild_(r.merged, r.outs, TODAY, Date.parse('2026-12-07T18:00:00Z'));
   assert.equal(rows.length, 2, 'seen again: no new row');
-  assert.equal(rows[1][3], 2);
+  assert.equal(rows[1][3], 1, 'v2.62: a second build the same Pacific day is not another day seen');
+  assert.equal(rows[1][2], '2026-12-07 10:00', 'Last seen still moves');
   assert.equal(rows[1][15], 'different', 'verdict kept');
   assert.deepEqual(writes.at(-1), { r: 2, c: 3, nr: 1, nc: 2 });
+  g.logDedupeShadowAfterBuild_(r.merged, r.outs, TODAY, Date.parse('2026-12-08T16:00:00Z'));
+  assert.equal(rows[1][3], 2, 'next day counts');
+  rows[1][2] = new Date('2026-12-08T17:00:00Z');   // Sheets can hand Last seen back as a Date
+  g.logDedupeShadowAfterBuild_(r.merged, r.outs, TODAY, Date.parse('2026-12-08T20:00:00Z'));
+  assert.equal(rows[1][3], 2, 'Date-typed Last seen, same day');
   // Off switch, and I/O failure, leave the build alone.
   g.dedupeShadowSheet_ = () => { throw new Error('Drive down'); };
   assert.doesNotThrow(() => g.logDedupeShadowAfterBuild_(r.merged, r.outs, TODAY, 0));
