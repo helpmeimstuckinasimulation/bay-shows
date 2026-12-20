@@ -206,6 +206,7 @@ function weeklyHealthMail_(rep) {
     text.push('  ' + r.label + ': ' + r.weeks.map(weeklyFmt_).join(' → '));
   });
   text.push('', buildLine + (rep.edgeFails ? ' Edge push failed ' + rep.edgeFails + ' time(s).' : ''));
+  if (rep.runtime) text.push(rep.runtime);   // v2.62, Schedule.js
   if (note) text.push(note);
 
   var esc = followDigestEsc_;
@@ -227,6 +228,7 @@ function weeklyHealthMail_(rep) {
   rep.extras.forEach(function(r) { if (r.now !== null || r.usual !== null) html.push(htmlRow(r, true)); });
   html.push('</table>');
   html.push('<p style="margin:10px 0 0">' + esc(buildLine) + (rep.edgeFails ? ' <b style="color:#b00020">Edge push failed ' + rep.edgeFails + ' time(s).</b>' : '') + '</p>');
+  if (rep.runtime) html.push('<p style="margin:4px 0 0">' + esc(rep.runtime) + '</p>');
   if (note) html.push('<p style="margin:4px 0 0;color:#666;font-size:12px">' + esc(note) + '</p>');
   html.push('<p style="margin:16px 0 0;color:#777;font-size:12px">Flags: down = last 7 days under ' + Math.round(WEEKLY_DOWN_RATIO * 100) +
     '% of usual; up = over ' + Math.round(WEEKLY_UP_RATIO * 100) + '%; sliding = lower each of 4 weeks. ' +
@@ -293,7 +295,9 @@ function weeklySourceHealth() {
 }
 
 function sendWeeklyHealth_(state, today) {
-  var mail = weeklyHealthMail_(weeklyHealthReport_(state, today));
+  var rep = weeklyHealthReport_(state, today);
+  try { rep.runtime = runtimeSummary_(loadRuntime_(), today); } catch (e) { rep.runtime = null; }
+  var mail = weeklyHealthMail_(rep);
   var to = buildHealthRecipient_();
   if (!to) { Logger.log('weeklySourceHealth: no recipient (set Script Property ALERT_EMAIL); would have sent: ' + mail.subject); return false; }
   MailApp.sendEmail({ to: to, subject: mail.subject, body: mail.body, htmlBody: mail.htmlBody, name: 'Bay Shows' });
