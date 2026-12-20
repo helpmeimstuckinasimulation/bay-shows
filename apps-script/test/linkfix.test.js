@@ -226,4 +226,9 @@ test('the artist page offers Fix links to the owner only, and syncs them as kind
   // v19.43: the iOS Spotify app searched for "artists" when the link ended in /artists.
   assert.ok(html.includes("href: `https://open.spotify.com/search/${q}`"));
   assert.ok(!html.includes('open.spotify.com/search/${q}/'));
+  // v19.44: iOS zooms into inputs/selects under 16px.
+  for (const m of html.matchAll(/createElement\("(?:input|select|textarea)",\s*\{[^]*?style:\s*\{([^}]*)\}/g)) {
+    const fs = /fontSize:\s*'(\d+)px'/.exec(m[1]);
+    if (fs) assert.ok(+fs[1] >= 16, 'input/select under 16px: ' + m[1].slice(0, 80));
+  }
 });
