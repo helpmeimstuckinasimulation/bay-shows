@@ -1,6 +1,14 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.59 (DJ openers no longer set a bill's genre):
+ *   - Band bills with a "dj X" support act (mostly foopee) got genre House from
+ *     the "dj " name keyword when the headliner had no lookup genre. In the
+ *     name-keyword tier DJ acts now count only when every act is a DJ, so
+ *     those bills fall through to the venue's genre (inferGenres).
+ *   - Artist-name keywords match whole words: "Swingin' Utters" was Jazz/Soul
+ *     (swing), "Patriot" trio, "Operator" opera (classifyByArtistName).
+ *
  * CHANGES IN v2.58 (non-live-music screen, 2026-12-20 audit):
  *   - DJ nights, ballet, film screenings, ice shows, wrestling and -oke
  *     karaoke nights from venue scrapers were typed 'live' and listed on Bay
@@ -338,7 +346,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.58';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.59';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -702,6 +710,21 @@ const ARTIST_KEYWORDS = [
   [['comedy','comedian','stand-up','standup'], 'Comedy'],
 ];
 
+// v2.59: whole words only. Substrings gave "Swingin' Utters" Jazz/Soul (swing),
+// "Patriot" (trio), "Operator" (opera), "Bandana" (banda). 'sinfon' stays a
+// prefix (sinfonia, sinfonietta).
+var ARTIST_KEYWORD_PREFIXES_ = { 'sinfon': true };
+function artistKeywordHit_(al, kw) {
+  var k = kw.trim();
+  var pos = al.indexOf(k);
+  while (pos !== -1) {
+    var before = pos === 0 ? ' ' : al.charAt(pos - 1);
+    var after = al.charAt(pos + k.length) || ' ';
+    if (!/[a-z0-9]/.test(before) && (ARTIST_KEYWORD_PREFIXES_[k] || !/[a-z0-9]/.test(after))) return true;
+    pos = al.indexOf(k, pos + 1);
+  }
+  return false;
+}
 function classifyByArtistName(artist) {
   if (!artist) return null;
   const al = (' ' + artist + ' ').toLowerCase();
@@ -709,7 +732,7 @@ function classifyByArtistName(artist) {
     var keywords = ARTIST_KEYWORDS[i][0];
     var genre    = ARTIST_KEYWORDS[i][1];
     for (var j = 0; j < keywords.length; j++) {
-      if (al.indexOf(keywords[j]) !== -1) return genre;
+      if (artistKeywordHit_(al, keywords[j])) return genre;
     }
   }
   return null;
@@ -1986,7 +2009,11 @@ function inferGenres(tags,venue,artists,mbCache,venueRegistry,overrides,taxonomy
   var venueG=null;if(venue&&venueRegistry&&typeof venueRegistryMatch_==='function'){var vh0=venueRegistryMatch_(venue,venueRegistry);venueG=(vh0&&vh0.entry&&vh0.entry.genre)||null;}
   var bill=billGenresFromArtists_(artists,mbCache||{},overrides,tx,venueG);
   if(bill.length)return bill;
-  if(artists&&artists.length){artists.forEach(function(artist){if(!artist)return;const kg=classifyByArtistName(artist);if(kg)buckets[kg]=true;});}
+  // v2.59: a DJ on a band bill ("Swingin' Utters; ...; dj Nate") says nothing
+  // about the bill's genre; its "dj " name keyword made foopee punk bills House.
+  // DJ acts count here only when every act is a DJ.
+  var allDjActs=billIsAllDjs_(artists);
+  if(artists&&artists.length){artists.forEach(function(artist){if(!artist)return;if(!allDjActs&&isDjActName_(artist))return;const kg=classifyByArtistName(artist);if(kg)buckets[kg]=true;});}
   if(Object.keys(buckets).length)return Object.keys(buckets);
   if(overrides&&overrides.venues){var vl=(venue||'').toLowerCase().trim();var vov=overrides.venues[vl];if(!vov){var ovKeys=Object.keys(overrides.venues);for(var oi=0;oi<ovKeys.length;oi++){if(vl.indexOf(ovKeys[oi])!==-1){vov=overrides.venues[ovKeys[oi]];break;}}}if(vov&&vov.genre)return[vov.genre];}
   if(venue&&venueRegistry&&typeof venueRegistryMatch_==='function'){var vh=venueRegistryMatch_(venue,venueRegistry);if(vh&&vh.entry&&vh.entry.genre)return[vh.entry.genre];}
