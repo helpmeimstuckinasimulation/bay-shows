@@ -144,6 +144,8 @@ function buildArtistLinksV2_(artistLinks, builtAt) {
     });
     // v2.50: the artist's own genre (not a link; the artist page shows it).
     if (src.g) { o.g = String(src.g); any = true; }
+    // v2.63: subgenres set by hand for the artist page.
+    if (Array.isArray(src.gs) && src.gs.length) { o.gs = src.gs.map(String); any = true; }
     // v2.57: an unconfirmed MusicBrainz match's id (not a link).
     if (src.mw) { o.mw = String(src.mw); any = true; }
     if (any) out[artist] = o;

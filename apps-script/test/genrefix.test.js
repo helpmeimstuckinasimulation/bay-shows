@@ -1,0 +1,149 @@
+'use strict';
+// "Set genre" on the artist page (PWA v19.48, LINKFIX block g/s; Apps Script
+// v2.63 applyAppLinkFixes_ / overrideSubgenres_). Works for any artist: the
+// in-app "Tag genres" picker needs a MusicBrainz id, this doesn't.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { loadScript } = require('./harness');
+
+const html = fs.readFileSync(path.join(__dirname, '..', '..', 'index.html'), 'utf8');
+const block = name => {
+  const m = html.match(new RegExp(`// ${name}_BEGIN[\\s\\S]*?// ${name}_END`));
+  assert.ok(m, `index.html is missing the ${name}_BEGIN/END block`);
+  return m[0];
+};
+const plain = o => JSON.parse(JSON.stringify(o));
+function loadApp() {
+  const ctx = { URL };
+  vm.createContext(ctx);
+  vm.runInContext(block('LINKFIX') + `\n;globalThis.__l = { setLinkFix, mergeLinkFixes, sameLinkFixes, applyLinkFix, applyLinkFixes, linkFixActive, genreFixActive, artistFixActive, GENREFIX_MAX_SUBS };`, ctx);
+  return ctx.__l;
+}
+const L = loadApp();
+const SP = 'https://open.spotify.com/artist/';
+
+test('app: set, change and reset a genre on the Fix links record', () => {
+  let st = L.setLinkFix({}, 'Stiff', { g: 'Electronic', s: ['Techno', 'Techno', 'House', 'Bass', 'Trance/Hard Dance'] }, 100);
+  assert.deepEqual(plain(st.stiff), { t: 100, n: 'Stiff', l: {}, g: 'Electronic', s: ['Techno', 'House', 'Bass'] }, 'deduped, max 3');
+  assert.ok(L.genreFixActive(st.stiff));
+  assert.ok(!L.linkFixActive(st.stiff), 'a genre is not a link fix (Fix links shows no ✓)');
+  assert.ok(L.artistFixActive(st.stiff));
+  // Links and genre live side by side; a link patch keeps the genre.
+  st = L.setLinkFix(st, 'Stiff', { l: { spotify: SP + 'a' } }, 200);
+  assert.equal(st.stiff.g, 'Electronic');
+  assert.deepEqual(plain(st.stiff.l), { spotify: SP + 'a' });
+  // Fix links "Reset to automatic" leaves the genre alone.
+  st = L.setLinkFix(st, 'Stiff', { l: {}, x: false }, 300);
+  assert.equal(st.stiff.g, 'Electronic');
+  // Set genre "Reset to automatic" clears genre and subgenres, keeps links.
+  st = L.setLinkFix(st, 'Stiff', { l: { bandcamp: 'https://s.bandcamp.com/' } }, 400);
+  st = L.setLinkFix(st, 'Stiff', { g: '' }, 500);
+  assert.deepEqual(plain(st.stiff), { t: 500, n: 'Stiff', l: { bandcamp: 'https://s.bandcamp.com/' } });
+  // Junk genre values are dropped; subgenres without a genre are dropped.
+  const j = plain(L.mergeLinkFixes({ a: { t: 1, g: 42, s: ['x'] }, b: { t: 1, g: ' ', s: ['x'] }, c: { t: 1, s: ['Techno'] }, d: { t: 1, g: 'Metal', s: 'Thrash' } }, null));
+  assert.deepEqual(j, { a: { t: 1, n: '', l: {} }, b: { t: 1, n: '', l: {} }, c: { t: 1, n: '', l: {} }, d: { t: 1, n: '', l: {}, g: 'Metal' } });
+  assert.equal(L.GENREFIX_MAX_SUBS, 3);
+});
+
+test('app: genre reaches the other device through the same merge (newest wins)', () => {
+  const phone = L.setLinkFix({}, 'Too Short', { g: 'Hip-Hop/R&B', s: ['Hip-Hop'] }, 100);
+  const laptop = L.setLinkFix({}, 'Too Short', { l: { spotify: SP + 'ts' } }, 50);
+  const m = plain(L.mergeLinkFixes(laptop, phone));
+  assert.equal(m['too short'].g, 'Hip-Hop/R&B');
+  assert.ok(!L.sameLinkFixes(laptop, m));
+  assert.ok(L.sameLinkFixes(m, plain(m)));
+});
+
+test('app: artist page shows the hand-set genre over the feed, with its subgenres', () => {
+  const feed = {
+    stiff: { mw: 'abc', g: 'Rock' },
+    cursive: { spotify: SP + 'c', g: 'Indie/Alt', gs: ['Indie Rock'] },
+    nolinks: {},
+  };
+  const fixes = {
+    stiff: { t: 1, n: 'Stiff', l: {}, g: 'Electronic', s: ['Techno'] },
+    cursive: { t: 1, n: 'Cursive', l: {}, g: 'Punk/HC' },
+    nolinks: { t: 1, n: 'No Links', l: {}, g: 'Metal', s: ['Thrash'] },
+    reset: { t: 1, n: 'Reset', l: {} },
+  };
+  const out = plain(L.applyLinkFixes(feed, fixes));
+  assert.deepEqual(out.stiff, { mw: 'abc', g: 'Electronic', gs: ['Techno'] }, 'genre only: possible MB match stays');
+  assert.deepEqual(out.cursive, { spotify: SP + 'c', g: 'Punk/HC', gs: [] }, 'no subgenres: genre chip only, not the old ones');
+  assert.deepEqual(out.nolinks, { g: 'Metal', gs: ['Thrash'] });
+  assert.equal(out.reset, undefined);
+  // Links fix + genre fix together.
+  const both = plain(L.applyLinkFix({ mw: 'abc', g: 'Rock', gs: ['Psych/Garage'] }, { t: 1, l: { spotify: SP + 'x' }, x: true, g: 'Electronic' }));
+  assert.deepEqual(both, { g: 'Electronic', gs: [], spotify: SP + 'x' });
+  // A links-only fix keeps the feed's genre and subgenres.
+  const lf = plain(L.applyLinkFix({ g: 'Rock', gs: ['Psych/Garage'] }, { t: 1, l: { spotify: SP + 'y' } }));
+  assert.deepEqual(lf, { g: 'Rock', gs: ['Psych/Garage'], spotify: SP + 'y' });
+});
+
+test('app: Set genre is owner-only, next to Fix links, and uses the feed taxonomy', () => {
+  assert.ok(html.includes('function GenreFixEditor({ name, fix, onSet })'));
+  assert.ok(html.includes('genreOpen && isOwner && onSetLinkFix && React.createElement(GenreFixEditor'));
+  assert.ok(html.includes("(genreOpen ? 'Set genre ▴' : 'Set genre ▾')"));
+  assert.ok(html.includes('GENRE_KEYS.map(t =>'));
+  assert.ok(html.includes("SUBGENRES_BY_TOP[cur]"));
+  assert.ok(html.includes('genreChips(genreBadges, Array.isArray(mbLinks.gs) ? mbLinks.gs : src.sg, 0)'));
+});
+
+// ── Build side ───────────────────────────────────────────────────────────────
+test('build: app genre beats the overrides sheet and every other source', () => {
+  const s = loadScript({ now: '2026-12-21T12:00:00Z' });
+  const overrides = { artists: { cursive: { tags: ['emo'], genre: 'Indie/Alt', links: { homepage: 'https://sheet.example/' }, clearLinks: false } }, venues: {} };
+  const n = s.applyAppLinkFixes_(overrides, {
+    cursive: { t: 1, l: {}, g: 'Punk/HC', s: ['Post-Hardcore/Emo'] },
+    'no mb artist': { t: 1, l: {}, g: 'Electronic', s: ['Techno', 'House', 'Bass', 'Disco/Funk', 7] },
+    reset: { t: 1, l: {} },
+    junk: { t: 1, l: {}, g: { x: 1 } },
+  });
+  assert.equal(n, 2);
+  const a = plain(overrides.artists);
+  assert.deepEqual(a.cursive, { tags: ['emo'], genre: 'Punk/HC', links: { homepage: 'https://sheet.example/' }, clearLinks: false, subs: ['Post-Hardcore/Emo'] });
+  assert.deepEqual(a['no mb artist'], { tags: [], genre: 'Electronic', links: {}, clearLinks: false, subs: ['Techno', 'House', 'Bass'] });
+  assert.equal(a.reset, undefined);
+  assert.equal(a.junk, undefined);
+
+  // inferGenres: the hand-set genre wins over the show's own tags and MusicBrainz.
+  const mb = { 'no mb artist': { tags: [{ name: 'death metal', count: 5 }] } };
+  assert.deepEqual(plain(s.inferGenres(['metal'], 'Somewhere', ['No MB Artist'], mb, {}, overrides, null)), ['Electronic']);
+
+  // Show subgenres: the act's hand-set ones first, then the show's own tags.
+  assert.deepEqual(plain(s.overrideSubgenres_(['No MB Artist', 'Cursive'], overrides, ['Electronic'])), ['Techno', 'House', 'Bass']);
+  assert.deepEqual(plain(s.overrideSubgenres_(['No MB Artist', 'Cursive'], overrides, ['Electronic', 'Punk/HC'])), ['Techno', 'House', 'Bass', 'Post-Hardcore/Emo']);
+  assert.deepEqual(plain(s.overrideSubgenres_(['Someone Else'], overrides, ['Electronic'])), []);
+});
+
+test('build: a foopee show with an unlinked act gets the hand-set genre and subgenres', () => {
+  const s = loadScript({ now: '2026-12-21T12:00:00Z' });
+  const overrides = { artists: {}, venues: {} };
+  s.applyAppLinkFixes_(overrides, { 'nobody known': { t: 1, l: {}, g: 'Punk/HC', s: ['Hardcore'] } });
+  const raw = { date: '2026-12-28', venue: 'Thee Stork Club, Oakland', bands: ['Nobody Known', 'Openers'], meta: 'a/a $10 8pm', _source: 'foopee' };
+  const out = s.classifyEvent(raw, { events: {} }, {}, {}, overrides, null);
+  assert.deepEqual(plain(out.g), ['Punk/HC']);
+  assert.deepEqual(plain(out.sg), ['Hardcore']);
+  // Without the fix the act has no genre at all.
+  const bare = s.classifyEvent(raw, { events: {} }, {}, {}, { artists: {}, venues: {} }, null);
+  assert.ok(!plain(bare.sg).includes('Hardcore'));
+});
+
+test('build: artistLinks carry the genre and subgenres; a genre alone does not confirm a weak match', () => {
+  const s = loadScript({ now: '2026-12-21T12:00:00Z' });
+  const MBURL = 'https://musicbrainz.org/artist/00000001-0000-0000-0000-000000000000';
+  const cache = { stiff: { links: { musicbrainz: MBURL } } };
+  const overrides = { artists: {}, venues: {} };
+  s.applyAppLinkFixes_(overrides, {
+    stiff: { t: 1, l: {}, g: 'Electronic', s: ['Techno'] },
+    'plain act': { t: 1, l: {}, g: 'Metal' },
+  });
+  const map = plain(s.buildArtistLinksMap(cache, [{ a: ['Stiff', 'Plain Act'] }], overrides, null));
+  assert.deepEqual(map.stiff, { mw: '00000001-0000-0000-0000-000000000000', g: 'Electronic', gs: ['Techno'] });
+  assert.deepEqual(map['plain act'], { g: 'Metal' });
+  const v2 = plain(s.buildArtistLinksV2_(map, 't'));
+  assert.deepEqual(v2.artistLinks.stiff.gs, ['Techno'], 'gs survives the v2 links part');
+  assert.equal(v2.artistLinks['plain act'].gs, undefined);
+});
