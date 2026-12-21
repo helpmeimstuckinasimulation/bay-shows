@@ -65,7 +65,7 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.47
+// BAY SHOWS PWA  v19.48
 //
 // Changes vs v19.45 (declutter):
 //   - Show cards keep tickets/info, ☆ and a new "⋯"; map, calendar (.ics and
@@ -338,7 +338,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.47';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.48';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -3853,7 +3853,7 @@ function LinkFixEditor({ name, links, fix, onSet }) {
   return React.createElement("div", { style: { border: '1px dashed var(--border2)', borderRadius: '4px', padding: '8px', marginBottom: '10px', fontSize: '11px', color: 'var(--text2)' } },
     React.createElement("div", { style: { display: 'flex', gap: '6px', marginBottom: '6px' } },
       React.createElement("input", {
-        type: 'url', value: text, placeholder: 'Paste a Spotify, Bandcamp… link',
+        type: 'url', value: text, placeholder: 'Paste a Spotify, Bandcamp, MusicBrainz… link',
         onChange: e => { setText(e.target.value); setErr(''); },
         onKeyDown: e => { if (e.key === 'Enter') add(); },
         style: { flex: 1, minWidth: 0, fontSize: '16px', padding: '4px 6px', background: 'var(--bg2, transparent)', color: 'var(--text)', border: '1px solid var(--border2)', borderRadius: '3px' }
@@ -3863,8 +3863,13 @@ function LinkFixEditor({ name, links, fix, onSet }) {
     err && React.createElement("div", { style: { color: '#ff6b6b', marginBottom: '6px' } }, err),
     React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '6px' } },
       React.createElement("a", { href: `https://open.spotify.com/search/${q}`, target: '_blank', rel: 'noopener', style: small }, "Find on Spotify \u2197"),
-      React.createElement("a", { href: `https://bandcamp.com/search?q=${q}&item_type=b`, target: '_blank', rel: 'noopener', style: small }, "Find on Bandcamp \u2197")
+      React.createElement("a", { href: `https://bandcamp.com/search?q=${q}&item_type=b`, target: '_blank', rel: 'noopener', style: small }, "Find on Bandcamp \u2197"),
+      React.createElement("a", { href: `https://musicbrainz.org/search?query=${q}&type=artist&method=indexed`, target: '_blank', rel: 'noopener', style: small }, "Find on MusicBrainz \u2197")
     ),
+    // v19.48: a MusicBrainz link here also re-points the nightly lookup (genre,
+    // tags and the other links come from that MB artist after the next backfill).
+    own.musicbrainz && React.createElement("div", { style: { color: 'var(--text3)', fontSize: '10px', marginBottom: '6px' } },
+      "Genre and the other links follow this MusicBrainz artist after the next lookup run (every 4 hours)."),
     Object.keys(own).length > 0 && React.createElement("div", { style: { marginBottom: '6px' } },
       Object.keys(own).map(k => React.createElement("div", { key: k, style: { display: 'flex', alignItems: 'center', gap: '6px', padding: '2px 0' } },
         React.createElement("span", { style: { color: 'var(--text)', flexShrink: 0 } }, LINKFIX_LABELS[k] || k),

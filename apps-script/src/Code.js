@@ -1,6 +1,14 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.63 (MusicBrainz links from Fix links):
+ *   - A MusicBrainz link set in the app's Fix links re-points the artist's MB
+ *     cache entry on the next backfill (tags, genre, url-rels from that MB
+ *     artist) and pins it (pin: mbid) so the name lookup and recheck leave it
+ *     alone. "Wrong artist" with no MB link pins an empty entry, so the wrong
+ *     match's tags stop setting the genre. Removing the fix unpins and
+ *     re-looks the name up. mbPinFromAppFixes_ (ArtistLookup.js).
+ *
  * CHANGES IN v2.62 (more builds a day):
  *   - buildBayShows runs at 4, 8, 11 AM and 2, 5, 8 PM Pacific (Script Property
  *     BUILD_HOURS; "off" = manage triggers by hand). ensureBuildSchedule_
@@ -371,7 +379,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.62';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.63';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -2084,7 +2092,7 @@ function mbLinkKeyFromUrl(url){if(!url)return null;if(/open\.spotify\.com/i.test
 function loadMbCache(){const text=readJsonFile(MB_CACHE_DOC_NAME);if(!text)return{};try{const raw=JSON.parse(text);const out={};Object.keys(raw).forEach(function(k){const v=raw[k];if(!v)return;if(Array.isArray(v.tags)){if(v.tags.length&&typeof v.tags[0]==='string')v.tags=v.tags.map(function(t){return{name:t,count:1};});out[k]=v;}else if(typeof v==='object'&&v.g!==undefined){var tags=v.g&&v.g!=='other'?[{name:v.g.toLowerCase(),count:1}]:[];out[k]={tags:tags,links:{},ts:v.ts||'2000-01-01',score:tags.length?85:null,manual:v.manual||false};}else if(typeof v==='string'){var tags=v&&v!=='other'?[{name:v.toLowerCase(),count:1}]:[];out[k]={tags:tags,links:{},ts:'2000-01-01',score:tags.length?85:null,manual:false};}});return out;}catch(e){Logger.log('MB cache parse error: '+e);return{};}}
 
 function saveMbCache(cache){writeJsonFile(MB_CACHE_DOC_NAME,JSON.stringify(cache));}
-function mbNeedsLookup(entry,retryDate,refreshDate){if(!entry)return true;if(entry.manual)return false;if(!entry.tags||!entry.tags.length)return!entry.ts||entry.ts<=retryDate;return entry.ts&&entry.ts<=refreshDate;}
+function mbNeedsLookup(entry,retryDate,refreshDate){if(!entry)return true;if(entry.manual||entry.pin)return false;if(!entry.tags||!entry.tags.length)return!entry.ts||entry.ts<=retryDate;return entry.ts&&entry.ts<=refreshDate;}
 
 function enrichWithMusicBrainz(appEvents,mbCache){var lookups=0;const today=formatLocalDate(new Date());const retryDate=offsetDate(-MB_RETRY_DAYS),refreshDate=offsetDate(-MB_REFRESH_DAYS);appEvents.forEach(function(ev){if(lookups>=MB_MAX_NEW_PER_RUN)return;(ev.a||[]).forEach(function(artist){if(!artist||!artist.trim()||lookups>=MB_MAX_NEW_PER_RUN)return;const key=artistCacheKey(artist),entry=mbCache[key];if(!mbNeedsLookup(entry,retryDate,refreshDate)){if(entry&&entry.tags&&entry.tags.length&&ev.g&&ev.g[0]==='Indie/Alt'){var g=tagsToGenreWithTaxonomy(entry.tags,SG2G);if(g)ev.g=[g];}return;}const result=mbLookupCompat_(artist);lookups++;mbCache[key]=result?{tags:result.tags,links:result.links||{},ts:today,score:result.score||null,manual:false,_src:result._src||undefined}:{tags:[],links:{},ts:today,score:null,manual:false};if(result&&result.tags.length&&ev.g&&ev.g[0]==='Indie/Alt'){var g=tagsToGenre(result.tags);if(g)ev.g=[g];}});});Logger.log('MB nightly: '+lookups+' lookups, cache: '+Object.keys(mbCache).length);}
 
@@ -2158,6 +2166,14 @@ function backfillMusicBrainzRun_() {
   // Falls back to fetching the sources if the feed can't be read.
   const allArtists = backfillArtistsFromFeed_() || backfillArtistsFromSources_(mbCache);
 
+  // v2.63: MusicBrainz links and "wrong artist" set in the app's Fix links pin
+  // the cache entry first (mbPinFromAppFixes_), so nothing below re-matches it.
+  try {
+    var pin = mbPinFromAppFixes_(mbCache, readOwnerJson_(ARTIST_FIXES_FILE), today);
+    if (pin.pinned || pin.cleared || pin.unpinned || pin.pending)
+      Logger.log('backfillMusicBrainz: app MB fixes: ' + pin.pinned + ' pinned, ' + pin.cleared + ' cleared, ' + pin.unpinned + ' unpinned, ' + pin.pending + ' pending');
+  } catch (pe) { Logger.log('backfillMusicBrainz: app MB fixes failed: ' + pe); }
+
   // Work in priority order under one time budget:
   //   1. lookups due (new artists, empty entries after 30 days, refresh after 90)
   //   2. relink: MB matched but the url-rels fetch failed (503), so no links
@@ -2177,7 +2193,7 @@ function backfillMusicBrainzRun_() {
     var e = mbCache[k];
     // conf 'tie' = picked by the v2.50 tie-break (California/US first), which
     // swapped "kuru" for a Sacramento band: those get a fresh v2.51 lookup.
-    return !isTitle[k] && e && !e.manual && (!(e.v >= ARTIST_LOOKUP_VERSION) || e.conf === 'tie') && todo.indexOf(k) === -1 && relink.indexOf(k) === -1;
+    return !isTitle[k] && e && !e.manual && !e.pin && (!(e.v >= ARTIST_LOOKUP_VERSION) || e.conf === 'tie') && todo.indexOf(k) === -1 && relink.indexOf(k) === -1;
   });
   Logger.log('backfillMusicBrainz: ' + Object.keys(allArtists).length + ' total artists (' +
              Object.keys(isTitle).length + ' event titles skipped), ' + todo.length + ' need lookup, ' +
