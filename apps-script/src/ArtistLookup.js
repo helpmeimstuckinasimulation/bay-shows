@@ -676,6 +676,67 @@ function overrideHasLinks_(ov) {
   return !!(ov && (ov.clearLinks || Object.keys(ov.links || {}).length));
 }
 
+// v2.64: a MusicBrainz link set in the app's Fix links re-points the artist's
+// cache entry, so its genre, tags and other links (Spotify, Bandcamp, ...) come
+// from that MB artist on the next backfill, not from the lookup's own pick. The
+// entry is pinned (pin: mbid) and the name lookup / recheck leave it alone.
+// "Wrong artist" with no MB link pins an empty entry (pin: 'none'), so the
+// wrong match's tags stop setting the genre. Taking the fix away unpins the
+// entry and dates it back, so the next backfill looks the name up again.
+// fixes null (file unreadable) changes nothing. Returns {pinned, cleared,
+// unpinned, pending}; pending = MB calls that failed (tried again next run).
+var MB_PIN_MAX_PER_RUN = 15;
+function mbPinFromAppFixes_(mbCache, fixes, today) {
+  var out = { pinned: 0, cleared: 0, unpinned: 0, pending: 0 };
+  if (!mbCache || !fixes || typeof fixes !== 'object' || Array.isArray(fixes)) return out;
+  var want = {};
+  Object.keys(fixes).forEach(function(raw) {
+    var r = fixes[raw];
+    if (!r || typeof r !== 'object') return;
+    var key = artistCacheKey(String(raw));
+    if (!key) return;
+    var id = mbIdFromUrl_(r.l && r.l.musicbrainz);
+    if (id) want[key] = id;
+    else if (r.x === true) want[key] = 'none';
+  });
+  var calls = 0;
+  Object.keys(want).forEach(function(key) {
+    var id = want[key], old = mbCache[key];
+    if (old && old.pin === id) return;
+    var keep = old && old.spAt;
+    if (id === 'none') {
+      mbCache[key] = { tags: [], links: {}, ts: today, score: null, manual: false, v: ARTIST_LOOKUP_VERSION, pin: 'none' };
+      if (keep) mbCache[key].spAt = keep;
+      out.cleared++;
+      return;
+    }
+    if (calls >= MB_PIN_MAX_PER_RUN || mbTooBusy_()) { out.pending++; return; }
+    calls++;
+    var r = mbFetchJson_(MB_LOOKUP_BASE + id + '?fmt=json&inc=url-rels+tags');
+    if (!r.ok || !r.data) { out.pending++; return; }
+    var links = {};
+    (r.data.relations || []).forEach(function(rel) {
+      if (rel['target-type'] !== 'url' || !rel.url || !rel.url.resource) return;
+      var k = MB_LINK_TYPES[rel.type] || mbLinkKeyFromUrl(rel.url.resource);
+      if (k && !links[k]) links[k] = rel.url.resource;
+    });
+    links.musicbrainz = 'https://musicbrainz.org/artist/' + id;
+    mbCache[key] = { tags: mbTagsFromArtist_(r.data), links: links, ts: today, score: 100, manual: false,
+                     v: ARTIST_LOOKUP_VERSION, mbid: id, mbName: String(r.data.name || ''), pin: id, tagAt: today };
+    // A Spotify link from MB stands; otherwise keep the last Spotify search date.
+    if (keep && !links.spotify) mbCache[key].spAt = keep;
+    out.pinned++;
+  });
+  Object.keys(mbCache).forEach(function(key) {
+    var e = mbCache[key];
+    if (!e || !e.pin || want[key]) return;
+    delete e.pin;
+    e.ts = '2000-01-01';
+    out.unpinned++;
+  });
+  return out;
+}
+
 // v2.57: a lookup match that nothing confirms. The 2026-12-20 audit found ~91
 // artists whose only links were MusicBrainz / Discogs / Last.fm, with no tags
 // and no Spotify: mostly 19hz DJs given an unrelated same-name US act ("Stiff",
@@ -685,7 +746,7 @@ function overrideHasLinks_(ov) {
 // Bandcamp, Instagram, a website), make the match count. The cache is unchanged.
 var WEAK_LINK_KINDS_ = { musicbrainz: 1, discogs: 1, lastfm: 1 };
 function weakLookupLinks_(entry) {
-  if (!entry || (entry.tags && entry.tags.length)) return false;
+  if (!entry || entry.pin || (entry.tags && entry.tags.length)) return false;
   var l = entry.links && typeof entry.links === 'object' ? entry.links : {};
   var kinds = Object.keys(l).filter(function(k) { return l[k]; });
   return kinds.length > 0 && kinds.every(function(k) { return WEAK_LINK_KINDS_[k] === 1; });

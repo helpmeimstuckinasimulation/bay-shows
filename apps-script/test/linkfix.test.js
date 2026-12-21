@@ -232,3 +232,65 @@ test('the artist page offers Fix links to the owner only, and syncs them as kind
     if (fs) assert.ok(+fs[1] >= 16, 'input/select under 16px: ' + m[1].slice(0, 80));
   }
 });
+
+// v2.64: a MusicBrainz link from Fix links re-points the cache entry.
+test('build: an app MusicBrainz link pins the cache entry to that MB artist', () => {
+  const s = loadScript({ now: '2026-12-21T12:00:00Z' });
+  s.Utilities.sleep = () => {};
+  const calls = [];
+  const id = '00000009-0000-0000-0000-000000000000';
+  s.UrlFetchApp = { fetch(url) {
+    calls.push(url);
+    const body = JSON.stringify({ id, name: 'Too $hort', tags: [{ name: 'hip hop', count: 5 }, { name: 'west coast hip hop', count: 3 }],
+      relations: [{ 'target-type': 'url', type: 'free streaming', url: { resource: 'https://open.spotify.com/artist/abc' } },
+                  { 'target-type': 'url', type: 'official homepage', url: { resource: 'https://tooshort.com/' } }] });
+    return { getResponseCode: () => 200, getContentText: () => body, getHeaders: () => ({}) };
+  } };
+  const cache = {
+    'too short': { tags: [], links: {}, ts: '2026-12-01', spAt: '2026-12-10' },
+    stiff: { tags: [{ name: 'rock', count: 1 }], links: { musicbrainz: MB(1) }, mbid: MB(1).slice(-36), ts: '2026-12-01' },
+    old: { tags: [], links: {}, ts: '2026-12-01', pin: 'none' },
+    other: { tags: [], links: {}, ts: '2026-12-01' },
+  };
+  const fixes = {
+    'too short': { t: 1, l: { musicbrainz: 'https://musicbrainz.org/artist/' + id } },
+    stiff: { t: 1, l: {}, x: true },
+  };
+  const r = plain(s.mbPinFromAppFixes_(cache, fixes, '2026-12-21'));
+  assert.deepEqual(r, { pinned: 1, cleared: 1, unpinned: 1, pending: 0 });
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /\/artist\/00000009-[^?]*\?fmt=json&inc=url-rels\+tags$/);
+  const t = plain(cache['too short']);
+  assert.equal(t.pin, id);
+  assert.equal(t.mbid, id);
+  assert.equal(t.mbName, 'Too $hort');
+  assert.deepEqual(t.tags.map(x => x.name), ['hip hop', 'west coast hip hop']);
+  assert.equal(t.links.musicbrainz, 'https://musicbrainz.org/artist/' + id);
+  assert.equal(t.links.homepage, 'https://tooshort.com/');
+  assert.ok(Object.values(t.links).includes('https://open.spotify.com/artist/abc'));
+  assert.equal(t.spAt, undefined, 'MB gave Spotify');
+  assert.equal(cache.stiff.pin, 'none');
+  assert.deepEqual(plain(cache.stiff.tags), [], 'wrong match tags dropped');
+  assert.equal(cache.old.pin, undefined, 'fix gone: unpinned');
+  assert.equal(cache.old.ts, '2000-01-01', 'and looked up again');
+  assert.equal(cache.other.pin, undefined);
+  // Pinned entries skip the name lookup and the weak-match hold-back.
+  assert.equal(s.mbNeedsLookup(cache['too short'], '2030-01-01', '2030-01-01'), false);
+  assert.equal(s.weakLookupLinks_({ pin: id, tags: [], links: { musicbrainz: MB(9) } }), false);
+  // Second run: already pinned, no MB call.
+  s.mbPinFromAppFixes_(cache, fixes, '2026-12-22');
+  assert.equal(calls.length, 1);
+  // Unreadable fixes file changes nothing.
+  assert.deepEqual(plain(s.mbPinFromAppFixes_(cache, null, '2026-12-22')), { pinned: 0, cleared: 0, unpinned: 0, pending: 0 });
+  assert.equal(cache['too short'].pin, id);
+});
+
+test('build: a failed MB call leaves the entry for the next run', () => {
+  const s = loadScript({ now: '2026-12-21T12:00:00Z' });
+  s.Utilities.sleep = () => {};
+  s.UrlFetchApp = { fetch() { return { getResponseCode: () => 503, getContentText: () => '{}', getHeaders: () => ({}) }; } };
+  const cache = { x: { tags: [], links: {}, ts: '2026-12-01' } };
+  const r = plain(s.mbPinFromAppFixes_(cache, { x: { t: 1, l: { musicbrainz: MB(4) } } }, '2026-12-21'));
+  assert.equal(r.pending, 1);
+  assert.equal(cache.x.pin, undefined);
+});
