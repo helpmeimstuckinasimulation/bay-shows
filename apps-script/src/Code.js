@@ -1,6 +1,16 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.63 (genre set by hand in the app):
+ *   - Fix links records in bay_shows_artist_fixes.json can carry g (genre) and
+ *     s (up to 3 subgenres) from the artist page's "Set genre" (PWA v19.48).
+ *     applyAppLinkFixes_ puts g over the overrides sheet's Artists genre, so it
+ *     wins in inferGenres like column C; works for artists with no MusicBrainz
+ *     match. A show whose genre came from such an act gets its subgenres first
+ *     (overrideSubgenres_), and artistLinks carry them as `gs`.
+ *   - Unconfirmed lookup matches (`mw`) stay held back unless an override sets
+ *     links; an override row with only a genre or tags no longer releases them.
+ *
  * CHANGES IN v2.62 (more builds a day):
  *   - buildBayShows runs at 4, 8, 11 AM and 2, 5, 8 PM Pacific (Script Property
  *     BUILD_HOURS; "off" = manage triggers by hand). ensureBuildSchedule_
@@ -371,7 +381,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.62';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.63';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1984,6 +1994,9 @@ var finalPrice = priceRef.value || price;
   var mbSubgenre=null;
   if(!dedupedTags.length&&artists.length&&mbCache){var sgTags=subgenreActTags_(artists,mbCache,overrides||{},taxonomy||SG2G,finalG);if(sgTags)mbSubgenre=mbDerivedSubgenre(sgTags,finalG);}
   var finalSg=dedupedTags.length?dedupedTags:(mbSubgenre?[mbSubgenre]:[]);
+  // v2.63: subgenres set by hand in the app come first (owner beats every source).
+  var ovSubs=overrideSubgenres_(artists,overrides||{},finalG);
+  if(ovSubs.length){var ovSeen={};ovSubs.forEach(function(x){ovSeen[x.toLowerCase()]=true;});finalSg=ovSubs.concat((dedupedTags.length?dedupedTags:[]).filter(function(x){return!ovSeen[String(x).toLowerCase().trim()];}));}
  
   // Build structured links object. Source for merged rl+hz records is 'riotlist'
   // but the lk came from 19hz, so route it through the 19hz heuristic.
@@ -2018,7 +2031,8 @@ function buildArtistLinksMap(mbCache,events,overrides,taxonomy){
     var entry=mbCache[key]||{};
     var ov=ovArtists[key];
     // v2.57: unconfirmed lookup matches stay off the page unless a person set links.
-    var weak=!ov&&weakLookupLinks_(entry);
+    // v2.63: a genre set by hand doesn't confirm the match (links only).
+    var weak=!overrideHasLinks_(ov)&&weakLookupLinks_(entry);
     var links=weak?{}:mergeArtistLinks_(entry.links&&typeof entry.links==='object'?entry.links:{},ov);
     var hasLinks=Object.keys(links).length>0;
     if(weak){weakCount++;var mw=mbIdFromUrl_(entry.links.musicbrainz);if(mw)links.mw=mw;}
@@ -2026,6 +2040,7 @@ function buildArtistLinksMap(mbCache,events,overrides,taxonomy){
     if(!hasLinks&&!g&&!links.mw)return;
     if(hasLinks)withLinks++;
     if(g)links.g=g;
+    if(ov&&ov.genre&&ov.genre===g&&ov.subs&&ov.subs.length)links.gs=ov.subs.slice();
     map[key]=links;
   });
   Logger.log('buildArtistLinksMap: '+withLinks+' artists with links, '+weakCount+' unconfirmed matches held back, '+Object.keys(map).length+' entries');
