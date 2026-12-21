@@ -614,6 +614,9 @@ function mergeArtistLinks_(cacheLinks, ov) {
 // x: true = hide the looked-up links}}. A record with no links and no x is a
 // reset (kept so other devices pick it up). Fixes go on top of the overrides
 // sheet row: the app's link wins per kind, and x works like the sheet's "none".
+// v2.63: "Set genre" (PWA v19.48) adds g (a top genre) and s (up to 3 of its
+// subgenres). g replaces the sheet's Artists genre (column C), so it beats every
+// other genre source in inferGenres; s goes on as ov.subs (overrideSubgenres_).
 var ARTIST_FIXES_FILE = 'bay_shows_artist_fixes.json';
 var ARTIST_FIX_KINDS_ = { spotify: 1, bandcamp: 1, homepage: 1, apple_music: 1, youtube: 1, soundcloud: 1, instagram: 1, discogs: 1, musicbrainz: 1, lastfm: 1 };
 function applyAppLinkFixes_(overrides, fixes) {
@@ -629,20 +632,51 @@ function applyAppLinkFixes_(overrides, fixes) {
       if (ARTIST_FIX_KINDS_[k] === 1 && /^https:\/\/\S+$/i.test(u) && u.length <= 400) links[k] = u;
     });
     var clear = r.x === true;
-    if (!clear && !Object.keys(links).length) return;
+    var g = appFixGenreName_(r.g), subs = [];
+    if (g && Array.isArray(r.s)) r.s.forEach(function(x) {
+      var sg = appFixGenreName_(x);
+      if (sg && subs.indexOf(sg) === -1 && subs.length < APP_FIX_MAX_SUBS_) subs.push(sg);
+    });
+    if (!clear && !Object.keys(links).length && !g) return;
     var key = artistCacheKey(String(raw));
     if (!key) return;
     var ov = overrides.artists[key] || { tags: [], genre: '', links: {}, clearLinks: false };
     var merged = {};
     Object.keys(ov.links || {}).forEach(function(k) { merged[k] = ov.links[k]; });
     Object.keys(links).forEach(function(k) { merged[k] = links[k]; });
-    overrides.artists[key] = { tags: ov.tags || [], genre: ov.genre || '', links: merged, clearLinks: !!ov.clearLinks || clear };
+    var next = { tags: ov.tags || [], genre: g || ov.genre || '', links: merged, clearLinks: !!ov.clearLinks || clear };
+    if (g) next.subs = subs; else if (ov.subs) next.subs = ov.subs;
+    overrides.artists[key] = next;
     n++;
   });
   return n;
 }
 
-// v2.63: a MusicBrainz link set in the app's Fix links re-points the artist's
+var APP_FIX_MAX_SUBS_ = 3;
+function appFixGenreName_(x) {
+  var s = typeof x === 'string' ? x.trim() : '';
+  return s && s.length <= 60 ? s : '';
+}
+
+// v2.63: subgenres set by hand ("Set genre") for a show: those of each act whose
+// hand-set genre is one of the show's genres, in bill order. [] when none.
+function overrideSubgenres_(artists, overrides, genres) {
+  var out = [], ovA = (overrides && overrides.artists) || {};
+  (artists || []).forEach(function(a) {
+    if (!a) return;
+    var ov = ovA[artistCacheKey(a)];
+    if (!ov || !ov.genre || !ov.subs || !ov.subs.length) return;
+    if ((genres || []).indexOf(ov.genre) === -1) return;
+    ov.subs.forEach(function(sg) { if (out.indexOf(sg) === -1) out.push(sg); });
+  });
+  return out;
+}
+// A person set links (sheet column D or Fix links), not just a genre.
+function overrideHasLinks_(ov) {
+  return !!(ov && (ov.clearLinks || Object.keys(ov.links || {}).length));
+}
+
+// v2.64: a MusicBrainz link set in the app's Fix links re-points the artist's
 // cache entry, so its genre, tags and other links (Spotify, Bandcamp, ...) come
 // from that MB artist on the next backfill, not from the lookup's own pick. The
 // entry is pinned (pin: mbid) and the name lookup / recheck leave it alone.

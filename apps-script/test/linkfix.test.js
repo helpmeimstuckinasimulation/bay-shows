@@ -233,7 +233,7 @@ test('the artist page offers Fix links to the owner only, and syncs them as kind
   }
 });
 
-// v2.63: a MusicBrainz link from Fix links re-points the cache entry.
+// v2.64: a MusicBrainz link from Fix links re-points the cache entry.
 test('build: an app MusicBrainz link pins the cache entry to that MB artist', () => {
   const s = loadScript({ now: '2026-12-21T12:00:00Z' });
   s.Utilities.sleep = () => {};

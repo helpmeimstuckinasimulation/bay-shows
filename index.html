@@ -65,7 +65,20 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.48
+// BAY SHOWS PWA  v19.49
+//
+// Changes vs v19.47 (set genre by hand):
+//   - Artist page "Set genre" (owner only, next to Fix links): pick the genre
+//     and up to 3 of its subgenres for any artist, MusicBrainz match or not.
+//     Saved as g / s on the artist's Fix links record (localStorage + Drive
+//     bay_shows_artist_fixes.json, newest wins per artist); the build (v2.63)
+//     gives it the same top priority as the overrides sheet. The artist page
+//     shows it right away; show cards change at the next build. "Tag genres"
+//     (MusicBrainz votes) is unchanged. LINKFIX block, genrefix.test.js.
+//   - Feed artistLinks `gs`: an artist's hand-set subgenres.
+//
+// Changes vs v19.48: Fix links has "Find on MusicBrainz"; a pasted MusicBrainz
+//   link now also re-points the build's lookup (Apps Script v2.64).
 //
 // Changes vs v19.45 (declutter):
 //   - Show cards keep tickets/info, ☆ and a new "⋯"; map, calendar (.ics and
@@ -338,7 +351,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.48';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.49';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -998,8 +1011,9 @@ function followCalUnstars(events, matchOf, onCal, uid, todayStr) {
 // (bay_shows_artist_fixes.json, newest wins per artist, like follows). The
 // nightly build reads the Drive file (applyAppLinkFixes_ in ArtistLookup.js),
 // and the app lays the same fixes over the feed's links right away.
-// Record: {t: ms, n: display name, l: {kind: https url}, x: true = wrong match}.
-// No links and no x = reset to the lookup; kept so other devices pick it up.
+// Record: {t: ms, n: display name, l: {kind: https url}, x: true = wrong match,
+// g: genre set by hand (v19.48), s: up to 3 of its subgenres}.
+// No links, no x and no g = reset to the lookup; kept so other devices pick it up.
 const LINKFIX_KEY = 'bay-artist-fixes-v1';
 const GOOG_LINKFIX_FILE = 'bay_shows_artist_fixes.json';
 const LINKFIX_KINDS = ['spotify', 'bandcamp', 'homepage', 'apple_music', 'youtube', 'soundcloud', 'instagram', 'discogs', 'musicbrainz', 'lastfm'];
@@ -1056,9 +1070,21 @@ function cleanLinkFix(r) {
   for (const k of LINKFIX_KINDS) if (typeof src[k] === 'string' && /^https:\/\/\S+$/i.test(src[k]) && src[k].length <= 400) l[k] = src[k];
   const out = { t: r.t, n: typeof r.n === 'string' ? r.n.slice(0, 200) : '', l };
   if (r.x === true) out.x = true;
+  const g = cleanGenreName(r.g);
+  if (g) {
+    out.g = g;
+    const s = (Array.isArray(r.s) ? r.s : []).map(cleanGenreName).filter(Boolean)
+      .filter((x, i, a) => a.indexOf(x) === i).slice(0, GENREFIX_MAX_SUBS);
+    if (s.length) out.s = s;
+  }
   return out;
 }
 const linkFixActive = r => !!(r && (r.x === true || Object.keys(r.l || {}).length));
+// v19.48 "Set genre": works for any artist, MusicBrainz match or not.
+const GENREFIX_MAX_SUBS = 3;
+const genreFixActive = r => !!(r && typeof r.g === 'string' && r.g);
+const artistFixActive = r => linkFixActive(r) || genreFixActive(r);
+const cleanGenreName = x => (typeof x === 'string' && x.trim() && x.trim().length <= 60) ? x.trim() : '';
 // Per artist, the newer record wins (tie: the remote one, so devices agree).
 function mergeLinkFixes(local, remote) {
   const out = {};
@@ -1077,28 +1103,40 @@ const sameLinkFixes = (a, b) => {
   if (ka.join('\n') !== kb.join('\n')) return false;
   return ka.every(k => JSON.stringify(cleanLinkFix(a[k])) === JSON.stringify(validLinkFix(b[k]) ? cleanLinkFix(b[k]) : null));
 };
-// Change one artist's fix: patch = {l?, x?}; l replaces the whole link set.
+// Change one artist's fix: patch = {l?, x?, g?, s?}; l replaces the whole link
+// set, g: '' clears the hand-set genre (and its subgenres).
 function setLinkFix(state, name, patch, now) {
   const k = linkFixKey(name);
   if (!k) return state;
   const cur = state && validLinkFix(state[k]) ? cleanLinkFix(state[k]) : { t: 0, n: name, l: {} };
   const next = { ...cur, ...patch, t: Math.max(now, cur.t + 1), n: name };
   if (next.x !== true) delete next.x;
+  if (!cleanGenreName(next.g)) { delete next.g; delete next.s; }
   return { ...(state || {}), [k]: cleanLinkFix(next) };
 }
 // One artist's links as shown: the looked-up ones (none when x), with the hand
-// set ones on top. `g` (genre) always stays; `mw` goes once anything is set.
+// set ones on top. `g` (genre) and `gs` (its subgenres) always stay, and a
+// hand-set genre replaces them; `mw` goes once any link fix is set.
 function applyLinkFix(base, fix) {
   const b = base || {};
-  if (!linkFixActive(fix)) return b;
+  const lf = linkFixActive(fix), gf = genreFixActive(fix);
+  if (!lf && !gf) return b;
   const out = {};
-  if (!fix.x) for (const k in b) if (k !== 'mw') out[k] = b[k];
-  if (typeof b.g === 'string') out.g = b.g;
-  Object.assign(out, fix.l || {});
+  if (!lf) Object.assign(out, b);
+  else {
+    if (!fix.x) for (const k in b) if (k !== 'mw') out[k] = b[k];
+    if (typeof b.g === 'string') out.g = b.g;
+    if (Array.isArray(b.gs)) out.gs = b.gs;
+    Object.assign(out, fix.l || {});
+  }
+  if (gf) {
+    out.g = fix.g;
+    out.gs = (fix.s || []).slice();   // [] = genre chip only, not the first show's subgenres
+  }
   return out;
 }
 function applyLinkFixes(artistLinks, fixes) {
-  const keys = Object.keys(fixes || {}).filter(k => linkFixActive(fixes[k]));
+  const keys = Object.keys(fixes || {}).filter(k => artistFixActive(fixes[k]));
   if (!keys.length) return artistLinks || {};
   const out = { ...(artistLinks || {}) };
   for (const k of keys) out[k] = applyLinkFix(out[k], fixes[k]);
@@ -3866,7 +3904,7 @@ function LinkFixEditor({ name, links, fix, onSet }) {
       React.createElement("a", { href: `https://bandcamp.com/search?q=${q}&item_type=b`, target: '_blank', rel: 'noopener', style: small }, "Find on Bandcamp \u2197"),
       React.createElement("a", { href: `https://musicbrainz.org/search?query=${q}&type=artist&method=indexed`, target: '_blank', rel: 'noopener', style: small }, "Find on MusicBrainz \u2197")
     ),
-    // v19.48: a MusicBrainz link here also re-points the nightly lookup (genre,
+    // v19.49: a MusicBrainz link here also re-points the nightly lookup (genre,
     // tags and the other links come from that MB artist after the next backfill).
     own.musicbrainz && React.createElement("div", { style: { color: 'var(--text3)', fontSize: '10px', marginBottom: '6px' } },
       "Genre and the other links follow this MusicBrainz artist after the next lookup run (every 4 hours)."),
@@ -3896,6 +3934,47 @@ function LinkFixEditor({ name, links, fix, onSet }) {
   );
 }
 
+// v19.48: owner-only "Set genre" box on the artist page. Any artist, with or
+// without a MusicBrainz match: saved with the artist's Fix links record (g, s)
+// in Drive, which the build reads with the same top priority as the overrides
+// sheet's Artists tab. Taps save right away.
+function GenreFixEditor({ name, fix, onSet }) {
+  const cur = genreFixActive(fix) ? fix.g : null;
+  const curSubs = (cur && fix.s) || [];
+  const box = { border: '1px dashed var(--border2)', borderRadius: '4px', padding: '8px', marginBottom: '10px', fontSize: '11px', color: 'var(--text2)' };
+  const row = { display: 'flex', gap: '5px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '6px' };
+  const pill = (color, on) => ({ ...S.tag(color), fontSize: '10px', padding: '3px 8px', cursor: 'pointer', background: on ? color + '55' : color + '11', fontWeight: on ? 700 : 400 });
+  const small = { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid var(--border2)', color: 'var(--text2)', background: 'transparent', cursor: 'pointer' };
+  const pickTop = t => {
+    // Same genre: keep its subgenres. New genre: its subgenres start empty.
+    onSet(name, { g: t, s: t === cur ? curSubs : [] });
+  };
+  const toggleSub = sg => {
+    const on = curSubs.includes(sg);
+    if (!on && curSubs.length >= GENREFIX_MAX_SUBS) return;
+    onSet(name, { g: cur, s: on ? curSubs.filter(x => x !== sg) : curSubs.concat([sg]) });
+  };
+  const color = (cur && GENRES[cur] && GENRES[cur].color) || 'var(--text2)';
+  const subs = cur ? (SUBGENRES_BY_TOP[cur] || []) : [];
+  return React.createElement("div", { style: box },
+    React.createElement("div", { style: { marginBottom: '6px' } }, cur ? 'Genre set by you' : 'Pick this artist’s genre'),
+    React.createElement("div", { style: row },
+      GENRE_KEYS.map(t => React.createElement("button", { key: t, style: pill(GENRES[t].color, t === cur), onClick: () => pickTop(t) }, GENRES[t].label))
+    ),
+    subs.length > 0 && React.createElement("div", { style: { ...row, paddingLeft: '8px', borderLeft: `2px solid ${color}55` } },
+      subs.map(sg => {
+        const on = curSubs.includes(sg);
+        const full = !on && curSubs.length >= GENREFIX_MAX_SUBS;
+        return React.createElement("button", { key: sg, disabled: full, style: { ...pill(color, on), opacity: full ? 0.4 : 1 }, onClick: () => toggleSub(sg) }, (on ? '✓ ' : '+ ') + sg);
+      })
+    ),
+    React.createElement("div", { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', color: 'var(--text3)', fontSize: '10px' } },
+      React.createElement("span", null, cur ? `Up to ${GENREFIX_MAX_SUBS} subgenres. Saved to your Drive; shows pick it up at the next build.` : 'Saved to your Drive; beats MusicBrainz and every other genre source.'),
+      cur && React.createElement("button", { onClick: () => onSet(name, { g: '' }), style: small }, "Reset to automatic")
+    )
+  );
+}
+
 function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSetLinkFix, streamer, onSetStreamer, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onVenueClick, onBack, onClose }) {
   const artistEvents = events.filter(e =>
     artistArray(e.a).some(a => a.toLowerCase() === artistName.toLowerCase())
@@ -3912,6 +3991,7 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
   const toggleSpotifyApp = () => { const v = !spotifyApp; setSpotifyApp(v); lsSet(SPOTIFY_APP_KEY, v); };
   const [mbPickerOpen, setMbPickerOpen] = useState(false);
   const [fixOpen, setFixOpen] = useState(false);
+  const [genreOpen, setGenreOpen] = useState(false);
   const linkFix = (linkFixes || {})[linkFixKey(artistName)] || null;
   // undefined = checking (or no MBID), null = check failed, array = URLs on MB.
   const [mbExisting, setMbExisting] = useState(undefined);
@@ -3953,7 +4033,9 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
           .filter(gRaw => gRaw && typeof gRaw === 'string' && gRaw.trim() && (() => { const k = resolveGenre(gRaw); return k !== 'other' && GENRE_KEYS_SET.has(k); })())
           .map(gRaw => ({ key: resolveGenre(gRaw), ...GENRES[resolveGenre(gRaw)] }))
           .filter((item, idx, arr) => arr.findIndex(x => x.key === item.key) === idx);
-        const chips = genreChips(genreBadges, src.sg, 0);
+        // v19.48: a genre set by hand (or the build's copy of it) brings its own
+        // subgenres (`gs`); otherwise the first show's.
+        const chips = genreChips(genreBadges, Array.isArray(mbLinks.gs) ? mbLinks.gs : src.sg, 0);
         if (!chips.length) return null;
         return React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '10px' } },
           chips.map((g, gi) => React.createElement("span", { key: gi, style: S.tag(g.color) }, g.label))
@@ -3974,8 +4056,16 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
           onClick: () => setFixOpen(o => !o),
           title: 'Add a link the lookup missed, or hide a wrong match (only you see this)',
           style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid var(--border2)', color: fixOpen ? 'var(--text)' : 'var(--text2)', background: 'transparent', cursor: 'pointer' }
-        }, (fixOpen ? 'Fix links ▴' : 'Fix links ▾') + (linkFixActive(linkFix) ? ' ✓' : ''))
+        }, (fixOpen ? 'Fix links ▴' : 'Fix links ▾') + (linkFixActive(linkFix) ? ' ✓' : '')),
+        isOwner && onSetLinkFix && React.createElement("button", {
+          onClick: () => setGenreOpen(o => !o),
+          title: 'Set this artist’s genre and subgenres (only you see this)',
+          style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid var(--border2)', color: genreOpen ? 'var(--text)' : 'var(--text2)', background: 'transparent', cursor: 'pointer' }
+        }, (genreOpen ? 'Set genre ▴' : 'Set genre ▾') + (genreFixActive(linkFix) ? ' ✓' : ''))
       ),
+      genreOpen && isOwner && onSetLinkFix && React.createElement(GenreFixEditor, {
+        name: artistName, fix: linkFix, onSet: onSetLinkFix
+      }),
       fixOpen && isOwner && onSetLinkFix && React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '8px' } },
         ...ARTIST_BACKEND_LINKS.filter(({ key }) => mbLinks[key]).map(({ key, label, color }) =>
           React.createElement("a", {
