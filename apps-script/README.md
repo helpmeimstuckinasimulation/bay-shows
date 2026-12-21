@@ -225,6 +225,12 @@ are safe to fill in. Nothing is merged. Turn off with Script Property
 `DEDUPE_SHADOW_OFF = 1`. Skipped when the build already ran past 4 minutes.
 No new scopes.
 
+**Since v2.65** one slice of the rule is live (`dedupeFindSameTime19hz_` in
+`src/Dedupe.js`): a venue-source listing merges into a 19hz one-off at the same
+venue with exactly the same start time (24 of 24 such shadow pairs were the same
+show). Off with `DEDUPE_SAME_TIME_OFF = 1`. Those pairs no longer reach the log;
+the rest (The List, same source, 19hz weekly, near times) still do.
+
 ## Yoshi's (`src/Yoshis.js`, v2.41)
 
 The calendar page lists multi-night runs as one row ("Fri 12.11 to Sun 12.13").

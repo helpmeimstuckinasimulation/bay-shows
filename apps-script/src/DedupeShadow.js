@@ -20,6 +20,8 @@
 // only gets Last seen and Builds (days seen, since v2.62) updated. Rows are only ever appended, never
 // reordered, and the build writes columns A-O only, so the Verdict and Notes
 // columns (P, Q) are safe to fill in by hand.
+// Since v2.65 the 19hz vs venue-source, exact-same-time slice is live in mergeEvents
+// (dedupeFindSameTime19hz_), so those pairs are merged and no longer logged.
 // Off with Script Property DEDUPE_SHADOW_OFF = 1. Never throws into the build.
 
 var DEDUPE_SHADOW_SHEET_NAME = 'bay_shows_dedupe_shadow';
