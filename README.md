@@ -133,8 +133,8 @@ inside a billing; venues match on the same key or as a prefix. Shows by followed
 artists are pushed to `/cal` as stars at the follow time; unfollowing pushes
 unstars at the unfollow time. Followed venues stay off the calendar.
 
-Follow suggestions (PWA v19.50): ♥ Following ▸ *Suggestions from what you listen
-to* lists artists you play that have upcoming shows, from ListenBrainz, Spotify or both.
+Follow suggestions (PWA v19.50): ♥ Following ▸ *Suggestions from what you play and
+follow* lists artists you play that have upcoming shows, from ListenBrainz, Spotify or both.
 `POST /listen` (session Bearer, app origin) relays one upstream page per call:
 `{action: status | lb_set | spotify_start | spotify_top |
 spotify_following | spotify_saved | spotify_disconnect}`. KV `listen:<google sub>`
@@ -150,6 +150,15 @@ Spotify gives rankings, not counts: a top-artist place is ignored while its peri
 weeks, 6 months, a year) includes a tap that went to Spotify, unless the person already
 played the artist, follows it, or saved its songs. Artists left out only for this are
 listed under *show* at the end of the list.
+
+Similar artists (PWA v19.54): the *SIMILAR* list shows artists with upcoming shows that
+ListenBrainz users play alongside artists the person plays or follows, with "because you
+play X". Follows alone are enough, so it works with no ListenBrainz, Spotify or Google
+account. Spotify's own related-artists API is closed to apps registered since
+2024-11-27, so ListenBrainz is the only source of similarity. The build side
+(`apps-script/src/Similar.js`) looks up each listed artist that has a trusted MusicBrainz
+id and pushes `{names, sim: {artist: [[close], [wider]]}}` to `/feed?part=similar`; the
+matching happens in the browser. One close match lists an artist, wider ones need two.
 
 Setup, in the Worker's
 *Settings ▸ Variables and Secrets*, as secrets: `SPOTIFY_CLIENT_ID`,

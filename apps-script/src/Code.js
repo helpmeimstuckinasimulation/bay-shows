@@ -1,6 +1,12 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.67 (similar artists):
+ *   - backfillMusicBrainz spends up to its first 60 s asking ListenBrainz which
+ *     artists are played alongside each listed one, keeps the answers in Drive
+ *     (bay_shows_similar) and pushes them to the Worker (/feed?part=similar) for
+ *     the app's "similar" suggestions. Similar.js. Off: SIMILAR_OFF = 1.
+ *
  * CHANGES IN v2.66 (Apple Music lookups through the Worker):
  *   - iTunes Search answered Apps Script's shared Google servers with 403 after
  *     a few searches (log 2026-12-21: "403 from iTunes Search (rate limit)"),
@@ -407,7 +413,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.66';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.67';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -2207,6 +2213,10 @@ function backfillMusicBrainzRun_() {
     if (pin.pinned || pin.cleared || pin.unpinned || pin.pending)
       Logger.log('backfillMusicBrainz: app MB fixes: ' + pin.pinned + ' pinned, ' + pin.cleared + ' cleared, ' + pin.unpinned + ' unpinned, ' + pin.pending + ' pending');
   } catch (pe) { Logger.log('backfillMusicBrainz: app MB fixes failed: ' + pe); }
+
+  // v2.67: similar artists for the app's suggestions, first because the lookups
+  // below usually use up the run. At most SIMILAR_RUN_MS of it (Similar.js).
+  similarRefresh_(allArtists, mbCache, today);
 
   // Work in priority order under one time budget:
   //   1. lookups due (new artists, empty entries after 30 days, refresh after 90)

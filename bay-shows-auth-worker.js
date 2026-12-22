@@ -7,7 +7,7 @@
  *   GET  /callback  — exchanges code for tokens, starts a session, redirects back to app
  *   POST /refresh   — mints a new access token for the caller's session
  *   POST /logout    — revokes the caller's session
- *   GET  /feed      — edge copy of the Apps Script feed (?part=v2 default, ?part=links)
+ *   GET  /feed      — edge copy of the Apps Script feed (?part=v2 default, ?part=links, ?part=similar)
  *   GET  /ics       — echoes an app-built VCALENDAR as text/calendar (add to calendar)
  *   GET  /s/<id>    — shared-show link preview (Open Graph), forwards to the app
  *   PUT  /feed      — Apps Script pushes a new copy (Bearer FEED_PUSH_SECRET)
@@ -374,7 +374,7 @@ async function handleLogout(request, env) {
 // PUT does no JSON.parse: a 0.8 MB parse can exceed the free plan's 10 ms CPU
 // limit. built_at comes from the X-Built-At header instead.
 
-const FEED_PARTS     = { v2: 'feed:v2', links: 'feed:links' };
+const FEED_PARTS     = { v2: 'feed:v2', links: 'feed:links', similar: 'feed:similar' };   // similar: Apps Script Similar.js, for the app's suggestions
 const FEED_MAX_BYTES = 20 * 1024 * 1024;   // KV values cap at 25 MiB; v2 is ~0.8 MB
 const FEED_EDGE_TTL  = 60;                 // seconds in each data center's cache
 const feedBuiltKey   = part => 'feed:built:' + part;

@@ -65,7 +65,15 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.53
+// BAY SHOWS PWA  v19.54
+//
+// Changes vs v19.53:
+//   - Suggestions has a third list, SIMILAR: artists with upcoming shows that
+//     ListenBrainz users play alongside artists this person plays or follows,
+//     each with "because you play X". It works from follows alone, so it needs
+//     no ListenBrainz, Spotify or Google account. The similar-artist lists come
+//     from the Worker (/feed?part=similar, Apps Script Similar.js).
+//     LISTEN block, similar.test.js.
 //
 // Changes vs v19.52:
 //   - Listens that began with a tap on a listen link here no longer count toward
@@ -382,7 +390,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.53';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.54';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -410,6 +418,7 @@ const LINKS_URL    = WEB_APP_URL + '?part=links';
 // v19.6: edge copy on the Worker (same host as WORKER_BASE below).
 const EDGE_FEED_URL  = 'https://bay-shows-auth.dranahan.workers.dev/feed';
 const EDGE_LINKS_URL = EDGE_FEED_URL + '?part=links';
+const EDGE_SIMILAR_URL = EDGE_FEED_URL + '?part=similar';   // v19.54, only read by the suggestions list
 const EDGE_TIMEOUT_MS = 5000;                  // then fall back to Apps Script
 const EDGE_MAX_AGE_MS = 26 * 60 * 60 * 1000;   // older edge copy = push is broken; use Apps Script
 
@@ -1430,30 +1439,38 @@ const listenHeld = (r, min = LISTEN_MIN_PLAYS) => !listenCounts(r, min) && (r.to
 // A listed artist matches on its Spotify id, then its MusicBrainz id, then its
 // name. The name alone isn't enough when both sides have a Spotify id and they
 // differ: that's another artist with the same name.
-function listenSuggestions(hist, rows, linksOf, follows, clicks) {
-  const artists = listenArtists(hist, clicks);
+const listenMatcher = (artists, linksOf) => {
   const byKey = new Map(), byId = new Map(), byMbid = new Map();
   for (const a of artists) {
     byKey.set(a.key, a);
     for (const id of a.ids) if (!byId.has(id)) byId.set(id, a);
     for (const id of a.mbids) if (!byMbid.has(id)) byMbid.set(id, a);
   }
+  return row => {
+    const links = linksOf(row.name) || {};
+    const id = listenSpotifyId(links.spotify);
+    const mb = listenMbid(links);
+    const a = (id && byId.get(id)) || (mb && byMbid.get(mb));
+    if (a) return a;
+    const same = byKey.get(row.key);
+    return same && !(id && same.ids.length && !same.ids.includes(id)) ? same : null;
+  };
+};
+// name -> whether any follow record already covers it.
+const listenDecided = follows => {
   const st = follows || {}, idx = buildFollowIndex(st), cache = new Map();
-  const decided = name => {
+  return name => {
     if (validFollowRec(st[followKey('a', name)])) return true;
     const r = followRecFor(name, idx.artists, cache, false);
     return !!(r && r.s);
   };
+};
+function listenSuggestions(hist, rows, linksOf, follows, clicks) {
+  const artists = listenArtists(hist, clicks);
+  const match = listenMatcher(artists, linksOf), decided = listenDecided(follows);
   const soon = [], held = [], playing = new Set();
   for (const row of rows || []) {
-    const links = linksOf(row.name) || {};
-    const id = listenSpotifyId(links.spotify);
-    const mb = listenMbid(links);
-    let a = (id && byId.get(id)) || (mb && byMbid.get(mb)) || null;
-    if (!a) {
-      const same = byKey.get(row.key);
-      if (same && !(id && same.ids.length && !same.ids.includes(id))) a = same;
-    }
+    const a = match(row);
     if (!a) continue;
     playing.add(a);
     if (!listenCounts(a) && !listenHeld(a)) continue;
@@ -1465,6 +1482,58 @@ function listenSuggestions(hist, rows, linksOf, follows, clicks) {
   const later = rest.filter(a => listenCounts(a, LISTEN_MIN_PLAYS_LATER)).sort(best).slice(0, LISTEN_LATER_MAX);
   held.push(...rest.filter(a => listenHeld(a, LISTEN_MIN_PLAYS_LATER)));
   return { soon: soon.sort(best), later, held: held.sort((x, y) => (x.key < y.key ? -1 : 1)) };
+}
+// Listed artists the person doesn't play yet, but that ListenBrainz users play
+// alongside ones they play or follow (v19.54).
+//   similar  the Worker's /feed?part=similar (apps-script/src/Similar.js):
+//            {names: [name], sim: {artistLinks key: [[close], [wider]]}}, both
+//            lists indexes into names. close = its ~20 most similar artists,
+//            wider = the rest of the top 100.
+//   simKeyOf name -> its artistLinks key
+// The starting artists are the ones that count as played (listenCounts) plus
+// everyone followed; an artist set to not following is never a starting artist.
+// One close match is enough; wider ones only count from two up. An artist that is
+// on many listed artists' lists (Radiohead) says little, so it weighs less.
+const SIMILAR_MAX = 100, SIMILAR_WIDE = 0.35, SIMILAR_FOLLOW_W = 0.8;
+function similarSuggestions(similar, simKeyOf, hist, rows, linksOf, follows, clicks) {
+  const sim = (similar && similar.sim) || {}, names = (similar && similar.names) || [];
+  const artists = listenArtists(hist, clicks), seeds = new Map();
+  for (const a of artists) if (listenCounts(a)) seeds.set(a.key, { name: a.name, w: Math.min(a.score, 10) / 10, plays: true });
+  for (const k of Object.keys(follows || {})) {
+    const r = follows[k], key = k.slice(2);
+    if (k[0] !== 'a' || !validFollowRec(r)) continue;
+    if (r.s === 'm') seeds.delete(key);
+    else if (r.s === 'f') { const s = seeds.get(key); seeds.set(key, { name: r.n || key, plays: !!s, w: Math.max(SIMILAR_FOLLOW_W, s ? s.w : 0) }); }
+  }
+  if (!seeds.size) return [];
+  const seedAt = names.map(n => { const key = followNameKey(n), s = seeds.get(key); return s ? { key, ...s } : null; });
+  const df = new Map();
+  for (const k of Object.keys(sim)) for (const list of sim[k]) for (const i of list) if (seedAt[i]) df.set(i, (df.get(i) || 0) + 1);
+  const match = listenMatcher(artists, linksOf), decided = listenDecided(follows), out = [];
+  for (const row of rows || []) {
+    const lists = sim[simKeyOf(row.name)];
+    if (!lists) continue;
+    const via = [];
+    lists.forEach((list, wide) => {
+      for (const i of list) {
+        const s = seedAt[i];
+        if (s && s.key !== row.key) via.push({ name: s.name, plays: s.plays, close: !wide, w: s.w * (wide ? SIMILAR_WIDE : 1) / (1 + Math.log2(1 + df.get(i) / 10)) });
+      }
+    });
+    if (!via.some(v => v.close) && via.length < 2) continue;
+    if (decided(row.name)) continue;
+    const a = match(row);
+    if (a && (listenCounts(a) || listenHeld(a))) continue;   // already in the other lists
+    via.sort((x, y) => y.w - x.w || (x.name < y.name ? -1 : 1));
+    out.push({ key: row.key, name: row.name, n: row.n, next: row.next, r: row.r, city: row.city, via, score: via.reduce((t, v) => t + v.w, 0) });
+  }
+  return out.sort((x, y) => y.score - x.score || (x.key < y.key ? -1 : 1)).slice(0, SIMILAR_MAX);
+}
+// "because you play Low and Slint, and follow Mogwai"
+function similarWhy(a) {
+  const top = a.via.slice(0, 3), and = l => (l.length < 3 ? l.join(' and ') : `${l[0]}, ${l[1]} and ${l[2]}`);
+  const play = top.filter(v => v.plays).map(v => v.name), follow = top.filter(v => !v.plays).map(v => v.name);
+  return 'because you ' + [play.length && 'play ' + and(play), follow.length && 'follow ' + and(follow)].filter(Boolean).join(', and ');
 }
 const sortListenSoonest = list => list.slice().sort((x, y) => (x.next < y.next ? -1 : x.next > y.next ? 1 : y.score - x.score));
 
@@ -3974,7 +4043,7 @@ function FollowsModal({ follows, prefs, savePrefs, events, fmOf, onSetFollow, on
       onListen && React.createElement("button", {
         style: { display: 'block', fontSize: '11px', color: 'var(--accent)', textDecoration: 'underline', marginTop: '6px', padding: '4px 0' },
         onClick: onListen
-      }, "Suggestions from what you listen to →"),
+      }, "Suggestions from what you play and follow →"),
       onBrowse && React.createElement("button", {
         style: { display: 'block', fontSize: '11px', color: 'var(--accent)', textDecoration: 'underline', padding: '4px 0' },
         onClick: onBrowse
@@ -4035,6 +4104,14 @@ const lbGet = async path => {
   } catch (e) { return { status: 0, data: null }; }
   finally { clearTimeout(timer); }
 };
+// Kept in memory only: it is a few hundred KB, and localStorage holds the feed.
+let SIMILAR_DATA = null;
+const loadSimilar = async () => {
+  if (SIMILAR_DATA) return SIMILAR_DATA;
+  const d = JSON.parse(await fetchText(EDGE_SIMILAR_URL, 20000));
+  if (!d || !d.sim || !Array.isArray(d.names)) throw new Error('bad similar list');
+  return (SIMILAR_DATA = d);
+};
 const LISTEN_ERRORS = {
   sign_in: 'Your Google sign-in expired. Sign in again to use this.',
   offline: 'Could not reach the server. Check your connection and try again.',
@@ -4062,6 +4139,8 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
   const [sort, setSort] = useState('most');
   const [tab, setTab] = useState('soon');
   const [showHeld, setShowHeld] = useState(false);
+  const [similar, setSimilar] = useState(SIMILAR_DATA);   // null until loaded
+  const [simFailed, setSimFailed] = useState(false);
   // Follows as they were when the list was made: a row stays put after a tap,
   // so it can be undone, and is gone the next time.
   const [base, setBase] = useState(follows);
@@ -4074,6 +4153,11 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
     document.addEventListener('keydown', h);
     return () => { live.current = false; document.removeEventListener('keydown', h); };
   }, []);
+  const readSimilar = () => {
+    setSimFailed(false);
+    loadSimilar().then(d => { if (live.current) setSimilar(d); }, () => { if (live.current) setSimFailed(true); });
+  };
+  useEffect(readSimilar, []);
   const say = (k, text) => { if (live.current) setMsgs(m => ({ ...m, [k]: text })); };
   const save = patch => {
     const next = { ...listenHistoryFor(lsGet(LISTEN_KEY, null), email), ...patch };
@@ -4149,9 +4233,14 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
   const today = todayStr();
   const rows = useMemo(() => directoryRows((events || []).filter(e => !OTHER_ET_TYPES.has(e.et)), 'a', { today, isPast: hasEnded }), [events, today]);
   const lists = useMemo(() => listenSuggestions(hist, rows, n => (artistLinks || {})[linkFixKey(n)], base, lsGet(CLICKS_KEY, {})), [hist, rows, artistLinks, base]);
-  const held = lists.held.filter(a => !!a.n === (tab === 'soon'));
+  const alike = useMemo(() => similarSuggestions(similar, linkFixKey, hist, rows, n => (artistLinks || {})[linkFixKey(n)], base, lsGet(CLICKS_KEY, {})), [similar, hist, rows, artistLinks, base]);
   const has = !!(hist.lb || hist.sp);
-  const shown = tab === 'later' ? lists.later : sort === 'next' ? sortListenSoonest(lists.soon) : lists.soon;
+  // Without a listening history only the similar list has anything to go on.
+  const view = has ? tab : 'similar';
+  const held = view === 'similar' ? [] : lists.held.filter(a => !!a.n === (view === 'soon'));
+  const list = view === 'later' ? lists.later : view === 'similar' ? alike : lists.soon;
+  const shown = sort === 'next' && view !== 'later' ? sortListenSoonest(list) : list;
+  const seeded = has || Object.keys(base || {}).some(k => k[0] === 'a' && validFollowRec(base[k]) && base[k].s === 'f');
 
   const note = { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.5 };
   const bad = { ...note, color: 'var(--red)', marginTop: '4px' };
@@ -4198,7 +4287,7 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
       React.createElement("div", { style: { flex: 1, minWidth: 0, cursor: a.n ? 'pointer' : 'default', opacity: skipped ? 0.45 : 1 }, onClick: a.n ? () => onArtistClick(a.name) : undefined, title: a.n ? 'Open the artist page' : undefined },
         React.createElement("div", { style: { fontSize: '12px', color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, a.name),
         where && React.createElement("div", { style: { fontSize: '10px', color: 'var(--text2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, where),
-        React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.4 } }, (a.as ? `as “${a.as}”: ` : '') + listenWhy(a))),
+        React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.4 } }, a.via ? similarWhy(a) : (a.as ? `as “${a.as}”: ` : '') + listenWhy(a))),
       React.createElement("button", {
         style: iconBtn(s === 'f', 'var(--accent)'), 'aria-label': s === 'f' ? 'Following (tap to undo)' : 'Follow',
         title: s === 'f' ? 'Following. Tap to undo.' : 'Follow', onClick: () => onSetFollow('a', a.name, s === 'f' ? '' : 'f')
@@ -4209,35 +4298,43 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
       }, '✕'));
   };
 
-  const empty = tab === 'later' ? 'Nobody here: everyone you play a lot either has a show listed or is already sorted.'
+  const empty = view === 'similar'
+    ? (simFailed ? 'Could not load the similar artists. Check your connection and try again.'
+      : !similar ? 'Loading…'
+      : !seeded ? 'Follow a few artists (♡ on an artist page) and this lists upcoming shows by similar ones.'
+      : 'Nobody here yet. The more artists you follow or play, the more this can find.')
+    : view === 'later' ? 'Nobody here: everyone you play a lot either has a show listed or is already sorted.'
     : 'No new suggestions. Artists you already follow, set to not following, or dismissed are left out.';
   return React.createElement("div", { style: S.modal, onClick: onClose },
     React.createElement("div", { style: { ...S.modalInner, height: '92vh', maxHeight: '92vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', paddingBottom: 0 }, onClick: e => e.stopPropagation() },
       React.createElement("div", { style: { flexShrink: 0 } },
         React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
-          React.createElement("div", { style: S.modalTitle }, "FROM YOUR LISTENING"),
+          React.createElement("div", { style: S.modalTitle }, "SUGGESTIONS"),
           React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose, 'aria-label': 'Close' }, "×")),
         !email && React.createElement("div", { style: { ...note, marginTop: '8px' } },
-          React.createElement("div", { style: { marginBottom: '8px' } }, 'Sign in with Google first, so your ListenBrainz or Spotify connection works on all your devices.'),
+          React.createElement("div", { style: { marginBottom: '8px' } }, 'To add your ListenBrainz or Spotify history, sign in with Google first, so the connection works on all your devices.'),
           React.createElement("button", { style: primary, onClick: onSignIn }, 'Sign in with Google')),
         email && !src && !msgs.all && React.createElement("div", { style: { ...note, marginTop: '8px' } }, 'Loading…'),
         msgs.all && React.createElement("div", { style: bad }, msgs.all),
         React.createElement("div", { style: { marginTop: '8px' } }, lbRow, spotifyRow),
         src && !has && !busy && React.createElement("div", { style: { ...note, marginTop: '6px' } },
-          'Add either one to see which artists you play have shows coming up. ListenBrainz is a free listening log that can import from Last.fm. Your history stays in this browser, and nobody is followed until you tap ♡.'),
+          'Optional: add either one to also see which artists you play have shows coming up. ListenBrainz is a free listening log that can import from Last.fm. Your history stays in this browser, and nobody is followed until you tap ♡.'),
         email && (busy || has) && React.createElement("div", { style: { ...note, display: 'flex', justifyContent: 'space-between', alignItems: 'center', minHeight: '24px' }, role: 'status' },
           busy || `Updated ${usageAgo(Math.min(...[hist.lb, hist.sp].filter(Boolean).map(x => x.at)), Date.now())}`,
           !busy && src && React.createElement("button", { style: link, onClick: () => load(src, true).catch(() => {}) }, 'refresh')),
-        has && React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', margin: '6px 0 8px' } },
+        React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', margin: '6px 0 8px' } },
           React.createElement("div", { style: S.sectionToggle },
-            React.createElement("button", { style: S.sectionBtn(tab === 'soon'), onClick: () => setTab('soon') }, `PLAYING HERE (${lists.soon.length})`),
-            React.createElement("button", { style: { ...S.sectionBtn(tab === 'later'), borderRight: 'none' }, onClick: () => setTab('later') }, `NO SHOWS YET (${lists.later.length})`)),
-          tab === 'soon' && lists.soon.length > 1 && React.createElement("button", { style: link, onClick: () => setSort(sort === 'most' ? 'next' : 'most') },
+            has && React.createElement("button", { style: S.sectionBtn(view === 'soon'), onClick: () => setTab('soon') }, `YOU PLAY (${lists.soon.length})`),
+            React.createElement("button", { style: { ...S.sectionBtn(view === 'similar'), ...(has ? null : { borderRight: 'none' }) }, onClick: () => setTab('similar') }, `SIMILAR (${similar ? alike.length : '…'})`),
+            has && React.createElement("button", { style: { ...S.sectionBtn(view === 'later'), borderRight: 'none' }, onClick: () => setTab('later') }, `NO SHOWS YET (${lists.later.length})`)),
+          view !== 'later' && list.length > 1 && React.createElement("button", { style: link, onClick: () => setSort(sort === 'most' ? 'next' : 'most') },
             sort === 'most' ? 'sort: best match' : 'sort: soonest')),
+        view === 'similar' && alike.length > 0 && React.createElement("div", { style: { ...note, marginBottom: '6px' } }, 'Upcoming shows by artists that ListenBrainz users play alongside yours. No Spotify recommendations involved.'),
         has && tab === 'later' && React.createElement("div", { style: { ...note, marginBottom: '6px' } }, 'Follow them now and their shows are marked ♥ when one is listed.')),
       React.createElement("div", { style: { flex: 1, overflowY: 'auto', WebkitOverflowScrolling: 'touch', paddingBottom: 'calc(16px + var(--safe-bottom))' } },
-        has && shown.map(row),
-        has && !busy && !shown.length && React.createElement("div", { style: { ...note, padding: '12px 0' } }, empty),
+        shown.map(row),
+        (view === 'similar' || !busy) && !shown.length && React.createElement("div", { style: { ...note, padding: '12px 0' } }, empty,
+          view === 'similar' && simFailed && React.createElement("button", { style: { ...link, marginLeft: '8px' }, onClick: readSimilar }, 'try again')),
         has && held.length > 0 && React.createElement("div", { style: { ...note, borderTop: '1px solid var(--border2)', padding: '8px 0' } },
           `${held.length} left out: played mainly after you tapped a listen link here. `,
           React.createElement("button", { style: link, onClick: () => setShowHeld(!showHeld) }, showHeld ? 'hide' : 'show')),
