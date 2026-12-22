@@ -1,6 +1,12 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.74 (a bare "band" is not an act):
+ *   - Yoshi's "DJ Quik with band" listed "Band" as an act, which was looked up as
+ *     The Band (links, genre, similar artists). Yoshi's billings drop it, and a
+ *     bare role ("band", "DJ", "special guest", "TBA") is never looked up; old
+ *     matches for one are removed. isBareRole_ (ArtistLookup.js).
+ *
  * CHANGES IN v2.73 (similar artists, soonest shows first):
  *   - The ListenBrainz lookups went alphabetically, so at first the app only had
  *     similar artists starting with a digit, A or B. Artists not asked about yet
@@ -453,7 +459,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.73';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.74';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -2202,7 +2208,7 @@ const MB_LINK_TYPES={'official homepage':'homepage','bandcamp':'bandcamp','lyric
 
 function mbLinkKeyFromUrl(url){if(!url)return null;if(/open\.spotify\.com/i.test(url))return'spotify';if(/music\.apple\.com/i.test(url))return'apple_music';if(/bandcamp\.com/i.test(url))return'bandcamp';if(/instagram\.com/i.test(url))return'instagram';if(/facebook\.com/i.test(url))return'facebook';if(/twitter\.com|x\.com/i.test(url))return'twitter';if(/youtube\.com/i.test(url))return'youtube';if(/soundcloud\.com/i.test(url))return'soundcloud';if(/tidal\.com/i.test(url))return'tidal';if(/deezer\.com/i.test(url))return'deezer';if(/music\.amazon/i.test(url))return'amazon_music';if(/discogs\.com/i.test(url))return'discogs';return null;}
 
-function loadMbCache(){const text=readJsonFile(MB_CACHE_DOC_NAME);if(!text)return{};try{const raw=JSON.parse(text);const out={};Object.keys(raw).forEach(function(k){const v=raw[k];if(!v)return;if(Array.isArray(v.tags)){if(v.tags.length&&typeof v.tags[0]==='string')v.tags=v.tags.map(function(t){return{name:t,count:1};});out[k]=v;}else if(typeof v==='object'&&v.g!==undefined){var tags=v.g&&v.g!=='other'?[{name:v.g.toLowerCase(),count:1}]:[];out[k]={tags:tags,links:{},ts:v.ts||'2000-01-01',score:tags.length?85:null,manual:v.manual||false};}else if(typeof v==='string'){var tags=v&&v!=='other'?[{name:v.toLowerCase(),count:1}]:[];out[k]={tags:tags,links:{},ts:'2000-01-01',score:tags.length?85:null,manual:false};}});return out;}catch(e){Logger.log('MB cache parse error: '+e);return{};}}
+function loadMbCache(){const text=readJsonFile(MB_CACHE_DOC_NAME);if(!text)return{};try{const raw=JSON.parse(text);const out={};Object.keys(raw).forEach(function(k){const v=raw[k];if(!v)return;if(Array.isArray(v.tags)){if(v.tags.length&&typeof v.tags[0]==='string')v.tags=v.tags.map(function(t){return{name:t,count:1};});out[k]=v;}else if(typeof v==='object'&&v.g!==undefined){var tags=v.g&&v.g!=='other'?[{name:v.g.toLowerCase(),count:1}]:[];out[k]={tags:tags,links:{},ts:v.ts||'2000-01-01',score:tags.length?85:null,manual:v.manual||false};}else if(typeof v==='string'){var tags=v&&v!=='other'?[{name:v.toLowerCase(),count:1}]:[];out[k]={tags:tags,links:{},ts:'2000-01-01',score:tags.length?85:null,manual:false};}});return dropBareRoleEntries_(out);}catch(e){Logger.log('MB cache parse error: '+e);return{};}}
 
 function saveMbCache(cache){writeJsonFile(MB_CACHE_DOC_NAME,JSON.stringify(cache));}
 function mbNeedsLookup(entry,retryDate,refreshDate){if(!entry)return true;if(entry.manual||entry.pin)return false;if(!entry.tags||!entry.tags.length)return!entry.ts||entry.ts<=retryDate;return entry.ts&&entry.ts<=refreshDate;}

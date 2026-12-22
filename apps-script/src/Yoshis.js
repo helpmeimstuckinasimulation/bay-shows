@@ -66,6 +66,8 @@ function yoshisActText_(rawTitle) {
 function yoshisBands_(rawTitle) {
   var bands = yoshisActText_(rawTitle).split(/,\s*|\s+(?:w\/|feat\.?|ft\.?|with|and|\+)\s+/i)
     .map(function(b) { return b.trim(); }).filter(function(b) { return b.length > 0; });
+  // "DJ Quik with band" (v2.74): the band isn't an act of its own.
+  bands = bands.filter(function(b, i) { return !i || !isBareRole_(b); });
   if (!bands.length) bands = [rawTitle];
   return bands.map(function(b) {
     return b.replace(/\w\S*/g, function(w) { return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase(); });
