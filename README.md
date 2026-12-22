@@ -151,6 +151,10 @@ weeks, 6 months, a year) includes a tap that went to Spotify, unless the person 
 played the artist, follows it, or saved its songs. Artists left out only for this are
 listed under *show* at the end of the list.
 
+Themes (PWA v19.55): ◐ in the bottom bar picks *Match system*, *Light* or *Dark* (default).
+Per device, not synced. Colors are CSS variables at the top of `index.html`, with light values
+under `:root[data-theme="light"]`; a fixed color used as text goes through `ink()`.
+
 Similar artists (PWA v19.54): the *SIMILAR* list shows artists with upcoming shows that
 ListenBrainz users play alongside artists the person plays or follows, with "because you
 play X". Follows alone are enough, so it works with no ListenBrainz, Spotify or Google
