@@ -68,3 +68,12 @@ test('pruneOverrides leaves refs alone against a thin feed, and returns null whe
   assert.equal(c.pruneOverrides({ adds: [], edits: [], cancels: [] }, [], TODAY, null, 0), null);
   assert.equal(c.pruneOverrides(null, [], TODAY, null, 0), null);
 });
+
+test('pruneOverrides drops an added show once the feed has it, and keeps edits of it', () => {
+  const c = loadClient();
+  const id = 'uc-add-2026-12-07-0a1b2c3d';
+  const ov = { adds: [{ id, d: '2026-12-10' }, { id: 'uc-add-2026-12-07-ffffffff', d: '2026-12-10' }], edits: [{ event_id: id, submittedAt: 1 }], cancels: [] };
+  const r = c.pruneOverrides(ov, [{ id, d: '2026-12-10', community: true }], TODAY, 2, 0);
+  assert.deepEqual(plain(r.ov.adds.map(a => a.id)), ['uc-add-2026-12-07-ffffffff']);
+  assert.equal(r.ov.edits.length, 1);
+});
