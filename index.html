@@ -167,7 +167,11 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.70
+// BAY SHOWS PWA  v19.71
+//
+// Changes vs v19.70: with "Only shows with" on, the header says how many more shows
+//   match on the other tabs ("Also in CLUB 12", tap to go), as a search does. DJ
+//   artists on the Suggestions list looked missing: their shows are on CLUB.
 //
 // Changes vs v19.69: show only events with artists you follow or that are suggested.
 //   - ♥ Following and Filters have "ONLY SHOWS WITH": ♥ Artists, ♥ Venues, Suggested
@@ -595,7 +599,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.70';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.71';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -7589,16 +7593,16 @@ function App() {
       return true;
     };
 
-    // The tab check runs last so a search can count matches on the other tabs.
+    // The tab check runs last so a search or "Only shows with" can count matches on the other tabs.
     const list = [], elsewhere = {};
     for (const e of allEvents) {
       if (!passes(e)) continue;
       if (eventOnPage(e, activePage, effectivePrefs.showDJ, OTHER_ET_TYPES)) { list.push(e); continue; }
-      if (!search) continue;
+      if (!search && !picks.length) continue;
       const home = searchHomePage(e, activePage, prefs.showDJ, OTHER_ET_TYPES);
       if (home) elsewhere[home] = (elsewhere[home] || 0) + 1;
     }
-    return { baseFiltered: list.sort(byTime), searchElsewhere: search ? elsewhere : null };
+    return { baseFiltered: list.sort(byTime), searchElsewhere: search || picks.length ? elsewhere : null };
   }, [allEvents, effectivePrefs, prefs.showDJ, tags, tickets, hidden, searchQuery, myChangesView, myChangeEvents, activePage, driveUser, followMatches, picks, pickMatches]);
 
   // v19.7: NEW count follows the other filters; the NEW toggle narrows to it.
