@@ -386,6 +386,7 @@ function spotifyEnrichEntry_(entry, name, today) {
 // the artist URL (music.apple.com/us/artist/<id>) and the date checked (amAt).
 // Script Property APPLE_LOOKUP_OFF = 1 turns it off.
 var APPLE_SEARCH_URL_ = 'https://itunes.apple.com/search';
+var APPLE_EDGE_URL_ = 'https://bay-shows-auth.dranahan.workers.dev/itunes';
 var APPLE_RECHECK_DAYS = 30;
 var APPLE_GAP_MS = 3200;
 var APPLE_MAX_PER_RUN = 25;
@@ -420,17 +421,25 @@ function appleSearchArtist_(name) {
   if (!appleAvailable_()) return { status: 'stopped' };
   var qk = artistMatchKey_(name);
   if (!qk) return { status: 'none' };
-  var url = APPLE_SEARCH_URL_ + '?entity=musicArtist&media=music&country=US&limit=10&term=' + encodeURIComponent(String(name).slice(0, 200));
+  // v2.66: through the Worker (GET /itunes) when FEED_PUSH_SECRET is set: Apple
+  // answers Apps Script's shared Google servers with 403 after a few searches.
+  var secret = String(PropertiesService.getScriptProperties().getProperty('FEED_PUSH_SECRET') || '').trim();
+  var term = encodeURIComponent(String(name).slice(0, 200));
+  var url = secret ? APPLE_EDGE_URL_ + '?term=' + term
+    : APPLE_SEARCH_URL_ + '?entity=musicArtist&media=music&country=US&limit=10&term=' + term;
+  var opts = { muteHttpExceptions: true };
+  if (secret) opts.headers = { Authorization: 'Bearer ' + secret };
   var gap = appleState_.lastAt + APPLE_GAP_MS - Date.now();
   if (gap > 0) Utilities.sleep(gap);
   appleState_.lastAt = Date.now();
   appleState_.runCount++;
   appleDayCount_(1);
   var resp;
-  try { resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true }); }
+  try { resp = UrlFetchApp.fetch(url, opts); }
   catch (e) { Logger.log('Apple Music search failed for "' + name + '": ' + e); return { status: 'error' }; }
   var code = resp.getResponseCode();
-  if (code === 403 || code === 429) { appleStop_(code + ' from iTunes Search (rate limit)'); return { status: 'stopped' }; }
+  if (code === 403 || code === 429) { appleStop_(code + ' from iTunes Search (rate limit)' + (secret ? ' via Worker' : '')); return { status: 'stopped' }; }
+  if (secret && (code === 401 || code === 503 || code === 404)) { appleStop_(code + ' from the Worker /itunes (secret or deploy)'); return { status: 'stopped' }; }
   if (code !== 200) { Logger.log('Apple Music search "' + name + '" returned ' + code); return { status: 'error' }; }
   var results;
   try { results = (JSON.parse(resp.getContentText()) || {}).results || []; } catch (e) { return { status: 'error' }; }

@@ -124,3 +124,26 @@ test('Apple: per-run cap, daily cap and the off switch', () => {
   s3.appleEnrichEntry_({ links: {} }, 'Act', '2026-12-20');
   assert.equal(c3.length, 0);
 });
+
+// v2.66: Apple answers Apps Script's Google servers with 403, so with the
+// Worker secret set the search goes through the Worker's GET /itunes.
+test('Apple: goes through the Worker when FEED_PUSH_SECRET is set', () => {
+  const secret = 'x'.repeat(8) + 'y'.repeat(16);
+  const s = setup({ FEED_PUSH_SECRET: ' ' + secret + ' ' });
+  const seen = [];
+  s.UrlFetchApp = { fetch(url, opts) {
+    seen.push({ url, auth: opts && opts.headers && opts.headers.Authorization });
+    const body = JSON.stringify({ results: [art('Sunblind', 7)] });
+    return { getResponseCode: () => 200, getContentText: () => body, getHeaders: () => ({}) };
+  } };
+  assert.deepEqual(plain(s.appleSearchArtist_('Sunblind')), { status: 'found', url: 'https://music.apple.com/us/artist/7' });
+  assert.equal(seen[0].url, 'https://bay-shows-auth.dranahan.workers.dev/itunes?term=Sunblind');
+  assert.equal(seen[0].auth, 'Bearer ' + secret);
+});
+
+test('Apple: a Worker 401 stops the run with its own reason', () => {
+  const s = setup({ FEED_PUSH_SECRET: 'z'.repeat(24) });
+  s.UrlFetchApp = { fetch() { return { getResponseCode: () => 401, getContentText: () => '{}', getHeaders: () => ({}) }; } };
+  assert.equal(s.appleSearchArtist_('Sunblind').status, 'stopped');
+  assert.match(s.appleState_.stopReason, /Worker \/itunes/);
+});
