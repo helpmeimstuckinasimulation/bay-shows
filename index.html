@@ -167,7 +167,11 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.59
+// BAY SHOWS PWA  v19.60
+//
+// Changes vs v19.59:
+//   - Bottom bar: contents centered and, on phones with a home indicator, pulled
+//     in from the rounded corners so the row sits lower, just above the indicator.
 //
 // Changes vs v19.58:
 //   - The owner flag (Fix links, Set genre, 👥, push alerts) only came from
@@ -531,7 +535,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.59';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.60';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -3291,7 +3295,10 @@ const S = {
   emptyState: { padding: '48px 16px', textAlign: 'center', color: 'var(--text3)', fontSize: '12px', letterSpacing: '0.06em', lineHeight: 2 },
   loadingWrap: { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: '16px', color: 'var(--text3)', fontSize: '12px', letterSpacing: '0.08em' },
   loadingDot: { width: '6px', height: '6px', borderRadius: '50%', background: 'var(--accent)', animation: 'pulse 1s ease-in-out infinite' },
-  statusBar: { padding: '4px 16px', fontSize: '10px', color: 'var(--text3)', borderTop: '1px solid var(--border2)', flexShrink: 0, display: 'flex', gap: '8px', alignItems: 'center', whiteSpace: 'nowrap', paddingBottom: 'calc(4px + var(--safe-bottom))', background: 'var(--bg)' },
+  // --safe-bottom is 34px on iPhones with a home indicator (0 elsewhere). The
+  // indicator only fills the lowest ~13px of it, so the row goes 18px from the edge;
+  // the wider side padding keeps it clear of the corner curve at that height.
+  statusBar: { paddingTop: '4px', paddingInline: 'max(16px, min(28px, var(--safe-bottom)))', justifyContent: 'center', fontSize: '10px', color: 'var(--text3)', borderTop: '1px solid var(--border2)', flexShrink: 0, display: 'flex', gap: '8px', alignItems: 'center', whiteSpace: 'nowrap', paddingBottom: 'max(4px, calc(var(--safe-bottom) - 16px))', background: 'var(--bg)' },
   barBtn: { fontSize: '10px', border: '1px solid var(--border2)', borderRadius: 'var(--radius)', padding: '1px 6px', color: 'var(--text3)', flexShrink: 0, whiteSpace: 'nowrap' },
   modal: { position: 'fixed', inset: 0, background: 'var(--scrim)', zIndex: 100, display: 'flex', alignItems: 'flex-end', justifyContent: 'center', backdropFilter: 'blur(4px)' },
   modalInner: { background: 'var(--bg2)', borderRadius: '12px 12px 0 0', padding: '20px 16px', width: '100%', maxWidth: '600px', maxHeight: 'calc(var(--app-h) * 0.8)', overflowY: 'auto', paddingBottom: 'calc(20px + var(--safe-bottom))', border: '1px solid var(--border)', borderBottom: 'none' },
@@ -7839,7 +7846,7 @@ function App() {
         style: { ...S.barBtn, letterSpacing: '0.04em', color: swUpdate ? 'var(--accent)' : 'var(--text3)' },
         onClick: doSwUpdate
       }, swUpdate ? '↑ update' : '↻ reload'),
-      !driveSyncMsg && !error && React.createElement("span", { style: { marginLeft: 'auto', flexShrink: 0 }, title: 'Starred shows · shows you have tickets for' }, `★ ${savedCount}`,
+      !driveSyncMsg && !error && React.createElement("span", { style: { flexShrink: 0 }, title: 'Starred shows · shows you have tickets for' }, `★ ${savedCount}`,
         Object.keys(tickets).length > 0 ? ` · 🎫 ${Object.keys(tickets).length}` : ''
       )
     ),
