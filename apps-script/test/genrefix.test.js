@@ -19,7 +19,7 @@ const plain = o => JSON.parse(JSON.stringify(o));
 function loadApp() {
   const ctx = { URL };
   vm.createContext(ctx);
-  vm.runInContext(block('LINKFIX') + `\n;globalThis.__l = { setLinkFix, mergeLinkFixes, sameLinkFixes, applyLinkFix, applyLinkFixes, linkFixActive, genreFixActive, artistFixActive, GENREFIX_MAX_SUBS };`, ctx);
+  vm.runInContext(block('LINKFIX') + `\n;globalThis.__l = { setLinkFix, mergeLinkFixes, sameLinkFixes, applyLinkFix, applyLinkFixes, linkFixActive, genreFixActive, artistFixActive, GENREFIX_MAX_SUBS, applyGenreFixesToEvents };`, ctx);
   return ctx.__l;
 }
 const L = loadApp();
@@ -89,6 +89,44 @@ test('app: Set genre is owner-only, next to Fix links, and uses the feed taxonom
   assert.ok(html.includes('GENRE_KEYS.map(t =>'));
   assert.ok(html.includes("SUBGENRES_BY_TOP[cur]"));
   assert.ok(html.includes('genreChips(genreBadges, Array.isArray(mbLinks.gs) ? mbLinks.gs : src.sg, 0)'));
+});
+
+test('app (v19.66): a hand-set genre re-labels the artist\'s shows right away, like the build', () => {
+  // Dave Koz & Friends, 2026-12-22: set to Jazz/Soul > Jazz 13 min after the
+  // 11:41 AM build; the feed still had Indie/Alt and Folk/Americana.
+  const fixes = {
+    'dave koz & friends': { t: 1, n: 'Dave Koz & Friends', l: {}, g: 'Jazz/Soul', s: ['Jazz'] },
+    'blood compact': { t: 1, n: 'Blood Compact', l: {}, g: 'Punk/HC', s: ['Hardcore'] },
+    horsegiirl: { t: 1, n: 'Horsegiirl', l: {}, g: 'Electronic' },
+    'too short': { t: 1, n: 'Too Short', l: { spotify: SP + 'ts' } },
+  };
+  const events = [
+    { id: 'koz1', a: ['Dave Koz & Friends'], g: ['Indie/Alt'], sg: [] },
+    { id: 'koz2', a: ['Dave Koz & Friends'], g: ['Folk/Americana'], sg: ['Singer-Songwriter'] },
+    { id: 'bill', a: ['Greyhound', 'POS', 'Blood Compact', 'Godstomper'], g: ['Hip-Hop/R&B'], sg: ['Hip-Hop'] },
+    { id: 'built', a: ['Horsegiirl', 'dj Ali Rq'], g: ['Electronic'], sg: ['hardcore'] },
+    { id: 'other', a: ['Too Short'], g: ['Hip-Hop/R&B'], sg: [] },
+  ];
+  const out = L.applyGenreFixesToEvents(events, fixes);
+  const by = Object.fromEntries(plain(out).map(e => [e.id, e]));
+  assert.deepEqual([by.koz1.g, by.koz1.sg], [['Jazz/Soul'], ['Jazz']]);
+  assert.deepEqual([by.koz2.g, by.koz2.sg], [['Jazz/Soul'], ['Jazz']], 'old genre\'s subgenres dropped');
+  assert.deepEqual([by.bill.g, by.bill.sg], [['Punk/HC'], ['Hardcore']], 'any act on the bill, not just the headliner');
+  assert.equal(out[3], events[3], 'already built that way: same object');
+  assert.equal(out[4], events[4], 'a links-only fix leaves the show alone');
+  // Idempotent: the next build's feed (same labels) is left as is.
+  const again = L.applyGenreFixesToEvents(plain(out).map(e => { delete e._genreFixed; return e; }), fixes);
+  assert.deepEqual(plain(again).map(e => e._genreFixed), [undefined, undefined, undefined, undefined, undefined]);
+  // Same genre, new subgenre: hand-set one first, the show's own kept.
+  const same = plain(L.applyGenreFixesToEvents([{ id: 'x', a: ['Blood Compact'], g: ['Punk/HC'], sg: ['Punk'] }], fixes))[0];
+  assert.deepEqual(same.sg, ['Hardcore', 'Punk']);
+  // Two acts with hand-set genres: both genres, bill order.
+  const two = plain(L.applyGenreFixesToEvents([{ id: 'y', a: ['Horsegiirl', 'Blood Compact'], g: ['Rock'], sg: [] }], fixes))[0];
+  assert.deepEqual([two.g, two.sg], [['Electronic', 'Punk/HC'], ['Hardcore']]);
+  assert.equal(L.applyGenreFixesToEvents(events, { 'too short': fixes['too short'] }), events, 'no genre fixes: same array');
+  // Wired into the app's show list ahead of show edits.
+  assert.ok(html.includes('const serverMerged = applyGenreFixesToEvents(events, linkFixes).map('));
+  assert.ok(html.includes('[events, overridesTick, djOverrides, cacheInfo, linkFixes]'));
 });
 
 // ── Build side ───────────────────────────────────────────────────────────────
