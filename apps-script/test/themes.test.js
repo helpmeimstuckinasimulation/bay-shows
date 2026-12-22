@@ -129,3 +129,9 @@ test('iOS top edge: no status-bar tag, and a solid fixed bar iOS can sample', ()
   assert.ok(parseInt(css.match(/height: (\d+)px/)[1], 10) > 4);
   assert.match(css, /background: var\(--bg\)/);
 });
+
+test('app heights use --app-h, never vh directly (iOS counts the clock area in 100vh)', () => {
+  assert.match(HTML, /--app-h: min\(100vh, calc\(100dvh \+ var\(--safe-top\)\)\);/);
+  assert.match(HTML, /app: \{[^}]*height: 'var\(--app-h\)'/);
+  assert.deepEqual(HTML.match(/(?:height|Height): '[^']*\d[dsl]?vh[^']*'/g), null);
+});
