@@ -159,7 +159,11 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.56
+// BAY SHOWS PWA  v19.57
+//
+// Changes vs v19.56: the owner's "MusicBrainz ↗" button only shows when the
+//   artist has a MusicBrainz match (or an unconfirmed one); with none it used
+//   to open a name search, the same as "Find on MusicBrainz" in Fix links.
 //
 // Changes vs v19.55:
 //   - Theme default is Match system (was Dark). A choice already made stays.
@@ -506,7 +510,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.56';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.57';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -4946,8 +4950,9 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
             style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: `1px solid ${color}44`, color: ink(color), background: `${color}11`, textDecoration: 'none' }
           }, label + ' ↗')
         ),
-        React.createElement("a", {
-          href: mbLinks.musicbrainz || (mbLinks.mw ? MB_ARTIST_URL + mbLinks.mw : `https://musicbrainz.org/search?query=${encodeURIComponent(artistName)}&type=artist`),
+        // v19.57: no match, no button ("Find on MusicBrainz" in Fix links searches).
+        (mbLinks.musicbrainz || mbLinks.mw) && React.createElement("a", {
+          href: mbLinks.musicbrainz || MB_ARTIST_URL + mbLinks.mw,
           target: '_blank', rel: 'noopener',
           // v19.42: `mw` = a same-name MusicBrainz artist nothing ties to this act.
           title: !mbLinks.musicbrainz && mbLinks.mw ? 'Possible match: the lookup found this artist on MusicBrainz but nothing confirms it is this act' : undefined,
