@@ -17,7 +17,7 @@ const block = name => {
 const ctx = {};
 vm.createContext(ctx);
 vm.runInContext(['FOLLOW', 'DIRECTORY', 'LISTEN'].map(block).join('\n') + `
-;globalThis.__l = { setFollow, directoryRows, similarSuggestions, similarWhy };`, ctx);
+;globalThis.__l = { setFollow, directoryRows, similarSuggestions, similarWhy, listenSuggestions, listenFollows };`, ctx);
 const L = ctx.__l;
 const plain = o => JSON.parse(JSON.stringify(o));
 
@@ -65,6 +65,23 @@ test('an artist set to not following is not a reason; a few plays are not either
   const st = L.setFollow({}, 'a', 'Low', 'm', 1000);
   assert.deepEqual(run({ Codeine: [['Low'], []] }, { hist: lb([['Low', 900]]), follows: st }), []);
   assert.deepEqual(run({ Codeine: [['Low'], []] }, { hist: lb([['Low', 2]]) }), []);
+});
+
+test('not following set while the list is open applies at once, follows and dismissals wait', () => {
+  const base = follow('Low'), f = (st, n, s) => L.setFollow(st, 'a', n, s, 2000);
+  const now = f(f(f(base, 'Codeine', 'm'), 'Hum', 'f'), 'Seam', '');
+  const lists = { Codeine: [['Low'], []], Hum: [['Low'], []], Seam: [['Low'], []] };
+  assert.deepEqual(names(run(lists, { follows: L.listenFollows(base, now) })).sort(), ['Hum', 'Seam']);
+  assert.deepEqual(run(lists, { follows: L.listenFollows(base, f(base, 'Low', 'm')) }), [], 'and it stops being a reason');
+  const rows = L.directoryRows([ev('Codeine'), ev('Hum')], 'a', { today: '2026-12-21' });
+  assert.deepEqual(names(plain(L.listenSuggestions(lb([['Codeine', 50], ['Hum', 50]]), rows, () => ({}), L.listenFollows(base, now)).soon)), ['Hum']);
+});
+
+test('not following covers other spacings, and the name the person plays it by', () => {
+  const muted = n => L.setFollow(follow('Low'), 'a', n, 'm', 2000), one = [['Low'], []];
+  assert.deepEqual(run({ 'Hell Bound Pound': one }, { follows: muted('Hellbound Pound') }), []);
+  const id = 's'.repeat(22), hist = { sp: { at: 1, short: [], medium: [], long: [], following: [], saved: [] }, lb: { all: [['Too $hort', 1, M('a')]], recent: [] } };
+  assert.deepEqual(run({ 'Too Short': one }, { hist, follows: muted('Too $hort'), links: { 'Too Short': { spotify: 'https://open.spotify.com/artist/' + id, musicbrainz: 'https://musicbrainz.org/artist/' + M('a') } } }), []);
 });
 
 test('listens that began here do not make an artist a reason', () => {
