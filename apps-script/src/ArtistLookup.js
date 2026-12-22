@@ -32,8 +32,24 @@ var EVENT_TITLE_RES_ = [
   /\bdance\s+party\b|\bkaraoke\b|\bopen\s+mic\b|\bshowcase\b|\banniversary\b|\bhappy\s+hour\b|\bafter\s?party\b/i,
   /:/, /\bfeat\.?\s|\bft\.?\s/i, /\bdoors\s+\d|\$\d/i
 ];
+// v2.74: a bare role, not an act: "DJ Quik with band" is billed as "Dj Quik" and
+// "Band", and "Band" matched The Band. "The Band" itself still matches; names
+// that are also real acts (Live, Friends, Others) aren't listed.
+var BARE_ROLE_RE_ = /^(?:(?:a|his|her|their|the)\s+)?(?:(?:live|full|house)\s+)?band$|^(?:live\s+)?djs?$|^(?:special\s+)?guests?$|^support$|^tb[ad]$/i;
+function isBareRole_(name) {
+  var s = String(name || '').trim();
+  return !/^the\s+band$/i.test(s) && BARE_ROLE_RE_.test(s);
+}
+// Matches made before v2.74 go too, unless a person set them.
+function dropBareRoleEntries_(mbCache) {
+  Object.keys(mbCache).forEach(function(k) {
+    if (isBareRole_(k) && !mbCache[k].manual && !mbCache[k].pin) delete mbCache[k];
+  });
+  return mbCache;
+}
 function looksLikeEventTitle_(name) {
   var s = String(name || '').trim();
+  if (isBareRole_(s)) return true;
   var mk = artistMatchKey_(s);
   if (mk.replace(/\s/g, '').length < 2) return true;  // "r", "+"
   if (s.length > 45) return true;

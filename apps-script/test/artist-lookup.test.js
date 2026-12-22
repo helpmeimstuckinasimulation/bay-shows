@@ -565,3 +565,13 @@ test('lastfmRecheck_: old Last.fm-tagged entries get one fresh lookup', () => {
   assert.equal(s.lastfmRecheck_({ _src: 'lastfm', pin: 'x' }), false);
   assert.equal(s.mbCacheEntryFromResult_(null, '2026-12-22').lfm2, 1);
 });
+
+test('a bare role is not an act: no lookup, and old matches go unless a person set them', () => {
+  const s = loadScript({ now: '2026-12-22T20:00:00Z' });
+  for (const n of ['Band', 'band', 'Live Band', 'his band', 'DJ', 'DJs', 'Special Guests', 'TBA']) assert.equal(s.isBareRole_(n), true, n);
+  for (const n of ['The Band', 'Live', 'Friends', 'Dj Quik', 'Band of Horses', 'Steve Miller Band', 'Bandalos Chinos']) assert.equal(s.isBareRole_(n), false, n);
+  assert.equal(s.looksLikeEventTitle_('Band'), true);
+  const e = () => ({ tags: [{ name: 'rock', count: 1 }], links: {} });
+  const out = s.dropBareRoleEntries_({ band: e(), 'the band': e(), dj: { ...e(), pin: 'none' }, low: e() });
+  assert.deepEqual(Object.keys(out).sort(), ['dj', 'low', 'the band']);
+});

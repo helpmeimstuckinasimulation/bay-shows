@@ -60,6 +60,7 @@ test('calendar: "Artist: Show Name" keeps the artist, "X Presents: Artist" keeps
   assert.deepEqual(plain(s.yoshisBands_('THE SERGIO MENDES BAND: THE LEGACY LIVES')), ['The Sergio Mendes Band']);
   assert.deepEqual(plain(s.yoshisBands_('NZURI SOUL: CHRISTMAS IN EGYPT IV - THE GIFT')), ['Nzuri Soul']);
   assert.deepEqual(plain(s.yoshisBands_('MUSIC MONDAY PRESENTS: SANG SIS!')), ['Sang Sis!']);
+  assert.deepEqual(plain(s.yoshisBands_('DJ QUIK WITH BAND')), ['Dj Quik']);
   assert.deepEqual(plain(s.yoshisBands_('SPANISH HARLEM ORCHESTRA')), ['Spanish Harlem Orchestra']);
 });
 
