@@ -1,6 +1,11 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.68 (two edits of one show):
+ *   - Rows in bay_shows_user_changes that edit the same show are joined field by
+ *     field, later row wins. Before, the last row replaced the others, so a time
+ *     edit (PWA v19.61 sends them) would have dropped an earlier lineup edit.
+ *
  * CHANGES IN v2.67 (similar artists):
  *   - backfillMusicBrainz spends up to its first 60 s asking ListenBrainz which
  *     artists are played alongside each listed one, keeps the answers in Drive
@@ -413,7 +418,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.67';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.68';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1257,7 +1262,7 @@ function sheetTime(val){return sheetCellTime_(val,ssTz);}
     var idDateM = eid.match(/-(\d{4}-\d{2}-\d{2})-/);
     if (idDateM && idDateM[1] < today) { skippedPast++; continue; }
   }
-  var fields={};var fmap={d:'d',v:'v',a:'a',t:'t',tStart:'tStart',tEnd:'tEnd',g:'g',p:'p',age:'age',lk:'lk',n:'n'};Object.keys(fmap).forEach(function(col){var val=row[idxOf(col)];var str=(col==='t'||col==='tStart'||col==='tEnd')?sheetTime(val):(col==='d'?sheetDate(val):String(val||'').trim());if(str)fields[fmap[col]]=str;});if(Object.keys(fields).length===0)continue;edits[eid]={fields:fields,submittedBy:submittedBy,submittedAt:submittedAt,rowIndex:i+1,pending:pending};
+  var fields={};var fmap={d:'d',v:'v',a:'a',t:'t',tStart:'tStart',tEnd:'tEnd',g:'g',p:'p',age:'age',lk:'lk',n:'n'};Object.keys(fmap).forEach(function(col){var val=row[idxOf(col)];var str=(col==='t'||col==='tStart'||col==='tEnd')?sheetTime(val):(col==='d'?sheetDate(val):String(val||'').trim());if(str)fields[fmap[col]]=str;});if(Object.keys(fields).length===0)continue;if(edits[eid])fields=Object.assign({},edits[eid].fields,fields);edits[eid]={fields:fields,submittedBy:submittedBy,submittedAt:submittedAt,rowIndex:i+1,pending:pending};
   } else if (type === 'cancel') {
   var cid = String(row[idxOf('event_id')]||'').trim();
   if (!cid) continue;
