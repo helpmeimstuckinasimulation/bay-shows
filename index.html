@@ -60,6 +60,14 @@
       --radius:   4px;
       --safe-top:    env(safe-area-inset-top, 0px);
       --safe-bottom: env(safe-area-inset-bottom, 0px);
+      --app-h:    100vh;
+    }
+    /* The visible height of the page; use it instead of vh. Installed on iOS, 100vh
+       counts the clock's area even when the page starts below it (WebKit bug 316008),
+       and 100dvh leaves it out even when the page runs under it. --safe-top is that
+       area's height in the second case and 0 in the first. */
+    @supports (height: 100dvh) {
+      :root { --app-h: min(100vh, calc(100dvh + var(--safe-top))); }
     }
     /* Light theme (v19.55). Same names as above; themes.test.js checks contrast.
        --accent is both text and a fill under --bg text, so it's a dark olive here. */
@@ -159,10 +167,20 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.58
+// BAY SHOWS PWA  v19.59
 //
-// Changes vs v19.57: artist links retry (5 s, 20 s, 60 s) when the first
-//   ?part=links fetch fails and nothing is cached (fresh install).
+// Changes vs v19.58:
+//   - The owner flag (Fix links, Set genre, 👥, push alerts) only came from
+//     /refresh, which first runs when the hour-long token expires, so a fresh
+//     sign-in (new Home Screen icon) hid them for up to an hour. Signed in with
+//     no flag yet now asks /refresh once right away.
+//   - Artist links retry (5 s, 20 s, 60 s) when the first ?part=links fetch
+//     fails and nothing is cached (fresh install).
+//
+// Changes vs v19.57:
+//   - The bottom bar is back on iPhone icons added since v19.56. There iOS counts
+//     the clock's area in 100vh, so the app was that much taller than the screen.
+//     Heights now use --app-h, which fits old and new icons alike.
 //
 // Changes vs v19.56: the owner's "MusicBrainz ↗" button only shows when the
 //   artist has a MusicBrainz match (or an unconfirmed one); with none it used
@@ -513,7 +531,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.58';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.59';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -3242,7 +3260,7 @@ function ThemeButton() {
 
 // ── Styles ────────────────────────────────────────────────────────
 const S = {
-  app: { display: 'flex', flexDirection: 'column', height: '100vh', background: 'var(--bg)', overflow: 'hidden', alignItems: 'center' },
+  app: { display: 'flex', flexDirection: 'column', height: 'var(--app-h)', background: 'var(--bg)', overflow: 'hidden', alignItems: 'center' },
   appInner: { display: 'flex', flexDirection: 'column', width: '100%', maxWidth: '860px', height: '100%', overflow: 'hidden' },
   header: { padding: '10px 16px 8px', borderBottom: '1px solid var(--border2)', paddingTop: 'calc(10px + var(--safe-top))', background: 'var(--bg)', flexShrink: 0, zIndex: 10 },
   headerRow: { display: 'flex', alignItems: 'center', gap: '10px' },
@@ -3276,7 +3294,7 @@ const S = {
   statusBar: { padding: '4px 16px', fontSize: '10px', color: 'var(--text3)', borderTop: '1px solid var(--border2)', flexShrink: 0, display: 'flex', gap: '8px', alignItems: 'center', whiteSpace: 'nowrap', paddingBottom: 'calc(4px + var(--safe-bottom))', background: 'var(--bg)' },
   barBtn: { fontSize: '10px', border: '1px solid var(--border2)', borderRadius: 'var(--radius)', padding: '1px 6px', color: 'var(--text3)', flexShrink: 0, whiteSpace: 'nowrap' },
   modal: { position: 'fixed', inset: 0, background: 'var(--scrim)', zIndex: 100, display: 'flex', alignItems: 'flex-end', justifyContent: 'center', backdropFilter: 'blur(4px)' },
-  modalInner: { background: 'var(--bg2)', borderRadius: '12px 12px 0 0', padding: '20px 16px', width: '100%', maxWidth: '600px', maxHeight: '80vh', overflowY: 'auto', paddingBottom: 'calc(20px + var(--safe-bottom))', border: '1px solid var(--border)', borderBottom: 'none' },
+  modalInner: { background: 'var(--bg2)', borderRadius: '12px 12px 0 0', padding: '20px 16px', width: '100%', maxWidth: '600px', maxHeight: 'calc(var(--app-h) * 0.8)', overflowY: 'auto', paddingBottom: 'calc(20px + var(--safe-bottom))', border: '1px solid var(--border)', borderBottom: 'none' },
   modalTitle: { fontSize: '13px', fontWeight: 700, marginBottom: '0', letterSpacing: '0.06em' },
   inputGroup: { marginBottom: '12px' },
   label: { fontSize: '10px', color: 'var(--text3)', letterSpacing: '0.08em', display: 'block', marginBottom: '4px' },
@@ -3292,7 +3310,7 @@ const S = {
   searchClear: { position: 'absolute', right: '10px', fontSize: '14px', color: 'var(--text3)', lineHeight: 1, padding: '2px 4px', cursor: 'pointer' },
   searchElsewhere: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginTop: '5px', fontSize: '10px', color: 'var(--text3)', fontFamily: 'var(--mono)', letterSpacing: '0.04em' },
   searchElsewhereBtn: { fontSize: '10px', color: 'var(--accent)', border: '1px solid var(--border)', borderRadius: '10px', padding: '1px 8px', background: 'none', cursor: 'pointer', fontFamily: 'var(--mono)', letterSpacing: '0.04em' },
-  moreFiltersPanel: { position: 'fixed', left: '50%', transform: 'translateX(-50%)', bottom: 0, zIndex: 200, background: 'var(--bg2)', borderRadius: '14px 14px 0 0', border: '1px solid var(--border)', borderBottom: 'none', padding: '16px 16px calc(16px + var(--safe-bottom))', maxHeight: '80vh', overflowY: 'auto', boxShadow: '0 -4px 32px rgba(0,0,0,0.5)', width: '100%', maxWidth: '860px' },
+  moreFiltersPanel: { position: 'fixed', left: '50%', transform: 'translateX(-50%)', bottom: 0, zIndex: 200, background: 'var(--bg2)', borderRadius: '14px 14px 0 0', border: '1px solid var(--border)', borderBottom: 'none', padding: '16px 16px calc(16px + var(--safe-bottom))', maxHeight: 'calc(var(--app-h) * 0.8)', overflowY: 'auto', boxShadow: '0 -4px 32px rgba(0,0,0,0.5)', width: '100%', maxWidth: '860px' },
   jumpLinks: { display: 'flex', gap: '8px', marginLeft: 'auto' },
   // v19.30: padding enlarges the tap target (~33 px tall); the matching
   // negative margin keeps the header's look and height unchanged.
@@ -3441,7 +3459,7 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onToggleDJ, onClose })
     );
 
   return React.createElement("div", { style: S.modal, onClick: onClose },
-    React.createElement("div", { style: { ...S.modalInner, maxHeight: '90vh', overflowY: 'auto' }, onClick: e => e.stopPropagation() },
+    React.createElement("div", { style: { ...S.modalInner, maxHeight: 'calc(var(--app-h) * 0.9)', overflowY: 'auto' }, onClick: e => e.stopPropagation() },
       React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' } },
         React.createElement("div", { style: S.modalTitle }, "Edit Event"),
         React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose }, "×")
@@ -4150,7 +4168,7 @@ function BrowseModal({ events, follows, prefs, activePage, headerRegion, onSetFo
   };
 
   return React.createElement("div", { style: S.modal, onClick: onClose },
-    React.createElement("div", { style: { ...S.modalInner, height: '92vh', maxHeight: '92vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', paddingBottom: 0 }, onClick: e => e.stopPropagation() },
+    React.createElement("div", { style: { ...S.modalInner, height: 'calc(var(--app-h) * 0.92)', maxHeight: 'calc(var(--app-h) * 0.92)', display: 'flex', flexDirection: 'column', overflow: 'hidden', paddingBottom: 0 }, onClick: e => e.stopPropagation() },
       React.createElement("div", { style: { flexShrink: 0 } },
         React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
           React.createElement("div", { style: S.sectionToggle },
@@ -4502,7 +4520,7 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
     : view === 'later' ? 'Nobody here: everyone you play a lot either has a show listed or is already sorted.'
     : 'No new suggestions. Artists you already follow, set to not following, or dismissed are left out.';
   return React.createElement("div", { style: S.modal, onClick: onClose },
-    React.createElement("div", { style: { ...S.modalInner, height: '92vh', maxHeight: '92vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', paddingBottom: 0 }, onClick: e => e.stopPropagation() },
+    React.createElement("div", { style: { ...S.modalInner, height: 'calc(var(--app-h) * 0.92)', maxHeight: 'calc(var(--app-h) * 0.92)', display: 'flex', flexDirection: 'column', overflow: 'hidden', paddingBottom: 0 }, onClick: e => e.stopPropagation() },
       React.createElement("div", { style: { flexShrink: 0 } },
         React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
           React.createElement("div", { style: S.modalTitle }, "SUGGESTIONS"),
@@ -5559,7 +5577,7 @@ function AddModal({ onSave, onClose, driveUser, venueList }) {
     );
 
   return React.createElement("div", { style: S.modal, onClick: onClose },
-    React.createElement("div", { style: { ...S.modalInner, maxHeight: '90vh', overflowY: 'auto' }, onClick: e => e.stopPropagation() },
+    React.createElement("div", { style: { ...S.modalInner, maxHeight: 'calc(var(--app-h) * 0.9)', overflowY: 'auto' }, onClick: e => e.stopPropagation() },
       React.createElement("div", { style: S.modalTitle }, "Add Event"),
 
       React.createElement("div", {
@@ -6464,7 +6482,7 @@ function ShareModal({ events: savedEvents, onClose, calProps }) {
     React.createElement("div", {
       style: {
         ...S.modalInner,
-        maxHeight: '90vh',
+        maxHeight: 'calc(var(--app-h) * 0.9)',
         overflowY: 'hidden',
         display: 'flex',
         flexDirection: 'column',
@@ -6855,6 +6873,17 @@ function App() {
     finally { setDriveSyncing(false); setTimeout(() => setDriveSyncMsg(''), 6000); }
   }, [prefs, syncStars, syncFollows, syncHidden, syncLinks, syncClicks]);
 
+  // v19.59: the owner flag (ADMIN_KEY) only comes from /refresh. Right after a
+  // sign-in there is a fresh token, so /refresh wouldn't run for up to an hour
+  // and owner tools stayed hidden. Ask once when signed in with no flag yet.
+  const [, setAdminTick] = useState(0);
+  useEffect(() => {
+    if (!driveUser || lsGet(ADMIN_KEY, null) !== null) return;
+    const a = lsGet(GDRIVE_AUTH_KEY, null);
+    if (!a || !a.session) return;
+    refreshViaWorker().then(() => setAdminTick(n => n + 1)).catch(() => {});
+  }, [driveUser]);
+
   useEffect(() => {
     const savedUser = lsGet(GDRIVE_USER_KEY, null);
     if (savedUser && savedUser.email) setDriveUser(savedUser);
@@ -7068,7 +7097,7 @@ function App() {
   useEffect(() => {
     if (!events.length || linksRequestedRef.current) return;
     linksRequestedRef.current = true;
-    // v19.58: a failed first fetch (fresh install, flaky network) used to leave
+    // v19.59: a failed first fetch (fresh install, flaky network) used to leave
     // every artist page without links until the next refresh; retry 3 times.
     const waits = [5000, 20000, 60000];
     const run = () => loadArtistLinks(links => setArtistLinks(links)).then(ok => {
