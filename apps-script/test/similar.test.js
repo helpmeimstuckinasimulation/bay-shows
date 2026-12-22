@@ -114,6 +114,18 @@ test('plan: only trusted ids, fewest passes first, unlisted and re-matched artis
   assert.ok(plain(s.similarPlan_(state, artists, cache, '2026-12-01', '2026-12-01')).due.includes('quiet'), 'empty ones are asked again later');
 });
 
+test('plan: equal passes go by next show, not by name; unknown dates last', () => {
+  const s = loadScript({ now: NOW });
+  const cache = Object.fromEntries(['alpha', 'beta', 'zulu', 'yankee'].map((k, i) => [k, { mbid: M(String(i)), pin: M(String(i)) }]));
+  const artists = Object.fromEntries(Object.keys(cache).map(k => [k, k]));
+  const events = [{ d: '2027-03-01', a: ['Alpha', 'Zulu'] }, { d: '2026-12-23', a: ['Zulu'] }, { d: '2026-12-01', a: ['Beta'] }, { d: '2027-01-01', a: ['Yankee', ''] }];
+  const next = plain(s.similarNextShows_(events, '2026-12-22'));
+  assert.deepEqual(next, { alpha: '2027-03-01', zulu: '2026-12-23', yankee: '2027-01-01' });
+  assert.deepEqual(plain(s.similarPlan_({}, artists, cache, '', '', next)).due, ['zulu', 'yankee', 'alpha', 'beta']);
+  const asked = { zulu: { m: M('2'), p: 1, t: '2026-12-22', c: [], o: ['X'] } };
+  assert.deepEqual(plain(s.similarPlan_(asked, artists, cache, '', '', next)).due, ['yankee', 'alpha', 'beta', 'zulu']);
+});
+
 test('passes add up: a close pass promotes, a refresh starts over but survives an empty answer', () => {
   const s = loadScript({ now: NOW });
   const add = (st, list) => plain(s.similarAdd_(st, answer(list), '2026-12-22'));
