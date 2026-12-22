@@ -65,7 +65,10 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.50
+// BAY SHOWS PWA  v19.51
+//
+// Changes vs v19.50: a Last.fm error in Suggestions from what you listen to
+//   says what Last.fm answered (e.g. "HTTP 403").
 //
 // Changes vs v19.49 (follow suggestions from what you listen to):
 //   - ♥ Following > "Suggestions from what you listen to" (ListenModal): artists
@@ -363,7 +366,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.50';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.51';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -3837,7 +3840,7 @@ const listenApi = async (action, payload) => {
   } catch (e) { throw new Error('offline'); }
   let data = {};
   try { data = await resp.json(); } catch (e) {}
-  if (!resp.ok) throw new Error(data.error === 'invalid_session' ? 'sign_in' : data.error || 'listen_' + resp.status);
+  if (!resp.ok) throw new Error(data.error === 'invalid_session' ? 'sign_in' : data.error || 'listen_' + resp.status, { cause: data.detail });
   return data;
 };
 const LISTEN_ERRORS = {
@@ -3856,7 +3859,7 @@ const LISTEN_ERRORS = {
   invalid_state: 'That Spotify sign-in link expired. Connect again.',
   token_exchange_failed: 'Spotify sign-in failed. Connect again.',
 };
-const listenErrorText = code => LISTEN_ERRORS[code] || `Something went wrong (${code}).`;
+const listenErrorText = (code, detail) => (LISTEN_ERRORS[code] || `Something went wrong (${code}).`) + (detail ? ` (${detail})` : '');
 
 function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick, onClose, covered, driveUser, onSignIn }) {
   const email = (driveUser && driveUser.email) || '';
@@ -3893,7 +3896,7 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
     if (lfUser && (force || listenStale(cur.lf, now) || cur.lf.user !== lfUser)) {
       if (live.current) setBusy('Reading your Last.fm history…');
       try { save({ lf: await fetchLastfmHistory(listenApi, lfUser, now) }); say('lastfm', ''); }
-      catch (e) { say('lastfm', listenErrorText(e.message)); }
+      catch (e) { say('lastfm', listenErrorText(e.message, e.cause)); }
     } else if (!status.lastfm.user && cur.lf) save({ lf: undefined });
     if (status.spotify.connected && (force || listenStale(cur.sp, now))) {
       if (live.current) setBusy('Reading your Spotify history…');
@@ -3925,7 +3928,7 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
       const st = { ...src, lastfm: { ...src.lastfm, user } };
       if (live.current) { setSrc(st); setName(''); }
       await load(st, false);
-    } catch (e) { say('lastfm', listenErrorText(e.message)); }
+    } catch (e) { say('lastfm', listenErrorText(e.message, e.cause)); }
     if (live.current) setBusy('');
   };
   const connectSpotify = async () => {

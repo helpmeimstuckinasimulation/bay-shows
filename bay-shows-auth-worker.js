@@ -1489,6 +1489,9 @@ const SPOTIFY_TOP      = { short: 'short_term', medium: 'medium_term', long: 'lo
 const SPOTIFY_ID_RE    = /^[A-Za-z0-9]{10,40}$/;
 const SPOTIFY_MAX_SAVED = 250;   // newest saved songs read
 const LISTEN_TIMEOUT_MS = 12000;
+// Workers' fetch sends no User-Agent of its own; Last.fm's API rules ask for an
+// identifiable one.
+const LISTEN_UA        = 'BayShows/1.0 (+https://helpmeimstuckinasimulation.github.io/bay-shows/)';
 const listenKey    = sub   => 'listen:' + sub;
 const spotifyState = state => 'spst:' + state;
 
@@ -1502,25 +1505,37 @@ async function writeListen(env, sub, rec) {
   else await env.BAY_SHOWS_KV.delete(listenKey(sub));
 }
 
-// An upstream failure the app has a message for.
+// An upstream failure the app has a message for. detail: what the service
+// answered (status / error code only, never the URL: it carries the API key).
 class ListenError extends Error {
-  constructor(code, status) { super(code); this.status = status; }
+  constructor(code, status, detail) { super(code); this.status = status; this.detail = detail || ''; }
 }
 
+// Last.fm fails now and then (its errors 8, 11 and 16 mean "try again"): one retry.
 async function lastfmGet(env, params) {
+  try { return await lastfmTry(env, params); }
+  catch (e) {
+    if (!(e instanceof ListenError) || e.message !== 'lastfm_unavailable' || e.detail === 'timed out') throw e;
+    await new Promise(r => setTimeout(r, 700));
+    return lastfmTry(env, params);
+  }
+}
+async function lastfmTry(env, params) {
   const q = new URLSearchParams({ ...params, api_key: env.LASTFM_API_KEY, format: 'json' });
   let r, j;
   try {
-    r = await fetch(LASTFM_API + '?' + q.toString(), { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(LISTEN_TIMEOUT_MS) });
+    r = await fetch(LASTFM_API + '?' + q.toString(), { headers: { Accept: 'application/json', 'User-Agent': LISTEN_UA }, signal: AbortSignal.timeout(LISTEN_TIMEOUT_MS) });
     j = await r.json();
-  } catch { throw new ListenError('lastfm_unavailable', 502); }
+  } catch (e) {
+    throw new ListenError('lastfm_unavailable', 502, r ? 'HTTP ' + r.status + ', not JSON' : e && e.name === 'TimeoutError' ? 'timed out' : 'no connection');
+  }
   // Last.fm can answer 200 with an error body.
   const err = j && j.error;
   if (err === 6)  throw new ListenError('lastfm_no_user', 404);
   if (err === 17) throw new ListenError('lastfm_private', 403);
   if (err === 10 || err === 26) throw new ListenError('lastfm_key', 502);
   if (err === 29 || r.status === 429) throw new ListenError('lastfm_busy', 503);
-  if (err || !r.ok) throw new ListenError('lastfm_unavailable', 502);
+  if (err || !r.ok) throw new ListenError('lastfm_unavailable', 502, 'HTTP ' + r.status + (err ? ', error ' + Number(err) : ''));
   return j;
 }
 
@@ -1583,7 +1598,7 @@ async function handleListenPost(request, env) {
   if (!body || typeof body !== 'object') return json({ error: 'bad_json' }, 400);
   try { return await listenAction(body, env, sess.sub); }
   catch (e) {
-    if (e instanceof ListenError) return json({ error: e.message }, e.status);
+    if (e instanceof ListenError) return json({ error: e.message, ...(e.detail ? { detail: e.detail } : {}) }, e.status);
     throw e;
   }
 }
