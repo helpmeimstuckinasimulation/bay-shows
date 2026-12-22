@@ -134,20 +134,23 @@ artists are pushed to `/cal` as stars at the follow time; unfollowing pushes
 unstars at the unfollow time. Followed venues stay off the calendar.
 
 Follow suggestions (PWA v19.50): ♥ Following ▸ *Suggestions from what you listen
-to* lists artists you play that have upcoming shows, from Last.fm, Spotify or both.
+to* lists artists you play that have upcoming shows, from ListenBrainz, Spotify or both.
 `POST /listen` (session Bearer, app origin) relays one upstream page per call:
-`{action: status | lastfm_set | lastfm_top | spotify_start | spotify_top |
+`{action: status | lb_set | spotify_start | spotify_top |
 spotify_following | spotify_saved | spotify_disconnect}`. KV `listen:<google sub>`
-holds the Last.fm username and the Spotify refresh token; the history itself is only
+holds the ListenBrainz username and the Spotify refresh token; the history itself is only
 kept in the browser and re-read at most daily. A listed artist matches on Spotify id,
 then MusicBrainz id, then name (never on name alone when both Spotify ids are known
 and differ). ✕ writes a cleared follow record, so it syncs. Setup, in the Worker's
-*Settings ▸ Variables and Secrets*, as secrets: `LASTFM_API_KEY`, `SPOTIFY_CLIENT_ID`,
+*Settings ▸ Variables and Secrets*, as secrets: `SPOTIFY_CLIENT_ID`,
 `SPOTIFY_CLIENT_SECRET` (the same values as the Apps Script properties), plus
 `https://bay-shows-auth.dranahan.workers.dev/spotify/callback` as a redirect URI on
-the Spotify app. Each source stays hidden until its secrets are set. Spotify's
+the Spotify app. Spotify stays hidden until its secrets are set. Spotify's
 Personal tier only admits the app's owner and up to five people added in its User
-Management; Last.fm works for anyone with a public profile.
+Management. ListenBrainz works for anyone and needs no key: the browser reads it
+directly, using its all-time artist totals or, until those exist for an account, the
+latest 10,000 listens. (Last.fm was dropped: since 2026-12-01 its API needs a paid Pro
+account on the app's key, for every read.)
 
 ✕-hidden shows (PWA v19.11) sync too: `bay_shows_hidden.json` is `{h: {id: hidden-at ms}, u: {id: {t, d}}}`
 (hides and un-hides, merged like stars and unstars). Filters ▸ "Show hidden & muted"

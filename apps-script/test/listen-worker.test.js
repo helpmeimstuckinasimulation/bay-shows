@@ -1,6 +1,6 @@
 'use strict';
 // bay-shows-auth-worker.js POST /listen + GET /spotify/callback (follow
-// suggestions, PWA v19.50), with Last.fm and Spotify mocked at globalThis.fetch.
+// suggestions, PWA v19.50), with Spotify mocked at globalThis.fetch.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
@@ -15,7 +15,6 @@ const SUB = 'g-sub-1';
 const rnd = () => crypto.randomBytes(24).toString('hex');
 const SESSION = crypto.randomBytes(32).toString('base64url');
 const ID = c => c.repeat(22);
-const MBID = 'a74b1b7f-71a5-4011-9441-d0b5e4122711';
 
 function fakeKV() {
   const m = new Map();
@@ -26,7 +25,7 @@ async function setup(t, routes = {}, opts = {}) {
   const kv = fakeKV();
   await kv.put('sess:' + crypto.createHash('sha256').update(SESSION).digest('hex'), JSON.stringify({ sub: SUB, created: 1 }));
   const env = { BAY_SHOWS_KV: kv };
-  if (opts.configured !== false) Object.assign(env, { LASTFM_API_KEY: rnd(), SPOTIFY_CLIENT_ID: rnd(), SPOTIFY_CLIENT_SECRET: rnd() });
+  if (opts.configured !== false) Object.assign(env, { SPOTIFY_CLIENT_ID: rnd(), SPOTIFY_CLIENT_SECRET: rnd() });
   const calls = [], orig = globalThis.fetch;
   t.after(() => { globalThis.fetch = orig; });
   globalThis.fetch = async (input, init) => {
@@ -48,7 +47,7 @@ async function setup(t, routes = {}, opts = {}) {
 }
 const jr = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'Content-Type': 'application/json' } });
 const expect = async (r, status, error) => { assert.equal(r.status, status); assert.equal((await r.json()).error, error); };
-const LFM = 'ws.audioscrobbler.com/2.0/', TOKEN = 'accounts.spotify.com/api/token', API = 'api.spotify.com/v1';
+const TOKEN = 'accounts.spotify.com/api/token', API = 'api.spotify.com/v1';
 
 test('origin, session and configuration gates', async t => {
   const s = await setup(t);
@@ -56,52 +55,26 @@ test('origin, session and configuration gates', async t => {
   await expect(await s.post({ action: 'status' }, { session: crypto.randomBytes(32).toString('base64url') }), 401, 'invalid_session');
   await expect(await s.post(null), 400, 'bad_json');
   await expect(await s.post({ action: 'nope' }), 400, 'bad_action');
-  assert.deepEqual(await (await s.post({ action: 'status' })).json(), { lastfm: { configured: true, user: '' }, spotify: { configured: true, connected: false, user: '' } });
+  assert.deepEqual(await (await s.post({ action: 'status' })).json(), { listenbrainz: { user: '', suggest: '' }, spotify: { configured: true, connected: false, user: '' } });
 });
 
-test('with no keys set, both sources read as off', async t => {
+test('with no keys set, Spotify reads as off', async t => {
   const s = await setup(t, {}, { configured: false });
-  assert.deepEqual(await (await s.post({ action: 'status' })).json(), { lastfm: { configured: false, user: '' }, spotify: { configured: false, connected: false, user: '' } });
-  await expect(await s.post({ action: 'lastfm_set', user: 'someone' }), 503, 'not_configured');
+  assert.deepEqual(await (await s.post({ action: 'status' })).json(), { listenbrainz: { user: '', suggest: '' }, spotify: { configured: false, connected: false, user: '' } });
   await expect(await s.post({ action: 'spotify_start' }), 503, 'not_configured');
 });
 
-test('Last.fm: a username is checked, saved, read and removed', async t => {
-  const s = await setup(t, { [LFM]: u => jr({ topartists: {
-    artist: [{ name: 'Low', playcount: '412', mbid: MBID, image: [{}] }, { name: 'Zero', playcount: '0' }, { name: 'Beths', playcount: '9', mbid: '' }],
-    '@attr': { user: 'x', totalPages: '9', page: u.searchParams.get('page') } } }) });
-  assert.deepEqual(await (await s.post({ action: 'lastfm_set', user: ' some_one ' })).json(), { user: 'some_one' });
-  assert.deepEqual(s.rec(), { lf: 'some_one' });
-  const r = await (await s.post({ action: 'lastfm_top', period: 'overall', page: 1 })).json();
-  assert.deepEqual(r, { artists: [['Low', 412, MBID], ['Beths', 9]], more: true });
-  assert.equal(s.calls[1].url.searchParams.get('user'), 'some_one');
-  assert.equal((await (await s.post({ action: 'lastfm_top', period: 'overall', page: 2 })).json()).more, false, 'two pages at most');
-  await expect(await s.post({ action: 'lastfm_top', period: 'overall', page: 3 }), 400, 'bad_page');
-  await expect(await s.post({ action: 'lastfm_top', period: 'forever' }), 400, 'bad_page');
-  await s.post({ action: 'lastfm_set', user: '' });
+test('ListenBrainz: the username is kept, offered from MusicBrainz, and removed', async t => {
+  const s = await setup(t);
+  await s.kv.put('mb:' + SUB, JSON.stringify({ rt: 'x', user: 'Dee Bee' }));
+  const status = async () => (await (await s.post({ action: 'status' })).json()).listenbrainz;
+  assert.deepEqual(await status(), { user: '', suggest: 'Dee Bee' });
+  assert.deepEqual(await (await s.post({ action: 'lb_set', user: ' Sigur Rós fan ' })).json(), { user: 'Sigur Rós fan' });
+  assert.deepEqual(s.rec(), { lb: 'Sigur Rós fan' });
+  assert.deepEqual(await status(), { user: 'Sigur Rós fan', suggest: '' });
+  for (const user of ['a/../b', 'a?b', 'x'.repeat(65)]) await expect(await s.post({ action: 'lb_set', user }), 400, 'lb_no_user');
+  await s.post({ action: 'lb_set', user: '' });
   assert.equal(s.kv.m.has('listen:' + SUB), false, 'nothing left behind');
-  await expect(await s.post({ action: 'lastfm_top', period: 'overall' }), 404, 'lastfm_no_user');
-});
-
-test('Last.fm errors are told apart, even in a 200, and nothing is saved', async t => {
-  let answer;
-  const s = await setup(t, { [LFM]: () => answer() });
-  for (const [code, http, status, error] of [[6, 404, 404, 'lastfm_no_user'], [17, 200, 403, 'lastfm_private'], [29, 429, 503, 'lastfm_busy'], [10, 403, 502, 'lastfm_key'], [11, 500, 502, 'lastfm_unavailable']]) {
-    answer = () => jr({ error: code, message: 'm' }, http);
-    await expect(await s.post({ action: 'lastfm_set', user: 'someone' }), status, error);
-  }
-  answer = () => new Response('<html>', { status: 403 });
-  const blocked = await s.post({ action: 'lastfm_set', user: 'someone' });
-  assert.deepEqual([blocked.status, await blocked.json()], [502, { error: 'lastfm_unavailable', detail: 'HTTP 403, not JSON' }]);
-  assert.match(s.calls[0].headers.get('User-Agent'), /^BayShows\//, 'Workers send no User-Agent unless told to');
-  await expect(await s.post({ action: 'lastfm_set', user: 'a/../b' }), 404, 'lastfm_no_user');
-  assert.equal(s.rec(), null);
-  let n = 0;
-  answer = () => (n++ ? jr({ topartists: { artist: [] } }) : jr({ error: 8 }, 500));
-  assert.equal((await s.post({ action: 'lastfm_set', user: 'someone' })).status, 200, 'a passing failure is retried once');
-  assert.equal(n, 2);
-  await s.post({ action: 'lastfm_set', user: '' });
-  assert.equal(s.rec(), null);
 });
 
 test('Spotify: consent, callback, and the connection belongs to the account that asked', async t => {
@@ -109,7 +82,7 @@ test('Spotify: consent, callback, and the connection belongs to the account that
     [TOKEN]: () => jr({ access_token: 'at', refresh_token: 'rt', expires_in: 3600 }),
     [API + '/me']: () => jr({ id: 'spid', display_name: 'Dee' }),
   });
-  await s.kv.put('listen:' + SUB, JSON.stringify({ lf: 'someone' }));
+  await s.kv.put('listen:' + SUB, JSON.stringify({ lb: 'someone' }));
   const u = new URL((await (await s.post({ action: 'spotify_start' })).json()).url);
   assert.equal(u.host + u.pathname, 'accounts.spotify.com/authorize');
   assert.equal(u.searchParams.get('redirect_uri'), BASE + '/spotify/callback');
@@ -118,15 +91,15 @@ test('Spotify: consent, callback, and the connection belongs to the account that
   assert.match((await s.callback({ code: 'c', state })).headers.get('Location'), /#spotify=connected$/);
   const form = new URLSearchParams(s.calls[0].body);
   assert.equal(crypto.createHash('sha256').update(form.get('code_verifier')).digest('base64url'), u.searchParams.get('code_challenge'));
-  const { lf, sp } = s.rec();
-  assert.equal(lf, 'someone', 'Last.fm is kept');
+  const { lb, sp } = s.rec();
+  assert.equal(lb, 'someone', 'ListenBrainz is kept');
   assert.deepEqual([sp.rt, sp.at, sp.user], ['rt', 'at', 'Dee']);
   const st = await (await s.post({ action: 'status' })).json();
   assert.deepEqual(st.spotify, { configured: true, connected: true, user: 'Dee' });
   assert.match((await s.callback({ code: 'c', state })).headers.get('Location'), /#spotify=invalid_state$/, 'a state works once');
   assert.match((await s.callback({ error: 'access_denied', state: 'x' })).headers.get('Location'), /#spotify=denied$/);
   await s.post({ action: 'spotify_disconnect' });
-  assert.deepEqual(s.rec(), { lf: 'someone' });
+  assert.deepEqual(s.rec(), { lb: 'someone' });
 });
 
 test('Spotify: someone not added to the app is told so and not saved', async t => {
