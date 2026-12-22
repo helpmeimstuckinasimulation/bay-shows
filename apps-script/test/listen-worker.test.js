@@ -90,9 +90,17 @@ test('Last.fm errors are told apart, even in a 200, and nothing is saved', async
     answer = () => jr({ error: code, message: 'm' }, http);
     await expect(await s.post({ action: 'lastfm_set', user: 'someone' }), status, error);
   }
-  answer = () => new Response('<html>', { status: 200 });
-  await expect(await s.post({ action: 'lastfm_set', user: 'someone' }), 502, 'lastfm_unavailable');
+  answer = () => new Response('<html>', { status: 403 });
+  const blocked = await s.post({ action: 'lastfm_set', user: 'someone' });
+  assert.deepEqual([blocked.status, await blocked.json()], [502, { error: 'lastfm_unavailable', detail: 'HTTP 403, not JSON' }]);
+  assert.match(s.calls[0].headers.get('User-Agent'), /^BayShows\//, 'Workers send no User-Agent unless told to');
   await expect(await s.post({ action: 'lastfm_set', user: 'a/../b' }), 404, 'lastfm_no_user');
+  assert.equal(s.rec(), null);
+  let n = 0;
+  answer = () => (n++ ? jr({ topartists: { artist: [] } }) : jr({ error: 8 }, 500));
+  assert.equal((await s.post({ action: 'lastfm_set', user: 'someone' })).status, 200, 'a passing failure is retried once');
+  assert.equal(n, 2);
+  await s.post({ action: 'lastfm_set', user: '' });
   assert.equal(s.rec(), null);
 });
 
