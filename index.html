@@ -167,7 +167,12 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.72
+// BAY SHOWS PWA  v19.73
+//
+// Changes vs v19.72: the top of Suggestions takes a third of the height it did.
+//   Only the title and tabs stay put; the menu, sort and notes scroll with the
+//   list. Connected accounts and refresh fold behind "accounts" (they stay open
+//   when nothing is connected or something failed).
 //
 // Changes vs v19.71:
 //   - Suggestions opens on the current tab's artists: from Shows, no one whose
@@ -606,7 +611,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.72';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.73';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -4716,6 +4721,9 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
   const [sort, setSort] = useState('most');
   const [tab, setTab] = useState('soon');
   const [showHeld, setShowHeld] = useState(false);
+  const [accounts, setAccounts] = useState(false);   // account lines unfolded
+  const scroller = useRef(null);
+  const toTop = () => { if (scroller.current) scroller.current.scrollTop = 0; };
   const [similar, setSimilar] = useState(SIMILAR_DATA);   // null until loaded
   const [simFailed, setSimFailed] = useState(false);
   // Follows as they were when the list was made: a row stays put after a tap,
@@ -4801,6 +4809,10 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
   const shown = sort === 'next' && view !== 'later' ? sortListenSoonest(list) : list;
   const seeded = has || Object.keys(base || {}).some(k => k[0] === 'a' && validFollowRec(base[k]) && base[k].s === 'f');
 
+  // The account lines fold away once a history is loaded and nothing is wrong.
+  const mustShow = !email || !has || !!(msgs.all || msgs.lb || msgs.spotify);
+  const openTab = v => { setTab(v); toTop(); };
+
   const note = { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.5 };
   const bad = { ...note, color: 'var(--red)', marginTop: '4px' };
   const link = { fontSize: '10px', color: 'var(--text3)', textDecoration: 'underline', padding: '4px 0' };
@@ -4867,34 +4879,37 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
     : `No new suggestions${scope === 'events' ? '' : ` on the ${scope === 'club' ? 'Club' : 'Shows'} tab`}. Artists you already follow, set to not following, or dismissed are left out.`;
   return React.createElement("div", { style: S.modal, onClick: onClose },
     React.createElement("div", { style: { ...S.modalInner, height: 'calc(var(--app-h) * 0.92)', maxHeight: 'calc(var(--app-h) * 0.92)', display: 'flex', flexDirection: 'column', overflow: 'hidden', paddingBottom: 0 }, onClick: e => e.stopPropagation() },
-      React.createElement("div", { style: { flexShrink: 0 } },
-        React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
-          React.createElement("div", { style: S.modalTitle }, "SUGGESTIONS"),
-          React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose, 'aria-label': 'Close' }, "×")),
-        !email && React.createElement("div", { style: { ...note, marginTop: '8px' } },
-          React.createElement("div", { style: { marginBottom: '8px' } }, 'To add your ListenBrainz or Spotify history, sign in with Google first, so the connection works on all your devices.'),
-          React.createElement("button", { style: primary, onClick: onSignIn }, 'Sign in with Google')),
-        email && !src && !msgs.all && React.createElement("div", { style: { ...note, marginTop: '8px' } }, 'Loading…'),
-        msgs.all && React.createElement("div", { style: bad }, msgs.all),
-        React.createElement("div", { style: { marginTop: '8px' } }, lbRow, spotifyRow),
-        src && !has && !busy && React.createElement("div", { style: { ...note, marginTop: '6px' } },
-          'Optional: add either one to also see which artists you play have shows coming up. ListenBrainz is a free listening log that can import from Last.fm. Your history stays in this browser, and nobody is followed until you tap ♡.'),
-        email && (busy || has) && React.createElement("div", { style: { ...note, display: 'flex', justifyContent: 'space-between', alignItems: 'center', minHeight: '24px' }, role: 'status' },
-          busy || `Updated ${usageAgo(Math.min(...[hist.lb, hist.sp].filter(Boolean).map(x => x.at)), Date.now())}`,
-          !busy && src && React.createElement("button", { style: link, onClick: () => load(src, true).catch(() => {}) }, 'refresh')),
-        React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', margin: '6px 0 8px' } },
-          React.createElement("div", { style: S.sectionToggle },
-            has && React.createElement("button", { style: S.sectionBtn(view === 'soon'), onClick: () => setTab('soon') }, `YOU PLAY (${lists.soon.length})`),
-            React.createElement("button", { style: { ...S.sectionBtn(view === 'similar'), ...(has ? null : { borderRight: 'none' }) }, onClick: () => setTab('similar') }, `SIMILAR (${similar ? alike.length : '…'})`),
-            has && React.createElement("button", { style: { ...S.sectionBtn(view === 'later'), borderRight: 'none' }, onClick: () => setTab('later') }, `NO SHOWS YET (${lists.later.length})`)),
-          view !== 'later' && React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '12px', flex: 1, justifyContent: 'space-between' } },
-            React.createElement("select", { style: { ...S.input, width: 'auto', fontSize: '16px', padding: '2px 4px' }, value: scope, onChange: e => setScope(e.target.value), 'aria-label': 'Which tab' },
-              ['shows', 'club', 'events'].map(p => React.createElement("option", { key: p, value: p }, { shows: 'Shows', club: 'Club', events: 'Shows + Club' }[p]))),
-            list.length > 1 && React.createElement("button", { style: link, onClick: () => setSort(sort === 'most' ? 'next' : 'most') },
-              sort === 'most' ? 'sort: best match' : 'sort: soonest'))),
-        view === 'similar' && alike.length > 0 && React.createElement("div", { style: { ...note, marginBottom: '6px' } }, 'Upcoming shows by artists that ListenBrainz users play alongside yours. No Spotify recommendations involved.'),
-        has && tab === 'later' && React.createElement("div", { style: { ...note, marginBottom: '6px' } }, 'Follow them now and their shows are marked ♥ when one is listed.')),
-      React.createElement("div", { style: { flex: 1, overflowY: 'auto', WebkitOverflowScrolling: 'touch', paddingBottom: 'calc(16px + var(--safe-bottom))' } },
+      // Only the title and the tabs stay put; everything else scrolls with the list.
+      React.createElement("div", { style: { flexShrink: 0, paddingBottom: '8px' } },
+        React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '8px' } },
+          React.createElement("div", { style: { ...S.modalTitle, marginBottom: 0 } }, "SUGGESTIONS"),
+          React.createElement("div", { style: { ...note, flex: 1, minWidth: 0, textAlign: 'right', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, role: 'status' }, mustShow || accounts ? '' : busy),
+          !mustShow && React.createElement("button", { style: { ...link, padding: '8px 0', flexShrink: 0 }, 'aria-expanded': accounts, onClick: () => { setAccounts(!accounts); toTop(); } }, accounts ? 'hide accounts' : 'accounts'),
+          React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '6px 4px', flexShrink: 0 }, onClick: onClose, 'aria-label': 'Close' }, "×")),
+        React.createElement("div", { style: { ...S.sectionToggle, display: 'inline-flex' } },
+          has && React.createElement("button", { style: S.sectionBtn(view === 'soon'), onClick: () => openTab('soon') }, `YOU PLAY (${lists.soon.length})`),
+          React.createElement("button", { style: { ...S.sectionBtn(view === 'similar'), ...(has ? null : { borderRight: 'none' }) }, onClick: () => openTab('similar') }, `SIMILAR (${similar ? alike.length : '…'})`),
+          has && React.createElement("button", { style: { ...S.sectionBtn(view === 'later'), borderRight: 'none' }, onClick: () => openTab('later') }, `NO SHOWS YET (${lists.later.length})`))),
+      React.createElement("div", { ref: scroller, style: { flex: 1, overflowY: 'auto', WebkitOverflowScrolling: 'touch', paddingBottom: 'calc(16px + var(--safe-bottom))' } },
+        (mustShow || accounts) && React.createElement("div", { style: { marginBottom: '8px' } },
+          !email && React.createElement("div", { style: note },
+            React.createElement("div", { style: { marginBottom: '8px' } }, 'To add your ListenBrainz or Spotify history, sign in with Google first, so the connection works on all your devices.'),
+            React.createElement("button", { style: primary, onClick: onSignIn }, 'Sign in with Google')),
+          email && !src && !msgs.all && React.createElement("div", { style: note }, 'Loading…'),
+          msgs.all && React.createElement("div", { style: bad }, msgs.all),
+          lbRow, spotifyRow,
+          src && !has && !busy && React.createElement("div", { style: { ...note, marginTop: '6px' } },
+            'Optional: add either one to also see which artists you play have shows coming up. ListenBrainz is a free listening log that can import from Last.fm. Your history stays in this browser, and nobody is followed until you tap ♡.'),
+          email && (busy || has) && React.createElement("div", { style: { ...note, display: 'flex', justifyContent: 'space-between', alignItems: 'center', minHeight: '24px' }, role: 'status' },
+            busy || `Updated ${usageAgo(Math.min(...[hist.lb, hist.sp].filter(Boolean).map(x => x.at)), Date.now())}`,
+            !busy && src && React.createElement("button", { style: link, onClick: () => load(src, true).catch(() => {}) }, 'refresh'))),
+        view !== 'later' && React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '12px', justifyContent: 'space-between', marginBottom: '6px' } },
+          React.createElement("select", { style: { ...S.input, width: 'auto', fontSize: '16px', padding: '2px 4px' }, value: scope, onChange: e => setScope(e.target.value), 'aria-label': 'Which tab' },
+            ['shows', 'club', 'events'].map(p => React.createElement("option", { key: p, value: p }, { shows: 'Shows', club: 'Club', events: 'Shows + Club' }[p]))),
+          list.length > 1 && React.createElement("button", { style: link, onClick: () => setSort(sort === 'most' ? 'next' : 'most') },
+            sort === 'most' ? 'sort: best match' : 'sort: soonest')),
+        view === 'similar' && alike.length > 0 && React.createElement("div", { style: { ...note, marginBottom: '6px' } }, 'Artists ListenBrainz users play alongside yours.'),
+        view === 'later' && React.createElement("div", { style: { ...note, marginBottom: '6px' } }, 'Follow them now and their shows are marked ♥ when one is listed.'),
         shown.map(row),
         (view === 'similar' || !busy) && !shown.length && React.createElement("div", { style: { ...note, padding: '12px 0' } }, empty,
           view === 'similar' && simFailed && React.createElement("button", { style: { ...link, marginLeft: '8px' }, onClick: readSimilar }, 'try again')),
