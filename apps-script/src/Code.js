@@ -1,6 +1,11 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.70 (no duplicate adds):
+ *   - The app (PWA v19.65) sends an added show in the background and retries, so
+ *     it now picks the show's id (uc-add-<date>-<8 hex>). doPost keeps that id and
+ *     appendUserChange doesn't add a second row for it, under the script lock.
+ *
  * CHANGES IN v2.69 (Last.fm genres only with a MusicBrainz tie):
  *   - Darin chose "Refine it". A Last.fm match now counts only when Last.fm gives
  *     the artist's MusicBrainz id: with no MB match the entry becomes that MB
@@ -429,7 +434,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.69';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.70';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1236,13 +1241,31 @@ const OUT_OF_AREA_REGION = 'Out of Area';
 // ─── Web App endpoints ────────────────────────────────────────────────────────
 function doGet(e){try{const docName=feedDocForRequest_(e&&e.parameter);let text=readJsonFile(docName);if(!text&&docName!==OUTPUT_DOC_NAME)text=readJsonFile(OUTPUT_DOC_NAME);if(!text)return ContentService.createTextOutput(JSON.stringify({error:'bay_shows_merged not found'})).setMimeType(ContentService.MimeType.JSON);return ContentService.createTextOutput(text).setMimeType(ContentService.MimeType.JSON);}catch(err){return ContentService.createTextOutput(JSON.stringify({error:err.toString()})).setMimeType(ContentService.MimeType.JSON);}}
 
-function doPost(e){try{var body;try{body=JSON.parse(e.postData.contents);}catch(pe){return jsonResponse({ok:false,error:'Invalid JSON'});}var token=body.token;if(!token)return jsonResponse({ok:false,error:'Missing auth token'});var tokenRes;try{tokenRes=UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?access_token='+encodeURIComponent(token),{muteHttpExceptions:true});}catch(fe){return jsonResponse({ok:false,error:'Token verification failed'});}if(tokenRes.getResponseCode()!==200)return jsonResponse({ok:false,error:'Invalid or expired token'});var tokenInfo;try{tokenInfo=JSON.parse(tokenRes.getContentText());}catch(te){return jsonResponse({ok:false,error:'Token parse error'});}var submitterEmail=(tokenInfo.email||'').toLowerCase().trim();if(!submitterEmail)return jsonResponse({ok:false,error:'Could not determine submitter email'});if(!isEmailAllowed(submitterEmail))return jsonResponse({ok:false,error:'Not authorized.'});var type=(body.type||'add').toLowerCase().trim();if(['add','edit','cancel'].indexOf(type)===-1)return jsonResponse({ok:false,error:'Invalid type: must be add, edit, or cancel'});var ev=body.event||{};if(type==='add'&&!ev.d&&(!ev.a&&!ev.v))return jsonResponse({ok:false,error:'Missing required fields for add: date + artist or venue'});if((type==='edit'||type==='cancel')&&!ev.event_id)return jsonResponse({ok:false,error:'Missing event_id for '+type});var id='uc-'+type+'-'+formatLocalDate(new Date())+'-'+Utilities.getUuid().substring(0,8);var now=new Date().toISOString();appendUserChange({type:type,event_id:type==='add'?id:String(ev.event_id||'').trim(),d:String(ev.d||'').trim(),v:String(ev.v||'').trim(),a:String(ev.a||'').trim(),t:String(ev.t||'').trim(),tStart:String(ev.tStart||'').trim(),tEnd:String(ev.tEnd||'').trim(),g:String(ev.g||'').trim(),p:String(ev.p||'').trim(),age:String(ev.age||'').trim(),lk:String(ev.lk||'').trim(),n:String(ev.n||'').trim().substring(0,500),submittedBy:submitterEmail,submittedAt:now,approved:'TRUE',rebuilt:''});Logger.log('doPost: '+type+' from '+submitterEmail+(type==='add'?' id='+id:' target='+ev.event_id)+(ev.a?' artist='+ev.a:'')+(ev.v?' venue='+ev.v:''));return jsonResponse({ok:true,id:id,type:type,submittedBy:submitterEmail});}catch(globalErr){Logger.log('doPost: unexpected error: '+globalErr);return jsonResponse({ok:false,error:'Server error: '+globalErr.message});}}
+function doPost(e){try{var body;try{body=JSON.parse(e.postData.contents);}catch(pe){return jsonResponse({ok:false,error:'Invalid JSON'});}var token=body.token;if(!token)return jsonResponse({ok:false,error:'Missing auth token'});var tokenRes;try{tokenRes=UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?access_token='+encodeURIComponent(token),{muteHttpExceptions:true});}catch(fe){return jsonResponse({ok:false,error:'Token verification failed'});}if(tokenRes.getResponseCode()!==200)return jsonResponse({ok:false,error:'Invalid or expired token'});var tokenInfo;try{tokenInfo=JSON.parse(tokenRes.getContentText());}catch(te){return jsonResponse({ok:false,error:'Token parse error'});}var submitterEmail=(tokenInfo.email||'').toLowerCase().trim();if(!submitterEmail)return jsonResponse({ok:false,error:'Could not determine submitter email'});if(!isEmailAllowed(submitterEmail))return jsonResponse({ok:false,error:'Not authorized.'});var type=(body.type||'add').toLowerCase().trim();if(['add','edit','cancel'].indexOf(type)===-1)return jsonResponse({ok:false,error:'Invalid type: must be add, edit, or cancel'});var ev=body.event||{};if(type==='add'&&!ev.d&&(!ev.a&&!ev.v))return jsonResponse({ok:false,error:'Missing required fields for add: date + artist or venue'});if((type==='edit'||type==='cancel')&&!ev.event_id)return jsonResponse({ok:false,error:'Missing event_id for '+type});var id='uc-'+type+'-'+formatLocalDate(new Date())+'-'+Utilities.getUuid().substring(0,8);if(type==='add'&&/^uc-add-\d{4}-\d{2}-\d{2}-[0-9a-f]{8}$/.test(String(body.id||'')))id=body.id;var now=new Date().toISOString();var added=appendUserChange({type:type,event_id:type==='add'?id:String(ev.event_id||'').trim(),d:String(ev.d||'').trim(),v:String(ev.v||'').trim(),a:String(ev.a||'').trim(),t:String(ev.t||'').trim(),tStart:String(ev.tStart||'').trim(),tEnd:String(ev.tEnd||'').trim(),g:String(ev.g||'').trim(),p:String(ev.p||'').trim(),age:String(ev.age||'').trim(),lk:String(ev.lk||'').trim(),n:String(ev.n||'').trim().substring(0,500),submittedBy:submitterEmail,submittedAt:now,approved:'TRUE',rebuilt:''});if(!added)return jsonResponse({ok:true,id:id,type:type,duplicate:true});Logger.log('doPost: '+type+' from '+submitterEmail+(type==='add'?' id='+id:' target='+ev.event_id)+(ev.a?' artist='+ev.a:'')+(ev.v?' venue='+ev.v:''));return jsonResponse({ok:true,id:id,type:type,submittedBy:submitterEmail});}catch(globalErr){Logger.log('doPost: unexpected error: '+globalErr);return jsonResponse({ok:false,error:'Server error: '+globalErr.message});}}
 
 function jsonResponse(obj){return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);}
 
 function isEmailAllowed(email){var folder=DriveApp.getFolderById(FOLDER_ID);var iter=folder.getFilesByName(ALLOWLIST_SHEET_NAME);if(!iter.hasNext()){Logger.log('WARNING: '+ALLOWLIST_SHEET_NAME+' not found');return false;}var sheet=SpreadsheetApp.openById(iter.next().getId()).getSheets()[0];var data=sheet.getDataRange().getValues();var norm=email.toLowerCase().trim();for(var i=1;i<data.length;i++){if(String(data[i][0]||'').toLowerCase().trim()===norm)return true;}return false;}
 
-function appendUserChange(ev){var folder=DriveApp.getFolderById(FOLDER_ID);var iter=folder.getFilesByName(USER_CHANGES_SHEET_NAME);var ss;if(iter.hasNext()){ss=SpreadsheetApp.openById(iter.next().getId());}else{Logger.log('appendUserChange: sheet not found — auto-creating.');ss=SpreadsheetApp.create(USER_CHANGES_SHEET_NAME);var file=DriveApp.getFileById(ss.getId());folder.addFile(file);try{DriveApp.getRootFolder().removeFile(file);}catch(e){}ss.getSheets()[0].appendRow(USER_CHANGES_COLS);ss.getSheets()[0].setFrozenRows(1);}var sheet=ss.getSheets()[0];sheet.appendRow(USER_CHANGES_COLS.map(function(col){return ev[col]!==undefined?ev[col]:'';}));}
+function openUserChangesSheet_(){var folder=DriveApp.getFolderById(FOLDER_ID);var iter=folder.getFilesByName(USER_CHANGES_SHEET_NAME);var ss;if(iter.hasNext()){ss=SpreadsheetApp.openById(iter.next().getId());}else{Logger.log('appendUserChange: sheet not found — auto-creating.');ss=SpreadsheetApp.create(USER_CHANGES_SHEET_NAME);var file=DriveApp.getFileById(ss.getId());folder.addFile(file);try{DriveApp.getRootFolder().removeFile(file);}catch(e){}ss.getSheets()[0].appendRow(USER_CHANGES_COLS);ss.getSheets()[0].setFrozenRows(1);}return ss.getSheets()[0];}
+// Adds one row. Returns false, adding nothing, when it is an 'add' whose event_id
+// already has an add row: a retry of a request that did get through (v2.70). The
+// lock covers a retry that arrives while the first request is still running; if it
+// can't be had the row is added anyway, since the app can't see a refusal.
+function appendUserChange(ev){
+  var lock=LockService.getScriptLock(),locked=lock.tryLock(20000);
+  if(!locked)Logger.log('appendUserChange: no lock after 20 s, going on without it');
+  try{
+    var sheet=openUserChangesSheet_();
+    if(ev.type==='add'){
+      var data=sheet.getDataRange().getValues(),head=data[0].map(function(h){return String(h).trim();}),ti=head.indexOf('type'),ii=head.indexOf('event_id');
+      if(data.slice(1).some(function(row){return String(row[ti]||'add').trim().toLowerCase()==='add'&&String(row[ii]).trim()===ev.event_id;})){Logger.log('appendUserChange: '+ev.event_id+' is already in the sheet, skipped');return false;}
+    }
+    sheet.appendRow(USER_CHANGES_COLS.map(function(col){return ev[col]!==undefined?ev[col]:'';}));
+    SpreadsheetApp.flush();
+    return true;
+  }finally{if(locked)lock.releaseLock();}
+}
 
 // v2.42: date/time cells are read in the SHEET's time zone, not the script's.
 // Local getters (getDate/getHours) are only right while both zones match

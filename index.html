@@ -167,7 +167,14 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.64
+// BAY SHOWS PWA  v19.65
+//
+// Changes vs v19.64: adding a show closes the form at once too, through the same queue.
+//   - The app picks the show's id, and the shared sheet refuses a second row with that
+//     id (Apps Script v2.70), so a retry can't add the show twice. Once the build has
+//     the show, this device drops its own copy; before, it listed both.
+//   - A show saved while signed out is listed again (it was saved where nothing read
+//     it), and an added show's end time reaches the shared sheet.
 //
 // Changes vs v19.63: saving an edit or marking a show cancelled closes the form at
 //   once instead of waiting for the shared sheet. The change waits in a saved queue
@@ -556,7 +563,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.64';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.65';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1063,7 +1070,7 @@ function syncListenClicksWithDrive(token) {
 // hidden) with its time; a sync that succeeds clears the kinds changed before it
 // started; a sync that can't run says why, and the header icon shows it.
 const SYNC_PENDING_KEY = 'bay-sync-pending-v1';   // {stars|follows|hidden: last local change ms}
-const SYNC_KINDS = ['stars', 'follows', 'hidden', 'links', 'clicks', 'marks', 'edits'];   // v19.42: links = hand-set artist links (owner); v19.53: clicks = taps on listen links; v19.64: edits = show edits waiting for the shared sheet
+const SYNC_KINDS = ['stars', 'follows', 'hidden', 'links', 'clicks', 'marks', 'edits'];   // v19.42: links = hand-set artist links (owner); v19.53: clicks = taps on listen links; v19.64: edits = show adds/edits/cancellations waiting for the shared sheet
 const SYNC_RETRY_MS = 5 * 60 * 1000;   // v19.40: also the pull interval while the app is open
 // A focus pull is due when the last one started at least gapMs ago.
 const syncPullDue = (lastPullMs, nowMs, gapMs) => !(nowMs - lastPullMs < gapMs);
@@ -1088,7 +1095,7 @@ function syncProblemFor(err, auth) {
   if (msg === 'reauth_required' || msg === 'no_session' || (!err && !(auth && auth.session))) return { kind: 'signin', msg: 'Signed out on this device' };
   if (/^drive_[a-z]+_(401|403)$/.test(msg)) return { kind: 'signin', msg: 'Drive access was refused' };
   if (/^drive_/.test(msg)) return { kind: 'drive', msg: 'Drive error (' + msg.slice(6) + ')' };
-  if (/^edit_/.test(msg)) return { kind: 'offline', msg: "Couldn't send your show edits" };
+  if (/^edit_/.test(msg)) return { kind: 'offline', msg: "Couldn't send your show changes" };
   if (!err || /^refresh_/.test(msg)) return { kind: 'offline', msg: "Couldn't reach the sign-in server" };
   return { kind: 'offline', msg: "Couldn't reach Drive" };
 }
@@ -2382,14 +2389,21 @@ async function submitToServer(tok, payload, signal) {
   });
 }
 
-// EDITQ_BEGIN: show edits and cancellations waiting to go to the shared sheet
+// EDITQ_BEGIN: show adds, edits and cancellations waiting to go to the shared sheet
 // (tested by apps-script/test/editq.test.js). Apps Script takes several seconds
 // to answer, so the form doesn't wait for it. The queue is in localStorage: it
 // survives the app being closed, and goes out oldest first, because the build lets
 // the later sheet row win. A request that got through but whose answer was lost is
-// sent again; the repeated row changes nothing. The answer can't be read (no-cors),
+// sent again: a repeated edit row changes nothing, and a repeated add is refused by
+// its id (newAddId, appendUserChange in Code.js). The answer can't be read (no-cors),
 // so "sent" means the request completed, not that the sheet accepted it.
-const EDIT_QUEUE_KEY = 'bay-edit-queue-v1';   // [{id, u: email, p: {type, event}}]
+const EDIT_QUEUE_KEY = 'bay-edit-queue-v1';   // [{id, u: email, p: {type, event, id?}}]
+// The id an added show has here, in the sheet and in the feed. doPost only takes
+// this exact shape.
+function newAddId(today) {
+  const b = crypto.getRandomValues(new Uint8Array(4));
+  return `uc-add-${today}-${[...b].map(x => x.toString(16).padStart(2, '0')).join('')}`;
+}
 let _editSendTimeoutMs = 45000;
 const loadEditQueue = () => { const q = lsGet(EDIT_QUEUE_KEY, []); return Array.isArray(q) ? q.filter(x => x && x.id && x.p) : []; };
 function queueEdit(email, payload, nowMs) {
@@ -3095,7 +3109,7 @@ function myChangeList(events, email, today) {
   return out;
 }
 // Drops local submissions that can never show in Mine again: adds dated before
-// today (or undated), and edits/cancels whose show has passed or left the feed.
+// today (or undated) or already in the feed under the same id, and edits/cancels whose show has passed or left the feed.
 // Refs are only pruned against a feed that looks complete (minFeed events), and
 // anything submitted after that feed was built is kept (the build hasn't seen it).
 // Returns null when nothing changes.
@@ -3104,7 +3118,8 @@ function pruneOverrides(ov, feedEvents, today, builtAtMs, minFeed) {
   const adds = Array.isArray(ov.adds) ? ov.adds : [];
   const edits = Array.isArray(ov.edits) ? ov.edits : [];
   const cancels = Array.isArray(ov.cancels) ? ov.cancels : [];
-  const keptAdds = adds.filter(a => a && a.d && a.d >= today);
+  const inFeed = new Set((feedEvents || []).map(e => e && e.id));
+  const keptAdds = adds.filter(a => a && a.d && a.d >= today && !inFeed.has(a.id));
   let keptEdits = edits, keptCancels = cancels;
   if ((feedEvents || []).length >= (minFeed || 0)) {
     const live = new Set();
@@ -5696,21 +5711,20 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
 }
 
 // ── Add Modal ─────────────────────────────────────────────────────
-function AddModal({ onSave, onClose, driveUser, venueList }) {
+function AddModal({ onAdd, onClose, driveUser, venueList }) {
   const VENUE_OTHER = '__other__';
   const [form, setForm] = useState({
     a: '', v: '', vOther: '', d: todayStr(),
     tDoors: '', tStart: '', tEnd: '',
     g: 'Rock', p: '', age: '', n: '', lk: ''
   });
-  const [submitting, setSubmitting] = useState(false);
-  const [submitMsg, setSubmitMsg]   = useState('');
   const set = k => e => setForm(f => ({ ...f, [k]: e.target.value }));
 
   const resolvedVenue = form.v === VENUE_OTHER ? form.vOther.trim() : form.v;
   const resolvedTime = (form.tStart || form.tDoors || '').trim();
 
-  const handleSave = async () => {
+  // The show is listed at once and is sent in the background (EDITQ).
+  const handleSave = () => {
     if (!form.a.trim() && !resolvedVenue) return;
 
     const payload = {
@@ -5720,42 +5734,7 @@ function AddModal({ onSave, onClose, driveUser, venueList }) {
       te: form.tEnd.trim(),
     };
     delete payload.vOther; delete payload.tDoors; delete payload.tStart; delete payload.tEnd;
-
-    if (driveUser && COMMUNITY_ENDPOINT) {
-      setSubmitting(true);
-      setSubmitMsg('Submitting…');
-      try {
-        const tok = await getOrRefreshToken();
-        if (!tok) throw new Error('no_token');
-        await submitToServer(tok, { type: 'add', event: payload });
-        setSubmitMsg('✓ Submitted — will appear after next nightly rebuild');
-        const id = `community-${Date.now()}`;
-        const newEvent = { ...payload, id, so: 'community', s: 'community', community: true,
-                           submittedBy: driveUser.email, da: Date.now(), dm: Date.now(),
-                           submittedAt: Date.now() };
-        const ov = loadOverrides();
-        ov.adds = [newEvent, ...ov.adds];
-        saveOverrides(ov);
-        onSave(newEvent);
-        setTimeout(onClose, 1800);
-        return;
-      } catch(err) {
-        const msg = err.message === 'no_token' ? 'Not signed in — saved locally'
-                  : 'Network error — saved locally';
-        setSubmitMsg(msg);
-        setTimeout(() => {
-          const id = `manual-${Date.now()}`;
-          onSave({ ...payload, id, so: 'manual', da: Date.now(), dm: Date.now() });
-          onClose();
-        }, 1800);
-        return;
-      } finally {
-        setSubmitting(false);
-      }
-    }
-
-    const id = `manual-${Date.now()}`;
-    onSave({ ...payload, id, so: 'manual', da: Date.now(), dm: Date.now() });
+    onAdd(payload);
     onClose();
   };
 
@@ -5778,7 +5757,7 @@ function AddModal({ onSave, onClose, driveUser, venueList }) {
         style: { fontSize: '10px', color: isSignedIn ? 'var(--green)' : 'var(--text3)',
                  marginBottom: '10px', paddingBottom: '8px', borderBottom: '1px solid var(--border2)' }
       }, isSignedIn
-        ? `✓ ${driveUser.email} — event will be shared with all users after nightly rebuild`
+        ? `✓ ${driveUser.email} — event will be shared with all users after the next rebuild`
         : '⚠ Sign in with Google (sync icon) to share events with all users'),
 
       React.createElement("div", { style: S.inputGroup },
@@ -5856,15 +5835,7 @@ function AddModal({ onSave, onClose, driveUser, venueList }) {
         React.createElement("textarea", { style: { ...S.input, height: '52px', resize: 'vertical' }, value: form.n, onChange: set('n') })
       ),
 
-      submitMsg && React.createElement("div", {
-        style: { fontSize: '11px', color: submitMsg.startsWith('✓') ? 'var(--green)' : 'var(--accent)',
-                 margin: '6px 0', textAlign: 'center' }
-      }, submitMsg),
-
-      React.createElement("button", {
-        style: { ...S.btnPrimary, opacity: submitting ? 0.6 : 1 },
-        onClick: handleSave, disabled: submitting
-      }, submitting ? 'Submitting…' : (isSignedIn ? 'Share Event' : 'Save Locally')),
+      React.createElement("button", { style: S.btnPrimary, onClick: handleSave }, isSignedIn ? 'Share Event' : 'Save Locally'),
       React.createElement("button", { style: S.btnSecondary, onClick: onClose }, "Cancel")
     )
   );
@@ -6812,7 +6783,6 @@ function App() {
   const [tickets, setTickets] = useState(() => lsGet(TICKETS_KEY, {}));
   const [hidden, setHidden] = useState(() => lsGet(HIDDEN_KEY, {}));
   const [djOverrides, setDjOverrides] = useState(() => lsGet(DJ_OVERRIDE_KEY, {}));
-  const [manual, setManual] = useState(() => lsGet(MANUAL_KEY, []));
   const [overridesTick, setOverridesTick] = useState(0);
 
   const PREFS_DEFAULTS = {
@@ -7268,7 +7238,6 @@ function App() {
     setPrefs(p); lsSet(PREFS_KEY, p); syncPrefsToDrive(p);
     if (p.regions && p.regions.length > 0) setHeaderRegion('all');
   };
-  const saveManual = m => { setManual(m); lsSet(MANUAL_KEY, m); setOverridesTick(t => t + 1); };
 
   // Stale-while-revalidate (v19.5): a cached feed of any age renders at once;
   // if it's older than TTL_MS (or on a manual refresh) the network fetch runs
@@ -7384,7 +7353,9 @@ function App() {
       return out;
     });
 
-    const localAdds = ov.adds.map(e => ({
+    // An added show the build has picked up comes from the feed (same id).
+    const inFeed = new Set(events.map(e => e.id));
+    const localAdds = ov.adds.filter(e => !inFeed.has(e.id)).map(e => ({
       ...e, _manual: !e.community, _localAdd: true, _cancelPending: false, _editPending: false,
     }));
 
@@ -7731,6 +7702,17 @@ function App() {
     }, 2000);
     return () => clearTimeout(t);
   }, [driveUser && driveUser.email, calSub && calSub.on, calSub && calSub.sig, calPayloadSig]);
+
+  const submitAdd = useCallback(payload => {
+    const now = Date.now(), shared = !!(driveUser && COMMUNITY_ENDPOINT);
+    const ev = shared
+      ? { ...payload, id: newAddId(todayStr()), so: 'community', s: 'community', community: true, submittedBy: driveUser.email }
+      : { ...payload, id: `manual-${now}`, so: 'manual' };
+    const ov = loadOverrides();
+    ov.adds = [{ ...ev, da: now, dm: now, submittedAt: now }, ...ov.adds];
+    saveOverrides(ov); setOverridesTick(t => t + 1);
+    if (shared) sendEdit(driveUser.email, { type: 'add', id: ev.id, event: editForSheet(payload) });
+  }, [driveUser, sendEdit]);
 
   const submitEdit = useCallback((event_id, fields) => {
     const now = Date.now();
@@ -8128,7 +8110,7 @@ function App() {
       onClose: () => { setVenuePanel(null); setPanelHistory([]); }
     }),
     showAdd && React.createElement(AddModal, {
-      onSave: e => { saveManual([e, ...manual]); },
+      onAdd: submitAdd,
       onClose: () => setShowAdd(false),
       driveUser, venueList,
     }),
