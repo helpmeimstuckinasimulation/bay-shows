@@ -3,8 +3,8 @@
 // Bump on every app release (index.html "BAY SHOWS PWA vX"): the app shell is
 // served cache-first, so an unchanged sw.js leaves installed apps on the old
 // index.html. apps-script/test/sw-version.test.js checks the two match.
-const APP_VERSION   = '19.51';
-const CACHE_VERSION = 'bay-shows-v58';
+const APP_VERSION   = '19.52';
+const CACHE_VERSION = 'bay-shows-v59';
 const DATA_CACHE = 'bay-shows-data-v1';
 // Map library + OpenFreeMap tiles/fonts/sprites (v19.13). Kept across app
 // releases so a new CACHE_VERSION doesn't re-download ~1 MB of MapLibre, and
@@ -75,11 +75,12 @@ const url = new URL(event.request.url);
 // network entirely: no respondWith.
 if (url.hostname.endsWith('.googleapis.com') && url.hostname !== 'fonts.googleapis.com') return;
 
-// Google auth + Cloudflare Worker -- always network, never cache
+// Google auth, Cloudflare Worker, ListenBrainz (v19.52) -- always network, never cache
 if (
   url.hostname === 'accounts.google.com' ||
   url.hostname === 'oauth2.googleapis.com' ||
-  url.hostname === 'bay-shows-auth.dranahan.workers.dev'
+  url.hostname === 'bay-shows-auth.dranahan.workers.dev' ||
+  url.hostname === 'api.listenbrainz.org'
 ) {
 event.respondWith(fetch(event.request));
 return;

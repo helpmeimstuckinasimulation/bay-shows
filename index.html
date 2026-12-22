@@ -65,7 +65,15 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.51
+// BAY SHOWS PWA  v19.52
+//
+// Changes vs v19.51 (ListenBrainz replaces Last.fm):
+//   - Since 2026-12-01 Last.fm's API needs a paid Pro account on the app's key,
+//     for every read. Suggestions now use ListenBrainz (free, no key, takes a
+//     Last.fm import) next to Spotify. The browser reads it directly; sw.js
+//     leaves api.listenbrainz.org to the network.
+//   - ListenBrainz's all-time totals can lag an import by weeks. Until they
+//     exist the app counts the latest 10,000 listens itself.
 //
 // Changes vs v19.50: a Last.fm error in Suggestions from what you listen to
 //   says what Last.fm answered (e.g. "HTTP 403").
@@ -366,7 +374,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.51';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.52';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1274,12 +1282,14 @@ function directoryEndDate(today, days) {
 }
 // DIRECTORY_END
 // LISTEN_BEGIN: follow suggestions from listening history (v19.50; tested by apps-script/test/listen.test.js)
-// The saved history: {email, lf: {user, at, all, year}, sp: {at, short, medium, long, following, saved}}.
-// Last.fm rows are [name, plays, mbid?]; Spotify rows are [artist id, name]
+// The saved history: {email, lb: {user, at, all, recent, since, counted},
+// sp: {at, short, medium, long, following, saved}}.
+// ListenBrainz rows are [name, plays, mbid?]: all = all-time (or the latest
+// `counted` listens, see fetchLbHistory), recent = since 1 January of `since`. Spotify rows are [artist id, name]
 // (saved has one row per saved song), best first.
 const LISTEN_KEY = 'bay-listening-v1';
 const LISTEN_MAX_AGE_MS = 24 * 60 * 60 * 1000;   // Spotify's request quota is shared with the build's lookups
-const LISTEN_MIN_PLAYS = 3;          // Last.fm only: fewer plays than this isn't a suggestion
+const LISTEN_MIN_PLAYS = 3;          // ListenBrainz only: fewer plays than this isn't a suggestion
 const LISTEN_MIN_PLAYS_LATER = 20;   // the same, for artists with no shows listed
 const LISTEN_LATER_MAX = 100;
 // Not one artist: scrobbles filed under a guest credit or a placeholder.
@@ -1287,21 +1297,21 @@ const LISTEN_JUNK_RE = /\b(feat|ft|featuring)\b\.?|^various( artists)?$|^\[?unkn
 const listenSpotifyId = u => { const m = typeof u === 'string' && u.match(/open\.spotify\.com\/(?:intl-[a-z-]+\/)?artist\/([A-Za-z0-9]+)/i); return m ? m[1] : ''; };
 
 // One record per artist across both sources, grouped by the follow name key:
-// {key, name, plays, year, ids, mbids, top (0-1 best Spotify top-artist place),
+// {key, name, plays, recent, since, ids, mbids, top (0-1 best Spotify top-artist place),
 //  topRange, following, saved, score}.
 function listenArtists(hist) {
-  const lf = (hist && hist.lf) || {}, sp = (hist && hist.sp) || {}, out = new Map();
+  const lb = (hist && hist.lb) || {}, sp = (hist && hist.sp) || {}, out = new Map();
   const rec = name => {
     if (typeof name !== 'string' || !name.trim() || LISTEN_JUNK_RE.test(name.trim())) return null;
     const key = followNameKey(name);
     if (!key) return null;
     let r = out.get(key);
-    if (!r) { r = { key, name: name.trim(), plays: 0, year: 0, ids: [], mbids: [], top: 0, topRange: '', following: false, saved: 0, score: 0 }; out.set(key, r); }
+    if (!r) { r = { key, name: name.trim(), plays: 0, recent: 0, since: lb.since, ids: [], mbids: [], top: 0, topRange: '', following: false, saved: 0, score: 0 }; out.set(key, r); }
     return r;
   };
   const add = (list, v) => { if (v && !list.includes(v)) list.push(v); };
-  for (const [name, plays, mbid] of lf.all || [])  { const r = rec(name); if (r) { r.plays += plays; add(r.mbids, mbid); } }
-  for (const [name, plays, mbid] of lf.year || []) { const r = rec(name); if (r) { r.year += plays; add(r.mbids, mbid); } }
+  for (const [name, plays, mbid] of lb.all || [])  { const r = rec(name); if (r) { r.plays += plays; add(r.mbids, mbid); } }
+  for (const [name, plays, mbid] of lb.recent || []) { const r = rec(name); if (r) { r.recent += plays; add(r.mbids, mbid); } }
   for (const range of ['short', 'medium', 'long']) {
     const rows = sp[range] || [];
     rows.forEach(([id, name], i) => {
@@ -1316,10 +1326,10 @@ function listenArtists(hist) {
   for (const [id, name] of sp.following || []) { const r = rec(name); if (r) { add(r.ids, id); r.following = true; } }
   for (const [id, name] of sp.saved || [])     { const r = rec(name); if (r) { add(r.ids, id); r.saved++; } }
   for (const r of out.values()) {
-    // The year's plays can exceed "all" when an artist is past the end of the
-    // all-time pages we read.
-    r.plays = Math.max(r.plays, r.year);
-    r.score += 2 * Math.log10(1 + r.plays) + 3 * Math.log10(1 + r.year) + (r.following ? 1.5 : 0) + 0.5 * Math.min(r.saved, 5);
+    // Recent plays can exceed "all": the all-time totals may be older, or the
+    // artist past the end of the pages we read.
+    r.plays = Math.max(r.plays, r.recent);
+    r.score += 2 * Math.log10(1 + r.plays) + 3 * Math.log10(1 + r.recent) + (r.following ? 1.5 : 0) + 0.5 * Math.min(r.saved, 5);
   }
   return [...out.values()];
 }
@@ -1370,10 +1380,10 @@ function listenSuggestions(hist, rows, linksOf, follows) {
 }
 const sortListenSoonest = list => list.slice().sort((x, y) => (x.next < y.next ? -1 : x.next > y.next ? 1 : y.score - x.score));
 
-// Why an artist is suggested, e.g. "412 plays, 38 this past year · Spotify top artist".
+// Why an artist is suggested, e.g. "412 plays, 38 since Jan 2026 · Spotify top artist".
 function listenWhy(a) {
   const n = x => x.toLocaleString('en-US'), out = [];
-  if (a.plays) out.push(`${n(a.plays)} ${a.plays === 1 ? 'play' : 'plays'}` + (a.year && a.year < a.plays ? `, ${n(a.year)} this past year` : a.year ? ' this past year' : ''));
+  if (a.plays) out.push(`${n(a.plays)} ${a.plays === 1 ? 'play' : 'plays'}` + (a.recent && a.recent < a.plays ? `, ${n(a.recent)} since Jan ${a.since}` : a.recent ? ` since Jan ${a.since}` : ''));
   if (a.top) out.push({ short: 'Spotify top artist this month', medium: 'Spotify top artist lately', long: 'Spotify top artist' }[a.topRange]);
   if (a.following) out.push('followed on Spotify');
   if (a.saved) out.push(`${a.saved} saved ${a.saved === 1 ? 'song' : 'songs'}`);
@@ -1383,16 +1393,62 @@ function listenWhy(a) {
 const listenHistoryFor = (hist, email) => (hist && typeof hist === 'object' && hist.email === email ? hist : { email });
 const listenStale = (src, nowMs) => !src || !(nowMs - src.at < LISTEN_MAX_AGE_MS);
 
-// Read one source through the Worker, page by page. api(action, payload).
-async function fetchLastfmHistory(api, user, nowMs) {
-  const all = [];
-  for (let page = 1; ; page++) {
-    const r = await api('lastfm_top', { period: 'overall', page });
-    all.push(...r.artists);
-    if (!r.more) break;
+// Read ListenBrainz straight from the browser: public data, no key.
+// get(path) -> {status, data}; user is who to read; progress(n) after n listens.
+//
+// Its ready-made totals (stats) are what we want, but a new import can wait
+// weeks for them (204 until then). Meanwhile, count the latest listens: the
+// newest LB_MAX_LISTENS, LB_PAGE at a time.
+const LB_PAGE = 1000, LB_STATS_PAGES = 2, LB_MAX_LISTENS = 10000;
+const lbSince = nowMs => { const d = new Date(nowMs); return d.getMonth() < 6 ? d.getFullYear() - 1 : d.getFullYear(); };   // early in the year, last year is recent too
+const lbError = r => new Error(r.status === 404 ? 'lb_no_user' : r.status === 429 ? 'lb_busy' : 'lb_unavailable', { cause: r.status ? 'HTTP ' + r.status : '' });
+const lbUserPath = user => '/user/' + encodeURIComponent(user);
+async function lbListenCount(get, user) {
+  const r = await get(lbUserPath(user) + '/listen-count');
+  if (r.status !== 200) throw lbError(r);
+  return Number(r.data && r.data.payload && r.data.payload.count) || 0;
+}
+async function fetchLbHistory(get, user, nowMs, progress) {
+  if (!(await lbListenCount(get, user))) throw new Error('lb_empty');
+  const since = lbSince(nowMs);
+  const stats = async (range, pages) => {   // null = not worked out yet
+    const out = [];
+    for (let i = 0; i < pages; i++) {
+      const r = await get(`/stats${lbUserPath(user)}/artists?range=${range}&count=${LB_PAGE}&offset=${i * LB_PAGE}`);
+      if (r.status === 204) return i ? out : null;
+      if (r.status !== 200) throw lbError(r);
+      const rows = (r.data && r.data.payload && r.data.payload.artists) || [];
+      for (const a of rows) if (a && a.artist_name && a.listen_count > 0) out.push([a.artist_name, a.listen_count].concat(a.artist_mbid || []));
+      if (rows.length < LB_PAGE) break;
+    }
+    return out;
+  };
+  const all = await stats('all_time', LB_STATS_PAGES);
+  if (all && all.length) {
+    let recent = (await stats('this_year', 1)) || [];
+    if (since < new Date(nowMs).getFullYear()) recent = recent.concat((await stats('year', 1)) || []);
+    return { user, at: nowMs, all, recent, since, counted: 0 };
   }
-  const year = (await api('lastfm_top', { period: '12month', page: 1 })).artists;
-  return { user, at: nowMs, all, year };
+  const from = new Date(since, 0, 1).getTime() / 1000, tot = new Map(), rec = new Map();
+  let counted = 0, before = 0;
+  const add = (m, name, mbid) => { const k = mbid || name, r = m.get(k); if (r) r[1]++; else m.set(k, [name, 1].concat(mbid || [])); };
+  while (counted < LB_MAX_LISTENS) {
+    const r = await get(`${lbUserPath(user)}/listens?count=${LB_PAGE}` + (before ? '&max_ts=' + before : ''));
+    if (r.status !== 200) { if (counted) break; throw lbError(r); }   // keep what was read
+    const page = (r.data && r.data.payload && r.data.payload.listens) || [];
+    for (const l of page) {
+      const t = l.track_metadata || {}, m = t.mbid_mapping || {};
+      const who = Array.isArray(m.artists) && m.artists.length ? m.artists.map(a => [a.artist_credit_name, a.artist_mbid]) : [[t.artist_name, '']];
+      for (const [name, mbid] of who) { if (!name) continue; add(tot, name, mbid); if (l.listened_at >= from) add(rec, name, mbid); }
+    }
+    counted += page.length;
+    if (progress) progress(counted);
+    const last = page.length && page[page.length - 1].listened_at;
+    if (page.length < LB_PAGE || !last || last === before) break;
+    before = last;
+  }
+  const rows = m => [...m.values()].sort((x, y) => y[1] - x[1]);
+  return { user, at: nowMs, all: rows(tot), recent: rows(rec), since, counted };
 }
 async function fetchSpotifyHistory(api, nowMs) {
   const out = { at: nowMs, following: [], saved: [] };
@@ -3843,16 +3899,23 @@ const listenApi = async (action, payload) => {
   if (!resp.ok) throw new Error(data.error === 'invalid_session' ? 'sign_in' : data.error || 'listen_' + resp.status, { cause: data.detail });
   return data;
 };
+const lbGet = async path => {
+  const ac = new AbortController(), timer = setTimeout(() => ac.abort(), 30000);
+  try {
+    const r = await fetch('https://api.listenbrainz.org/1' + path, { headers: { Accept: 'application/json' }, signal: ac.signal });
+    return { status: r.status, data: r.status === 200 ? await r.json() : null };
+  } catch (e) { return { status: 0, data: null }; }
+  finally { clearTimeout(timer); }
+};
 const LISTEN_ERRORS = {
   sign_in: 'Your Google sign-in expired. Sign in again to use this.',
   offline: 'Could not reach the server. Check your connection and try again.',
-  lastfm_no_user: 'Last.fm has no user with that name.',
-  lastfm_private: 'That Last.fm profile is private. On Last.fm, open Settings > Privacy and turn off “Hide recent listening information”.',
-  lastfm_busy: 'Last.fm is busy. Try again in a minute.',
-  lastfm_unavailable: 'Could not reach Last.fm. Try again in a minute.',
-  lastfm_key: 'Last.fm refused the app’s key.',
+  lb_no_user: 'ListenBrainz has no user with that name.',
+  lb_empty: 'No listens on that ListenBrainz account yet. Import your Last.fm history there, then tap refresh.',
+  lb_busy: 'ListenBrainz is busy. Try again in a minute.',
+  lb_unavailable: 'Could not reach ListenBrainz. Try again in a minute.',
   spotify_connect: 'Spotify needs you to connect again (it asks every six months).',
-  spotify_not_allowed: 'Spotify only lets this app read accounts its owner has added. Ask the person who shared Bay Shows with you to add yours, or use Last.fm.',
+  spotify_not_allowed: 'Spotify only lets this app read accounts its owner has added. Ask the person who shared Bay Shows with you to add yours, or use ListenBrainz.',
   spotify_busy: 'Spotify’s limit for this app is used up for now. Try again tomorrow.',
   spotify_unavailable: 'Could not reach Spotify. Try again in a minute.',
   denied: 'Spotify sign-in was cancelled.',
@@ -3892,12 +3955,6 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
   // Reads whichever connected sources are more than a day old (or all: force).
   const load = async (status, force) => {
     const cur = listenHistoryFor(lsGet(LISTEN_KEY, null), email), now = Date.now();
-    const lfUser = status.lastfm.configured && status.lastfm.user;
-    if (lfUser && (force || listenStale(cur.lf, now) || cur.lf.user !== lfUser)) {
-      if (live.current) setBusy('Reading your Last.fm history…');
-      try { save({ lf: await fetchLastfmHistory(listenApi, lfUser, now) }); say('lastfm', ''); }
-      catch (e) { say('lastfm', listenErrorText(e.message, e.cause)); }
-    } else if (!status.lastfm.user && cur.lf) save({ lf: undefined });
     if (status.spotify.connected && (force || listenStale(cur.sp, now))) {
       if (live.current) setBusy('Reading your Spotify history…');
       try { save({ sp: await fetchSpotifyHistory(listenApi, now) }); say('spotify', ''); }
@@ -3906,6 +3963,13 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
         if (e.message === 'spotify_connect' && live.current) setSrc(s => s && { ...s, spotify: { ...s.spotify, connected: false } });
       }
     } else if (!status.spotify.connected && cur.sp) save({ sp: undefined });
+    const user = status.listenbrainz.user;
+    if (user && (force || listenStale(cur.lb, now) || cur.lb.user !== user)) {
+      const show = n => { if (live.current) setBusy(n ? `Reading your ListenBrainz history (${n.toLocaleString()} listens)…` : 'Reading your ListenBrainz history…'); };
+      show(0);
+      try { save({ lb: await fetchLbHistory(lbGet, user, now, show) }); say('lb', ''); }
+      catch (e) { say('lb', listenErrorText(e.message, e.cause)); }
+    } else if (!user && cur.lb) save({ lb: undefined });
     if (live.current) setBusy('');
   };
   useEffect(() => {
@@ -3915,20 +3979,21 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
       try {
         const st = await listenApi('status');
         if (!live.current) return;
-        setSrc(st);
+        setSrc(st); setName(st.listenbrainz.suggest || '');
         await load(st, false);
       } catch (e) { say('all', listenErrorText(e.message)); }
     })();
   }, [email]);
 
-  const setLastfm = async user => {
-    setBusy(user ? 'Checking Last.fm…' : 'Removing…'); say('lastfm', '');
+  const setLb = async user => {
+    setBusy(user ? 'Checking ListenBrainz…' : 'Removing…'); say('lb', '');
     try {
-      await listenApi('lastfm_set', { user });
-      const st = { ...src, lastfm: { ...src.lastfm, user } };
+      if (user) await lbListenCount(lbGet, user);   // exists
+      await listenApi('lb_set', { user });
+      const st = { ...src, listenbrainz: { ...src.listenbrainz, user } };
       if (live.current) { setSrc(st); setName(''); }
       await load(st, false);
-    } catch (e) { say('lastfm', listenErrorText(e.message, e.cause)); }
+    } catch (e) { say('lb', listenErrorText(e.message, e.cause)); }
     if (live.current) setBusy('');
   };
   const connectSpotify = async () => {
@@ -3949,34 +4014,36 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
   const today = todayStr();
   const rows = useMemo(() => directoryRows((events || []).filter(e => !OTHER_ET_TYPES.has(e.et)), 'a', { today, isPast: hasEnded }), [events, today]);
   const lists = useMemo(() => listenSuggestions(hist, rows, n => (artistLinks || {})[linkFixKey(n)], base), [hist, rows, artistLinks, base]);
-  const has = !!(hist.lf || hist.sp);
+  const has = !!(hist.lb || hist.sp);
   const shown = tab === 'later' ? lists.later : sort === 'next' ? sortListenSoonest(lists.soon) : lists.soon;
 
   const note = { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.5 };
   const bad = { ...note, color: 'var(--red)', marginTop: '4px' };
   const link = { fontSize: '10px', color: 'var(--text3)', textDecoration: 'underline', padding: '4px 0' };
   const primary = { ...S.actionBtn, color: 'var(--accent)', borderColor: 'var(--accent)', whiteSpace: 'nowrap', padding: '5px 10px' };
-  const label = { fontSize: '11px', color: 'var(--text2)', width: '58px', flexShrink: 0 };
+  const label = { fontSize: '11px', color: 'var(--text2)', width: '84px', flexShrink: 0 };
   const line = { display: 'flex', alignItems: 'center', gap: '8px', minHeight: '32px' };
   const grow = { flex: 1, minWidth: 0, fontSize: '12px', color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
   const iconBtn = (on, color) => ({ width: '34px', height: '30px', flexShrink: 0, borderRadius: '4px', cursor: 'pointer', fontSize: '14px', lineHeight: 1,
     border: `1px solid ${on ? color : 'var(--border)'}`, color: on ? 'var(--bg)' : 'var(--text3)', background: on ? color : 'transparent' });
   const short = d => { const [y, m, dd] = d.split('-').map(Number); return new Date(y, m - 1, dd).toLocaleDateString([], { month: 'short', day: 'numeric' }); };
 
-  const lastfmRow = src && src.lastfm.configured && React.createElement("div", null,
-    src.lastfm.user
+  const lbRow = src && React.createElement("div", null,
+    src.listenbrainz.user
       ? React.createElement("div", { style: line },
-          React.createElement("span", { style: label }, 'Last.fm'),
-          React.createElement("span", { style: grow }, src.lastfm.user),
-          React.createElement("button", { style: link, disabled: !!busy, onClick: () => setLastfm('') }, 'remove'))
-      : React.createElement("form", { style: line, onSubmit: e => { e.preventDefault(); if (name.trim() && !busy) setLastfm(name.trim()); } },
-          React.createElement("span", { style: label }, 'Last.fm'),
+          React.createElement("span", { style: label }, 'ListenBrainz'),
+          React.createElement("span", { style: grow }, src.listenbrainz.user),
+          React.createElement("button", { style: link, disabled: !!busy, onClick: () => setLb('') }, 'remove'))
+      : React.createElement("form", { style: line, onSubmit: e => { e.preventDefault(); if (name.trim() && !busy) setLb(name.trim()); } },
+          React.createElement("span", { style: label }, 'ListenBrainz'),
           React.createElement("input", {
-            style: { ...S.input, flex: 1, minWidth: 0, fontSize: '16px', padding: '4px 8px' }, value: name, placeholder: 'username', 'aria-label': 'Last.fm username',
+            style: { ...S.input, flex: 1, minWidth: 0, fontSize: '16px', padding: '4px 8px' }, value: name, placeholder: 'username', 'aria-label': 'ListenBrainz username',
             autoCapitalize: 'none', autoCorrect: 'off', spellCheck: false, onChange: e => setName(e.target.value)
           }),
           React.createElement("button", { type: 'submit', style: primary, disabled: !!busy || !name.trim() }, 'Add')),
-    msgs.lastfm && React.createElement("div", { style: bad }, msgs.lastfm));
+    !busy && hist.lb && hist.lb.counted > 0 && React.createElement("div", { style: note },
+      `Counted from your latest ${hist.lb.counted.toLocaleString()} listens until ListenBrainz works out your all-time totals, which can take weeks after an import.`),
+    msgs.lb && React.createElement("div", { style: bad }, msgs.lb));
   const spotifyRow = src && src.spotify.configured && React.createElement("div", null,
     React.createElement("div", { style: line },
       React.createElement("span", { style: label }, 'Spotify'),
@@ -4015,16 +4082,15 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
           React.createElement("div", { style: S.modalTitle }, "FROM YOUR LISTENING"),
           React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose, 'aria-label': 'Close' }, "×")),
         !email && React.createElement("div", { style: { ...note, marginTop: '8px' } },
-          React.createElement("div", { style: { marginBottom: '8px' } }, 'Sign in with Google first, so your Last.fm or Spotify connection works on all your devices.'),
+          React.createElement("div", { style: { marginBottom: '8px' } }, 'Sign in with Google first, so your ListenBrainz or Spotify connection works on all your devices.'),
           React.createElement("button", { style: primary, onClick: onSignIn }, 'Sign in with Google')),
         email && !src && !msgs.all && React.createElement("div", { style: { ...note, marginTop: '8px' } }, 'Loading…'),
         msgs.all && React.createElement("div", { style: bad }, msgs.all),
-        src && !lastfmRow && !spotifyRow && React.createElement("div", { style: { ...note, marginTop: '8px' } }, 'Not set up yet: the server has no Last.fm or Spotify key.'),
-        React.createElement("div", { style: { marginTop: '8px' } }, lastfmRow, spotifyRow),
+        React.createElement("div", { style: { marginTop: '8px' } }, lbRow, spotifyRow),
         src && !has && !busy && React.createElement("div", { style: { ...note, marginTop: '6px' } },
-          'Add either one to see which artists you play have shows coming up. Your history stays in this browser, and nobody is followed until you tap ♡.'),
+          'Add either one to see which artists you play have shows coming up. ListenBrainz is a free listening log that can import from Last.fm. Your history stays in this browser, and nobody is followed until you tap ♡.'),
         email && (busy || has) && React.createElement("div", { style: { ...note, display: 'flex', justifyContent: 'space-between', alignItems: 'center', minHeight: '24px' }, role: 'status' },
-          busy || `Updated ${usageAgo(Math.min(...[hist.lf, hist.sp].filter(Boolean).map(x => x.at)), Date.now())}`,
+          busy || `Updated ${usageAgo(Math.min(...[hist.lb, hist.sp].filter(Boolean).map(x => x.at)), Date.now())}`,
           !busy && src && React.createElement("button", { style: link, onClick: () => load(src, true).catch(() => {}) }, 'refresh')),
         has && React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', margin: '6px 0 8px' } },
           React.createElement("div", { style: S.sectionToggle },

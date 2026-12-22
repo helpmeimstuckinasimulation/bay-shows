@@ -53,3 +53,10 @@ test('fonts and the app shell are still handled', () => {
   assert.ok(sw.dispatch('https://fonts.googleapis.com/css2?family=X'), 'fonts cache-first');
   assert.ok(sw.dispatch('https://helpmeimstuckinasimulation.github.io/bay-shows/', 'navigate'), 'app shell');
 });
+
+test('ListenBrainz reads (v19.52) always come from the network, not a cached copy', async () => {
+  const sw = loadSw();
+  const url = 'https://api.listenbrainz.org/1/user/someone/listen-count';
+  sw.cached.set(url, new Response('{"live":false}'));
+  assert.equal(await (await sw.dispatch(url)).text(), '{"live":true}');
+});

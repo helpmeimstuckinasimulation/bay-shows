@@ -25,9 +25,10 @@
  *                     passed through (Apple answers Google's Apps Script servers with 403)
  *   GET  /mb/recent — Apps Script (Bearer FEED_PUSH_SECRET): artists tagged from the app lately,
  *                     so the next lookup backfill re-reads their tags right away
- *   POST /listen    — the app (Bearer session): listening history for follow suggestions. Last.fm
- *                     username and top artists; Spotify connect / disconnect and the caller's own
- *                     top, followed and saved-song artists. Passed through, never stored
+ *   POST /listen    — the app (Bearer session): listening history for follow suggestions. Keeps the
+ *                     ListenBrainz username (the app reads ListenBrainz itself); Spotify connect /
+ *                     disconnect and the caller's own top, followed and saved-song artists,
+ *                     passed through, never stored
  *   GET  /spotify/callback — Spotify OAuth redirect; stores the Spotify refresh token per Google account
  *   POST /admin     — the app (Bearer session of an ADMIN_EMAILS account): list of signed-in
  *                     users and their feature counts; {op:'forget', id} deletes one record
@@ -57,8 +58,6 @@
  *   MB_CLIENT_ID          — MusicBrainz OAuth app (musicbrainz.org/account/applications,
  *                           type "Web Application", callback WORKER_BASE/mb/callback).
  *   MB_CLIENT_SECRET      — encrypted. Both unset = POST /mb answers {configured:false}.
- *   LASTFM_API_KEY        — encrypted. Same key as the Apps Script property. Unset = Last.fm
- *                           suggestions are off (POST /listen status says so).
  *   SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET — encrypted. The same Spotify app the build's
  *                           lookups use, with redirect URI WORKER_BASE/spotify/callback added.
  *                           Unset = Spotify suggestions are off. Personal tier: only the app's
@@ -1466,11 +1465,13 @@ async function handleAdminPost(request, env) {
 // ── Listening history (follow suggestions, PWA v19.50) ────────────
 // The app matches what you play against upcoming shows and suggests artists to
 // follow. This only relays: the lists go to the caller's browser and nothing
-// about what anyone plays is written to KV. KV listen:<sub> holds the Last.fm
-// username and the Spotify refresh token, so they work on every device.
+// about what anyone plays is written to KV. KV listen:<sub> holds the
+// ListenBrainz username and the Spotify refresh token, so they work on every
+// device. ListenBrainz needs no key and allows browser calls, so the app reads
+// it directly.
 //
 // One upstream page per request: each request gets its own 10 ms of CPU (free
-// plan), and 500 Last.fm artists or 50 saved songs is a lot of JSON.
+// plan), and 50 saved songs is a lot of JSON.
 //
 // Spotify's request quota is shared by all of the owner's apps, the build's
 // artist lookups included, so the app reads each list at most once a day and
@@ -1480,18 +1481,11 @@ const SPOTIFY_ACCOUNTS = 'https://accounts.spotify.com';
 const SPOTIFY_API      = 'https://api.spotify.com/v1';
 const SPOTIFY_REDIRECT = WORKER_BASE + '/spotify/callback';
 const SPOTIFY_SCOPE    = 'user-top-read user-follow-read user-library-read';
-const LASTFM_API       = 'https://ws.audioscrobbler.com/2.0/';
-const LASTFM_USER_RE   = /^[A-Za-z0-9_-]{2,30}$/;
-const LASTFM_PERIODS   = new Set(['overall', '12month']);
-const LASTFM_PAGE_SIZE = 500;
-const LASTFM_MAX_PAGE  = 2;
+const LB_USER_RE       = /^[^\u0000-\u001f\u007f\/?#]{1,64}$/;   // a MusicBrainz username: spaces and accents are fine
 const SPOTIFY_TOP      = { short: 'short_term', medium: 'medium_term', long: 'long_term' };
 const SPOTIFY_ID_RE    = /^[A-Za-z0-9]{10,40}$/;
 const SPOTIFY_MAX_SAVED = 250;   // newest saved songs read
 const LISTEN_TIMEOUT_MS = 12000;
-// Workers' fetch sends no User-Agent of its own; Last.fm's API rules ask for an
-// identifiable one.
-const LISTEN_UA        = 'BayShows/1.0 (+https://helpmeimstuckinasimulation.github.io/bay-shows/)';
 const listenKey    = sub   => 'listen:' + sub;
 const spotifyState = state => 'spst:' + state;
 
@@ -1501,42 +1495,13 @@ async function readListen(env, sub) {
   try { return JSON.parse((await env.BAY_SHOWS_KV.get(listenKey(sub))) || '{}') || {}; } catch { return {}; }
 }
 async function writeListen(env, sub, rec) {
-  if (rec.lf || rec.sp) await env.BAY_SHOWS_KV.put(listenKey(sub), JSON.stringify(rec));
+  if (rec.lb || rec.sp) await env.BAY_SHOWS_KV.put(listenKey(sub), JSON.stringify(rec));
   else await env.BAY_SHOWS_KV.delete(listenKey(sub));
 }
 
-// An upstream failure the app has a message for. detail: what the service
-// answered (status / error code only, never the URL: it carries the API key).
+// An upstream failure the app has a message for.
 class ListenError extends Error {
-  constructor(code, status, detail) { super(code); this.status = status; this.detail = detail || ''; }
-}
-
-// Last.fm fails now and then (its errors 8, 11 and 16 mean "try again"): one retry.
-async function lastfmGet(env, params) {
-  try { return await lastfmTry(env, params); }
-  catch (e) {
-    if (!(e instanceof ListenError) || e.message !== 'lastfm_unavailable' || e.detail === 'timed out') throw e;
-    await new Promise(r => setTimeout(r, 700));
-    return lastfmTry(env, params);
-  }
-}
-async function lastfmTry(env, params) {
-  const q = new URLSearchParams({ ...params, api_key: env.LASTFM_API_KEY, format: 'json' });
-  let r, j;
-  try {
-    r = await fetch(LASTFM_API + '?' + q.toString(), { headers: { Accept: 'application/json', 'User-Agent': LISTEN_UA }, signal: AbortSignal.timeout(LISTEN_TIMEOUT_MS) });
-    j = await r.json();
-  } catch (e) {
-    throw new ListenError('lastfm_unavailable', 502, r ? 'HTTP ' + r.status + ', not JSON' : e && e.name === 'TimeoutError' ? 'timed out' : 'no connection');
-  }
-  // Last.fm can answer 200 with an error body.
-  const err = j && j.error;
-  if (err === 6)  throw new ListenError('lastfm_no_user', 404);
-  if (err === 17) throw new ListenError('lastfm_private', 403);
-  if (err === 10 || err === 26) throw new ListenError('lastfm_key', 502);
-  if (err === 29 || r.status === 429) throw new ListenError('lastfm_busy', 503);
-  if (err || !r.ok) throw new ListenError('lastfm_unavailable', 502, 'HTTP ' + r.status + (err ? ', error ' + Number(err) : ''));
-  return j;
+  constructor(code, status) { super(code); this.status = status; }
 }
 
 async function spotifyToken(env, params) {
@@ -1598,7 +1563,7 @@ async function handleListenPost(request, env) {
   if (!body || typeof body !== 'object') return json({ error: 'bad_json' }, 400);
   try { return await listenAction(body, env, sess.sub); }
   catch (e) {
-    if (e instanceof ListenError) return json({ error: e.message, ...(e.detail ? { detail: e.detail } : {}) }, e.status);
+    if (e instanceof ListenError) return json({ error: e.message }, e.status);
     throw e;
   }
 }
@@ -1608,44 +1573,23 @@ async function listenAction(body, env, sub) {
 
   if (action === 'status') {
     const rec = await readListen(env, sub);
+    // ListenBrainz accounts are MusicBrainz accounts: offer the one already
+    // connected for tagging.
+    const mb = rec.lb ? null : await readMb(env, sub);
     return json({
-      lastfm:  { configured: !!env.LASTFM_API_KEY, user: rec.lf || '' },
+      listenbrainz: { user: rec.lb || '', suggest: (mb && mb.user) || '' },
       spotify: { configured: spotifyConfigured(env), connected: !!(rec.sp && rec.sp.rt), user: (rec.sp && rec.sp.user) || '' },
     }, 200);
   }
 
-  // ── Last.fm: public profiles by username, no sign-in ──
-  if (action === 'lastfm_set') {
+  // ── ListenBrainz: public profiles by username, no sign-in ──
+  if (action === 'lb_set') {
     const user = String(body.user || '').trim();
-    if (user) {
-      if (!env.LASTFM_API_KEY) return json({ error: 'not_configured' }, 503);
-      if (!LASTFM_USER_RE.test(user)) return json({ error: 'lastfm_no_user' }, 404);
-      await lastfmGet(env, { method: 'user.gettopartists', user, limit: '1' });   // exists and is public
-    }
+    if (user && !LB_USER_RE.test(user)) return json({ error: 'lb_no_user' }, 400);
     const rec = await readListen(env, sub);
-    if (user) rec.lf = user; else delete rec.lf;
+    if (user) rec.lb = user; else delete rec.lb;
     await writeListen(env, sub, rec);
     return json({ user }, 200);
-  }
-  if (action === 'lastfm_top') {
-    if (!env.LASTFM_API_KEY) return json({ error: 'not_configured' }, 503);
-    const page = body.page === undefined ? 1 : body.page;
-    if (!LASTFM_PERIODS.has(body.period) || !Number.isInteger(page) || page < 1 || page > LASTFM_MAX_PAGE) return json({ error: 'bad_page' }, 400);
-    const rec = await readListen(env, sub);
-    if (!rec.lf) return json({ error: 'lastfm_no_user' }, 404);
-    const j = await lastfmGet(env, { method: 'user.gettopartists', user: rec.lf, period: body.period, limit: String(LASTFM_PAGE_SIZE), page: String(page) });
-    const top = j.topartists || {};
-    const list = Array.isArray(top.artist) ? top.artist : top.artist ? [top.artist] : [];
-    const artists = [];
-    for (const a of list) {
-      const plays = parseInt(a && a.playcount, 10);
-      if (!a.name || !(plays > 0)) continue;
-      const row = [cleanStr(a.name, 200), plays];
-      if (MB_ID_RE.test(a.mbid || '')) row.push(a.mbid);
-      artists.push(row);
-    }
-    const pages = parseInt(top['@attr'] && top['@attr'].totalPages, 10) || 1;
-    return json({ artists, more: page < Math.min(pages, LASTFM_MAX_PAGE) }, 200);
   }
 
   // ── Spotify: the person's own account ──
