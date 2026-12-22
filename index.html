@@ -159,7 +159,10 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.57
+// BAY SHOWS PWA  v19.58
+//
+// Changes vs v19.57: artist links retry (5 s, 20 s, 60 s) when the first
+//   ?part=links fetch fails and nothing is cached (fresh install).
 //
 // Changes vs v19.56: the owner's "MusicBrainz ↗" button only shows when the
 //   artist has a MusicBrainz match (or an unconfirmed one); with none it used
@@ -510,7 +513,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.57';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.58';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -2826,7 +2829,8 @@ async function loadArtistLinks(onUpdate, force = false) {
     const payload = parsed.prefixes ? parsed : { artistLinks: parsed.artistLinks || {} };
     lsSet(LINKS_CACHE_KEY, { payload, ts: Date.now() });
     onUpdate(expandArtistLinks(payload));
-  } catch {}
+    return true;
+  } catch { return !!(c && c.payload); }
 }
 
 // ── Date helpers ──────────────────────────────────────────────────
@@ -7064,7 +7068,12 @@ function App() {
   useEffect(() => {
     if (!events.length || linksRequestedRef.current) return;
     linksRequestedRef.current = true;
-    const run = () => loadArtistLinks(links => setArtistLinks(links));
+    // v19.58: a failed first fetch (fresh install, flaky network) used to leave
+    // every artist page without links until the next refresh; retry 3 times.
+    const waits = [5000, 20000, 60000];
+    const run = () => loadArtistLinks(links => setArtistLinks(links)).then(ok => {
+      if (!ok && waits.length) setTimeout(run, waits.shift());
+    });
     if (window.requestIdleCallback) window.requestIdleCallback(run, { timeout: 3000 });
     else setTimeout(run, 1000);
   }, [events]);
