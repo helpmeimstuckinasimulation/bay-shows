@@ -167,7 +167,16 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.69
+// BAY SHOWS PWA  v19.70
+//
+// Changes vs v19.69: show only events with artists you follow or that are suggested.
+//   - ♥ Following and Filters have "ONLY SHOWS WITH": ♥ Artists, ♥ Venues, Suggested
+//     (PICKS block, prefs.picks). Any mix; a show with either passes. It replaces the
+//     "Following only" switch, which carries over as ♥ Artists + ♥ Venues.
+//   - Suggested = the YOU PLAY and SIMILAR lists under Suggestions. A card says why
+//     its artist is suggested while the filter is on. The history and the similar
+//     list are only read when the filter is on (or Suggestions is open).
+//   - Clearing the filters no longer resets the preferred streamer.
 //
 // Changes vs v19.68:
 //   - Suggestions: an artist set to "Not following" from its page leaves all
@@ -586,7 +595,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.69';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.70';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -2007,6 +2016,36 @@ function listenResultFromHash(hash) {
   return m ? m[1] : null;
 }
 // LISTEN_END
+// PICKS_BEGIN: show only followed / suggested artists (v19.70; tested by apps-script/test/picks.test.js)
+// prefs.picks lists what a show needs at least one of; empty = no filter.
+const PICKS = [['fa', '♥ Artists', 'artists you follow'], ['fv', '♥ Venues', 'venues you follow'], ['sg', 'Suggested', 'suggested artists']];
+const picksOf = prefs => { const p = prefs && prefs.picks; return Array.isArray(p) ? PICKS.map(x => x[0]).filter(k => p.includes(k)) : []; };
+const togglePick = (picks, k) => (picks.includes(k) ? picks.filter(x => x !== k) : picks.concat(k));
+// "Following only" (before v19.70) meant artists and venues. A device still on
+// an older version can write it back to Drive, so this runs on every read.
+const migratePicks = prefs => (prefs && prefs.followingOnly
+  ? { ...prefs, followingOnly: false, picks: [...new Set(['fa', 'fv', ...picksOf(prefs)])] } : prefs);
+// Everyone on the YOU PLAY and SIMILAR lists: Map of follow name key -> {name, why}.
+// Keyed by the listed name: a YOU PLAY row's own key is the listening history's.
+function suggestedArtists(hist, similar, simKeyOf, rows, linksOf, follows, clicks) {
+  const out = new Map();
+  for (const a of listenSuggestions(hist, rows, linksOf, follows, clicks).soon) out.set(followNameKey(a.name), { name: a.name, why: listenWhy(a) });
+  for (const a of similarSuggestions(similar, simKeyOf, hist, rows, linksOf, follows, clicks)) if (!out.has(a.key)) out.set(a.key, { name: a.name, why: similarWhy(a) });
+  return out;
+}
+// Does the show have what the filter asks for? null = no, else {why}: the
+// suggested artist and reason, or null when a follow (the card's ♥) explains it.
+function pickMatch(e, picks, fm, suggested) {
+  if (fm && ((picks.includes('fa') && fm.fa.some(Boolean)) || (picks.includes('fv') && fm.fv))) return { why: null };
+  if (picks.includes('sg') && suggested) {
+    for (const a of Array.isArray(e.a) ? e.a : e.a ? [String(e.a)] : []) {
+      const s = suggested.get(followNameKey(a));
+      if (s) return { why: s };
+    }
+  }
+  return null;
+}
+// PICKS_END
 let LISTEN_RESULT = null;
 if (typeof location !== 'undefined' && typeof history !== 'undefined') {
   LISTEN_RESULT = listenResultFromHash(location.hash);
@@ -4019,7 +4058,7 @@ function EtBadge({ et }) {
 }
 
 // ── EventCard ─────────────────────────────────────────────────────
-function EventCard({ event, fm, showHidden, onUnhide, onUnmute, tags, tickets, hidden, djOverrides, tagIndex, newSince, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit, driveUser, showEtBadge }) {
+function EventCard({ event, fm, pick, showHidden, onUnhide, onUnmute, tags, tickets, hidden, djOverrides, tagIndex, newSince, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit, driveUser, showEtBadge }) {
   const moreRef = useRef(null);
   const holdProps = useCardHold(moreRef);
   const tagged = isTagged(event, tags, tagIndex);
@@ -4156,7 +4195,8 @@ function EventCard({ event, fm, showHidden, onUnhide, onUnmute, tags, tickets, h
         React.createElement(CardMore, { event, opener: moreRef, hasTicket: !!hasTicket, onToggleTicket, onHide, onEdit: driveUser && onEdit ? onEdit : null, isDJ, onToggleDJ })
       )
     ),
-    event.n && React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', marginTop: '2px', lineHeight: 1.4 } }, event.n)
+    event.n && React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', marginTop: '2px', lineHeight: 1.4 } }, event.n),
+    pick && pick.why && React.createElement("div", { style: { fontSize: '10px', color: 'var(--text2)', marginTop: '2px', lineHeight: 1.4 } }, `Suggested: ${pick.why.name}, ${pick.why.why}`)
   );
 }
 
@@ -4450,7 +4490,20 @@ function BrowseModal({ events, follows, prefs, activePage, headerRegion, onSetFo
         }, `Show ${Math.min(BROWSE_PAGE, shown.length - limit)} more (${(shown.length - limit).toLocaleString()} left)`))));
 }
 
-function FollowsModal({ follows, prefs, savePrefs, events, fmOf, onSetFollow, onArtistClick, onVenueClick, onBrowse, onListen, onClose, driveUser, onSignIn }) {
+// "Only shows with…" chips (PICKS block), in ♥ Following and in Filters.
+function PickChips({ picks, onChange }) {
+  return React.createElement("div", { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' }, role: 'group', 'aria-label': 'Only shows with' },
+    PICKS.map(([k, label, what]) => {
+      const on = picks.includes(k);
+      return React.createElement("button", {
+        key: k, 'aria-pressed': on, title: 'Only shows with ' + what, onClick: () => onChange(togglePick(picks, k)),
+        style: { fontSize: '11px', padding: '5px 12px', borderRadius: '20px', whiteSpace: 'nowrap', letterSpacing: '0.04em',
+          border: `1px solid ${on ? 'var(--accent)' : 'var(--border)'}`, color: on ? 'var(--bg)' : 'var(--text2)', background: on ? 'var(--accent)' : 'transparent' }
+      }, label);
+    }));
+}
+
+function FollowsModal({ shownCount, onShowList, follows, prefs, savePrefs, events, fmOf, onSetFollow, onArtistClick, onVenueClick, onBrowse, onListen, onClose, driveUser, onSignIn }) {
   const [adding, setAdding] = useState('');
   const [addKind, setAddKind] = useState('a');
   useEffect(() => {
@@ -4494,7 +4547,13 @@ function FollowsModal({ follows, prefs, savePrefs, events, fmOf, onSetFollow, on
         React.createElement("div", { style: S.modalTitle }, "♥ FOLLOWING"),
         React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose }, "×")
       ),
-      React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.5, marginTop: '6px' } },
+      head('ONLY SHOWS WITH'),
+      React.createElement(PickChips, { picks: picksOf(prefs), onChange: picks => savePrefs({ ...prefs, picks }) }),
+      picksOf(prefs).length > 0 && React.createElement("button", {
+        style: { display: 'block', fontSize: '11px', color: 'var(--accent)', textDecoration: 'underline', marginTop: '4px', padding: '4px 0' },
+        onClick: onShowList
+      }, `See the list (${shownCount}) →`),
+      React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.5, marginTop: '10px' } },
         "Follow or set Not following from an artist or venue page (tap its name on a show). Followed shows get a ♥ and count under NEW ♥; followed artists' shows also go into your starred-shows calendar. Syncs across devices when signed in."),
       pushForThisAccount() && React.createElement(PushAlerts, { driveUser, onSignIn }),
       onListen && React.createElement("button", {
@@ -4586,6 +4645,40 @@ const LISTEN_ERRORS = {
 };
 const listenErrorText = (code, detail) => (LISTEN_ERRORS[code] || `Something went wrong (${code}).`) + (detail ? ` (${detail})` : '');
 
+const saveListenHistory = (email, patch) => {
+  const next = { ...listenHistoryFor(lsGet(LISTEN_KEY, null), email), ...patch };
+  lsSet(LISTEN_KEY, next);
+  return next;
+};
+// Reads whichever connected sources are more than a day old (or all: force).
+// status is the Worker's answer; on = {busy(text), say(source, error), save(patch), spotifyGone()}.
+const readListenSources = async (email, status, force, on) => {
+  const cur = listenHistoryFor(lsGet(LISTEN_KEY, null), email), now = Date.now();
+  if (status.spotify.connected && (force || listenStale(cur.sp, now))) {
+    on.busy('Reading your Spotify history…');
+    try { on.save({ sp: await fetchSpotifyHistory(listenApi, now) }); on.say('spotify', ''); }
+    catch (e) {
+      on.say('spotify', listenErrorText(e.message));
+      if (e.message === 'spotify_connect') on.spotifyGone();
+    }
+  } else if (!status.spotify.connected && cur.sp) on.save({ sp: undefined });
+  const user = status.listenbrainz.user;
+  if (user && (force || listenStale(cur.lb, now) || cur.lb.user !== user)) {
+    const show = n => on.busy(n ? `Reading your ListenBrainz history (${n.toLocaleString()} listens)…` : 'Reading your ListenBrainz history…');
+    show(0);
+    try {
+      const lb = await fetchLbHistory(lbGet, user, now, show);
+      const prev = cur.lb && cur.lb.user === user ? cur.lb.trips : null;
+      try { lb.trips = await fetchLbTrips(lbGet, user, lsGet(CLICKS_KEY, {}), prev, now); }
+      catch (e) { lb.trips = prev; }   // the next read tries again
+      on.save({ lb }); on.say('lb', '');
+    }
+    catch (e) { on.say('lb', listenErrorText(e.message, e.cause)); }
+  } else if (!user && cur.lb) on.save({ lb: undefined });
+};
+// The listed artists suggestions are picked from.
+const listenRows = (events, today) => directoryRows((events || []).filter(e => !OTHER_ET_TYPES.has(e.et)), 'a', { today, isPast: hasEnded });
+
 function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick, onClose, covered, driveUser, onSignIn }) {
   const email = (driveUser && driveUser.email) || '';
   const [src, setSrc] = useState(null);       // Worker status, null until it answers
@@ -4617,35 +4710,15 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
   useEffect(readSimilar, []);
   const say = (k, text) => { if (live.current) setMsgs(m => ({ ...m, [k]: text })); };
   const save = patch => {
-    const next = { ...listenHistoryFor(lsGet(LISTEN_KEY, null), email), ...patch };
-    lsSet(LISTEN_KEY, next);
+    const next = saveListenHistory(email, patch);
     if (live.current) { setHist(next); setBase(followsRef.current); }
   };
 
-  // Reads whichever connected sources are more than a day old (or all: force).
   const load = async (status, force) => {
-    const cur = listenHistoryFor(lsGet(LISTEN_KEY, null), email), now = Date.now();
-    if (status.spotify.connected && (force || listenStale(cur.sp, now))) {
-      if (live.current) setBusy('Reading your Spotify history…');
-      try { save({ sp: await fetchSpotifyHistory(listenApi, now) }); say('spotify', ''); }
-      catch (e) {
-        say('spotify', listenErrorText(e.message));
-        if (e.message === 'spotify_connect' && live.current) setSrc(s => s && { ...s, spotify: { ...s.spotify, connected: false } });
-      }
-    } else if (!status.spotify.connected && cur.sp) save({ sp: undefined });
-    const user = status.listenbrainz.user;
-    if (user && (force || listenStale(cur.lb, now) || cur.lb.user !== user)) {
-      const show = n => { if (live.current) setBusy(n ? `Reading your ListenBrainz history (${n.toLocaleString()} listens)…` : 'Reading your ListenBrainz history…'); };
-      show(0);
-      try {
-        const lb = await fetchLbHistory(lbGet, user, now, show);
-        const prev = cur.lb && cur.lb.user === user ? cur.lb.trips : null;
-        try { lb.trips = await fetchLbTrips(lbGet, user, lsGet(CLICKS_KEY, {}), prev, now); }
-        catch (e) { lb.trips = prev; }   // the next read tries again
-        save({ lb }); say('lb', '');
-      }
-      catch (e) { say('lb', listenErrorText(e.message, e.cause)); }
-    } else if (!user && cur.lb) save({ lb: undefined });
+    await readListenSources(email, status, force, {
+      busy: text => { if (live.current) setBusy(text); }, say, save,
+      spotifyGone: () => { if (live.current) setSrc(s => s && { ...s, spotify: { ...s.spotify, connected: false } }); },
+    });
     if (live.current) setBusy('');
   };
   useEffect(() => {
@@ -4688,7 +4761,7 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
   };
 
   const today = todayStr();
-  const rows = useMemo(() => directoryRows((events || []).filter(e => !OTHER_ET_TYPES.has(e.et)), 'a', { today, isPast: hasEnded }), [events, today]);
+  const rows = useMemo(() => listenRows(events, today), [events, today]);
   const chosen = useMemo(() => listenFollows(base, follows), [base, follows]);
   const lists = useMemo(() => listenSuggestions(hist, rows, n => (artistLinks || {})[linkFixKey(n)], chosen, lsGet(CLICKS_KEY, {})), [hist, rows, artistLinks, chosen]);
   const alike = useMemo(() => similarSuggestions(similar, linkFixKey, hist, rows, n => (artistLinks || {})[linkFixKey(n)], chosen, lsGet(CLICKS_KEY, {})), [similar, hist, rows, artistLinks, chosen]);
@@ -5532,6 +5605,11 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
   return React.createElement("div", { style: S.moreFiltersPanel, onClick: e => e.stopPropagation() },
     React.createElement("div", { style: { width: '36px', height: '4px', borderRadius: '2px', background: 'var(--border)', margin: '0 auto 14px' } }),
 
+    React.createElement(SectionHead, null, "ONLY SHOWS WITH"),
+    React.createElement(PickChips, { picks: picksOf(local), onChange: picks => setLocal(p => ({ ...p, picks })) }),
+
+    React.createElement(Divider, null),
+
     React.createElement(SectionHead, null, "GENRE"),
     React.createElement("div", { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '6px' } },
       GENRE_KEYS.map(g =>
@@ -5720,7 +5798,6 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
     React.createElement(Row, { label: "Free only", field: "freeOnly" }),
     React.createElement(Row, { label: "All ages only", field: "allAgesOnly" }),
     React.createElement(Row, { label: "Saved shows only", field: "showSaved", desc: "Shows you've starred" }),
-    React.createElement(Row, { label: "Following only", field: "followingOnly", desc: "Artists and venues you follow ♥" }),
     React.createElement(Row, { label: "Has tickets", field: "showTickets", desc: "Events you've marked as purchased" }),
     React.createElement(Row, { label: "Starred (no ticket)", field: "showStarredNoTicket", desc: "Liked but not yet ticketed" }),
     React.createElement(Row, { label: "Show hidden & muted", field: "showHidden", desc: "Shows you hid with ✕ or set to Not following, greyed, with undo" }),
@@ -6749,13 +6826,13 @@ function App() {
     showStarredNoTicket: false, hideRecurring: false, recurringOnly: false,
     timeBuckets: [], timeRange: [0, 1439], recencyMode: 'da',
     recencyWindow: null, dateRange: null,
-    followingOnly: false, mutedMode: 'grey',
+    picks: [], mutedMode: 'grey',
   };
 
   const tagIndex = useMemo(() => buildTagIndex(tags), [tags]);
   const [prefs, setPrefs] = useState(() => {
     const stored = lsGet(PREFS_KEY, {});
-    return { ...PREFS_DEFAULTS, ...stored };
+    return migratePicks({ ...PREFS_DEFAULTS, ...stored });
   });
   const [showAdd, setShowAdd] = useState(false);
   const [editingEvent, setEditingEvent] = useState(null);
@@ -6999,7 +7076,7 @@ function App() {
       scheduleTokenRefresh();
       try { mergeDriveSeen(await syncSeenWithDrive(token)); } catch {}
       const drivePrefs = await driveRead(token, GOOG_PREFS_FILE);
-      if (drivePrefs) { savePrefs({ ...PREFS_DEFAULTS, ...prefs, ...drivePrefs }); }
+      if (drivePrefs) { savePrefs(migratePicks({ ...PREFS_DEFAULTS, ...prefs, ...drivePrefs })); }
       else { await driveWrite(token, GOOG_PREFS_FILE, prefs); }
       const r = await syncStars(token);
       try { await syncFollows(token); } catch {}
@@ -7332,6 +7409,46 @@ function App() {
   }, [allEvents, followIdx]);
   const fmOf = useCallback(e => followMatches.get(e) || null, [followMatches]);
 
+  // v19.70: the followed / suggested filter (PICKS block). Suggestions are only
+  // worked out, and their data only fetched, while Suggested is on.
+  const picks = useMemo(() => picksOf(prefs), [prefs.picks]);
+  const wantSuggested = picks.includes('sg');
+  const listenEmail = (driveUser && driveUser.email) || '';
+  const [listenTick, setListenTick] = useState(0);   // the saved history changed
+  const [similarList, setSimilarList] = useState(null);
+  const [similarFailed, setSimilarFailed] = useState(false);
+  const readSimilarList = useCallback(() => {
+    setSimilarFailed(false);
+    loadSimilar().then(setSimilarList, () => setSimilarFailed(true));
+  }, []);
+  useEffect(() => { if (wantSuggested && !similarList) readSimilarList(); }, [wantSuggested]);
+  // Once per open, bring this device's listening history up to date, as opening
+  // Suggestions does. Errors show there; until then the last saved one is used.
+  const listenReadRef = useRef('');
+  useEffect(() => {
+    const email = driveUser && driveUser.email;
+    if (!wantSuggested || !email || showListen || listenReadRef.current === email) return;
+    listenReadRef.current = email;
+    const none = () => {};
+    listenApi('status').then(st => readListenSources(email, st, false, {
+      busy: none, say: none, spotifyGone: none,
+      save: patch => { saveListenHistory(email, patch); setListenTick(t => t + 1); },
+    })).catch(none);
+  }, [wantSuggested, driveUser && driveUser.email, showListen]);
+  const suggested = useMemo(() => {
+    if (!wantSuggested || !allEvents.length) return null;
+    return suggestedArtists(listenHistoryFor(lsGet(LISTEN_KEY, null), listenEmail), similarList, linkFixKey,
+      listenRows(allEvents, todayStr()), n => shownArtistLinks[linkFixKey(n)], follows, lsGet(CLICKS_KEY, {}));
+  }, [wantSuggested, allEvents, listenEmail, listenTick, showListen, similarList, shownArtistLinks, follows]);
+  const pickMatches = useMemo(() => {
+    const out = new Map();
+    if (picks.length) for (const e of allEvents) {
+      const m = pickMatch(e, picks, followMatches.get(e), OTHER_ET_TYPES.has(e.et) ? null : suggested);
+      if (m) out.set(e, m);
+    }
+    return out;
+  }, [allEvents, picks, followMatches, suggested]);
+
   const _migratedRef = useRef(false);
   useEffect(() => {
     if (_migratedRef.current) return;
@@ -7418,7 +7535,7 @@ function App() {
       if (!effectivePrefs.showHidden && hidden[e.id]) return false;
       const fm = followMatches.get(e);
       if (effectivePrefs.mutedMode === 'hide' && !effectivePrefs.showHidden && fm && fm.muted) return false;
-      if (effectivePrefs.followingOnly && !(fm && fm.followed)) return false;
+      if (picks.length && !pickMatches.has(e)) return false;
       if (effectivePrefs.hideRecurring && e.rec) return false;
       if (effectivePrefs.recurringOnly && !e.rec) return false;
       if (effectivePrefs.freeOnly && !(e.p === '0' || e.p === 0 || e.pr === 'free')) return false;
@@ -7482,7 +7599,7 @@ function App() {
       if (home) elsewhere[home] = (elsewhere[home] || 0) + 1;
     }
     return { baseFiltered: list.sort(byTime), searchElsewhere: search ? elsewhere : null };
-  }, [allEvents, effectivePrefs, prefs.showDJ, tags, tickets, hidden, searchQuery, myChangesView, myChangeEvents, activePage, driveUser, followMatches]);
+  }, [allEvents, effectivePrefs, prefs.showDJ, tags, tickets, hidden, searchQuery, myChangesView, myChangeEvents, activePage, driveUser, followMatches, picks, pickMatches]);
 
   // v19.7: NEW count follows the other filters; the NEW toggle narrows to it.
   const newCount = useMemo(
@@ -7718,8 +7835,9 @@ function App() {
     prefs.genres && prefs.genres.length > 0,
     prefs.subgenres && prefs.subgenres.length > 0,
     prefs.regions && prefs.regions.length > 0,
-    prefs.followingOnly,
+    picks.length > 0,
   ].filter(Boolean).length;
+  const clearFilters = () => savePrefs({ ...PREFS_DEFAULTS, mutedMode: prefs.mutedMode, ...(prefs.streamer ? { streamer: prefs.streamer } : null) });
   const hdrChips = headerChips({ signedIn: !!driveUser, myChangeCount, myChangesView, secondaryCount: activeSecondaryCount, headerRegion });
 
   const [subtitleText, subtitleFull] = useMemo(() => {
@@ -7859,16 +7977,17 @@ function App() {
         }, myChangeCount > 0 ? `Mine ${myChangeCount}` : 'Mine'),
         React.createElement("button", {
           className: 'hdr-side',
-          style: { ...S.hdrBtn,
-                   color: followIdx.artists.some(f => f.s === 'f') || followIdx.venues.some(f => f.s === 'f') ? 'var(--accent)' : 'var(--text3)' },
-          title: 'Artists and venues you follow or have set to Not following', 'aria-label': 'Following',
+          style: { ...S.hdrBtn, ...(picks.length ? { background: 'var(--accent)', borderColor: 'var(--accent)' } : null),
+                   color: picks.length ? 'var(--bg)' : followIdx.artists.some(f => f.s === 'f') || followIdx.venues.some(f => f.s === 'f') ? 'var(--accent)' : 'var(--text3)' },
+          title: picks.length ? 'Only showing ' + PICKS.filter(p => picks.includes(p[0])).map(p => p[2]).join(' or ') : 'Artists and venues you follow or have set to Not following',
+          'aria-label': picks.length ? 'Following (filter on)' : 'Following',
           onClick: () => setShowFollows(true)
         }, '♥', React.createElement("span", { className: 'hdr-long' }, ' Following'),
           (() => { const n = Object.values(follows).filter(r => r && r.s === 'f').length; return n ? ` ${n}` : ''; })()),
         // v19.46: A–Z lives in ♥ Following ("Browse all artists and venues").
         hdrChips.clear && React.createElement("button", {
           style: { ...S.hdrBtn, color: 'var(--accent)' }, title: 'Clear filters', 'aria-label': 'Clear filters',
-          onClick: () => { savePrefs({ ...PREFS_DEFAULTS, mutedMode: prefs.mutedMode }); setSearchQuery(''); setMyChangesView(false); setHeaderRegion('all'); }
+          onClick: () => { clearFilters(); setSearchQuery(''); setMyChangesView(false); setHeaderRegion('all'); }
         }, '✕', React.createElement("span", { className: 'hdr-long' }, ' clear filters')),
         React.createElement("button", {
           style: { ...S.hdrBtn, borderRadius: '20px',
@@ -7905,7 +8024,7 @@ function App() {
       infoOf: mapInfoOf,
       onVenueClick: name => setVenuePanel(name),
       renderCard: event => React.createElement(EventCard, {
-        key: event.id, event, fm: followMatches.get(event),
+        key: event.id, event, fm: followMatches.get(event), pick: pickMatches.get(event),
         showHidden: !!effectivePrefs.showHidden, onUnhide: unhideEvent, onUnmute: clearFollows,
         tags, tickets, hidden, djOverrides, tagIndex, newSince,
         onToggleTag: toggleTag, onToggleTicket: toggleTicket,
@@ -7934,6 +8053,9 @@ function App() {
         React.createElement("div", null, "Could not load events."),
         React.createElement("button", { style: { ...S.actionBtn, marginTop: '12px' }, onClick: () => load(true) }, "Retry")
       ),
+      !loading && events.length > 0 && wantSuggested && !myChangesView && !similarList && React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', padding: '8px 16px' }, role: 'status' },
+        similarFailed ? 'Similar artists could not be loaded, so some suggestions are missing. ' : 'Loading similar artists…',
+        similarFailed && React.createElement("button", { style: { fontSize: '10px', color: 'var(--accent)', textDecoration: 'underline', padding: '4px 0' }, onClick: readSimilarList }, 'Try again')),
       !loading && dayKeys.length === 0 && React.createElement("div", { style: S.emptyState },
         React.createElement("div", null,
           activePage === 'club'   ? "No club nights found. Check back after the nightly rebuild."
@@ -7941,9 +8063,12 @@ function App() {
           : activePage === 'events' ? "No events match your filters."
           : "No shows match your filters."
         ),
+        picks.length > 0 && !myChangesView && React.createElement("div", { style: { marginTop: '6px' } },
+          `Only showing ${PICKS.filter(p => picks.includes(p[0])).map(p => p[2]).join(' or ')}.`,
+          wantSuggested && suggested && !suggested.size && similarList ? ' Nobody is suggested yet: follow a few artists, or add your listening history under ♥ > Suggestions.' : ''),
         React.createElement("button", {
           style: { ...S.actionBtn, marginTop: '12px', color: 'var(--accent)' },
-          onClick: () => { savePrefs({ ...PREFS_DEFAULTS, mutedMode: prefs.mutedMode }); setSearchQuery(''); }
+          onClick: () => { clearFilters(); setSearchQuery(''); }
         }, "Clear filters")
       ),
 
@@ -7975,7 +8100,7 @@ function App() {
               React.createElement("div", { style: S.timeDivider }, timeBucketLabel[tb]),
               timeBuckets[tb].map((event, i) =>
                 React.createElement(EventCard, {
-                  key: event.id, event, fm: followMatches.get(event),
+                  key: event.id, event, fm: followMatches.get(event), pick: pickMatches.get(event),
                   showHidden: !!effectivePrefs.showHidden, onUnhide: unhideEvent, onUnmute: clearFollows,
                   tags, tickets, hidden, djOverrides, tagIndex, newSince,
                   onToggleTag: toggleTag, onToggleTicket: toggleTicket,
@@ -8088,6 +8213,8 @@ function App() {
       driveUser, onSignIn: signInWithGoogle,
       onArtistClick: name => { setShowFollows(false); setArtistPanel({ name }); },
       onVenueClick: name => { setShowFollows(false); setVenuePanel(name); },
+      shownCount: filtered.length,
+      onShowList: () => { setShowFollows(false); setMyChangesView(false); scrollToTop(); },
       onBrowse: () => { setShowFollows(false); setShowBrowse(true); },
       onListen: () => { setShowFollows(false); setShowListen(true); },
       onClose: () => setShowFollows(false),
