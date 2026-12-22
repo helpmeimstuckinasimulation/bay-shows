@@ -25,6 +25,10 @@
  *                     passed through (Apple answers Google's Apps Script servers with 403)
  *   GET  /mb/recent — Apps Script (Bearer FEED_PUSH_SECRET): artists tagged from the app lately,
  *                     so the next lookup backfill re-reads their tags right away
+ *   POST /listen    — the app (Bearer session): listening history for follow suggestions. Last.fm
+ *                     username and top artists; Spotify connect / disconnect and the caller's own
+ *                     top, followed and saved-song artists. Passed through, never stored
+ *   GET  /spotify/callback — Spotify OAuth redirect; stores the Spotify refresh token per Google account
  *   POST /admin     — the app (Bearer session of an ADMIN_EMAILS account): list of signed-in
  *                     users and their feature counts; {op:'forget', id} deletes one record
  *
@@ -53,6 +57,12 @@
  *   MB_CLIENT_ID          — MusicBrainz OAuth app (musicbrainz.org/account/applications,
  *                           type "Web Application", callback WORKER_BASE/mb/callback).
  *   MB_CLIENT_SECRET      — encrypted. Both unset = POST /mb answers {configured:false}.
+ *   LASTFM_API_KEY        — encrypted. Same key as the Apps Script property. Unset = Last.fm
+ *                           suggestions are off (POST /listen status says so).
+ *   SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET — encrypted. The same Spotify app the build's
+ *                           lookups use, with redirect URI WORKER_BASE/spotify/callback added.
+ *                           Unset = Spotify suggestions are off. Personal tier: only the app's
+ *                           owner and up to five people added in its User Management can connect.
  *   ADMIN_EMAILS          — optional, comma-separated. These Google accounts (verified
  *                           email) can see the user list (POST /admin). Unset = nobody can.
  *
@@ -62,6 +72,7 @@
  *                           starred-show calendars (cal:<sub>, caltok:<sha256(token)>),
  *                           push subscriptions (push:<sub>, push:vapid),
  *                           MusicBrainz connections (mb:<sub>, mbst:<state>, mb:recent),
+ *                           listening sources (listen:<sub>, spst:<state>),
  *                           and who uses the app (user:<sub>, record kept in the key's metadata)
  */
 
@@ -1445,10 +1456,254 @@ async function handleAdminPost(request, env) {
     const id = String(body.id || '');
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return json({ error: 'bad_id' }, 400);
     await env.BAY_SHOWS_KV.delete(userKey(id));
+    await env.BAY_SHOWS_KV.delete(listenKey(id));
     return json({ ok: true }, 200);
   }
   const { users, complete } = await listUsers(env);
   return json({ users, complete, now: Date.now() }, 200);
+}
+
+// ── Listening history (follow suggestions, PWA v19.50) ────────────
+// The app matches what you play against upcoming shows and suggests artists to
+// follow. This only relays: the lists go to the caller's browser and nothing
+// about what anyone plays is written to KV. KV listen:<sub> holds the Last.fm
+// username and the Spotify refresh token, so they work on every device.
+//
+// One upstream page per request: each request gets its own 10 ms of CPU (free
+// plan), and 500 Last.fm artists or 50 saved songs is a lot of JSON.
+//
+// Spotify's request quota is shared by all of the owner's apps, the build's
+// artist lookups included, so the app reads each list at most once a day and
+// the page counts are capped here too.
+
+const SPOTIFY_ACCOUNTS = 'https://accounts.spotify.com';
+const SPOTIFY_API      = 'https://api.spotify.com/v1';
+const SPOTIFY_REDIRECT = WORKER_BASE + '/spotify/callback';
+const SPOTIFY_SCOPE    = 'user-top-read user-follow-read user-library-read';
+const LASTFM_API       = 'https://ws.audioscrobbler.com/2.0/';
+const LASTFM_USER_RE   = /^[A-Za-z0-9_-]{2,30}$/;
+const LASTFM_PERIODS   = new Set(['overall', '12month']);
+const LASTFM_PAGE_SIZE = 500;
+const LASTFM_MAX_PAGE  = 2;
+const SPOTIFY_TOP      = { short: 'short_term', medium: 'medium_term', long: 'long_term' };
+const SPOTIFY_ID_RE    = /^[A-Za-z0-9]{10,40}$/;
+const SPOTIFY_MAX_SAVED = 250;   // newest saved songs read
+const LISTEN_TIMEOUT_MS = 12000;
+const listenKey    = sub   => 'listen:' + sub;
+const spotifyState = state => 'spst:' + state;
+
+function spotifyConfigured(env) { return !!(env.SPOTIFY_CLIENT_ID && env.SPOTIFY_CLIENT_SECRET); }
+
+async function readListen(env, sub) {
+  try { return JSON.parse((await env.BAY_SHOWS_KV.get(listenKey(sub))) || '{}') || {}; } catch { return {}; }
+}
+async function writeListen(env, sub, rec) {
+  if (rec.lf || rec.sp) await env.BAY_SHOWS_KV.put(listenKey(sub), JSON.stringify(rec));
+  else await env.BAY_SHOWS_KV.delete(listenKey(sub));
+}
+
+// An upstream failure the app has a message for.
+class ListenError extends Error {
+  constructor(code, status) { super(code); this.status = status; }
+}
+
+async function lastfmGet(env, params) {
+  const q = new URLSearchParams({ ...params, api_key: env.LASTFM_API_KEY, format: 'json' });
+  let r, j;
+  try {
+    r = await fetch(LASTFM_API + '?' + q.toString(), { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(LISTEN_TIMEOUT_MS) });
+    j = await r.json();
+  } catch { throw new ListenError('lastfm_unavailable', 502); }
+  // Last.fm can answer 200 with an error body.
+  const err = j && j.error;
+  if (err === 6)  throw new ListenError('lastfm_no_user', 404);
+  if (err === 17) throw new ListenError('lastfm_private', 403);
+  if (err === 10 || err === 26) throw new ListenError('lastfm_key', 502);
+  if (err === 29 || r.status === 429) throw new ListenError('lastfm_busy', 503);
+  if (err || !r.ok) throw new ListenError('lastfm_unavailable', 502);
+  return j;
+}
+
+async function spotifyToken(env, params) {
+  try {
+    return await fetch(SPOTIFY_ACCOUNTS + '/api/token', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Authorization: 'Basic ' + btoa(env.SPOTIFY_CLIENT_ID + ':' + env.SPOTIFY_CLIENT_SECRET),
+      },
+      body: new URLSearchParams(params), signal: AbortSignal.timeout(LISTEN_TIMEOUT_MS),
+    });
+  } catch { throw new ListenError('spotify_unavailable', 502); }
+}
+
+// A live access token, refreshed when needed. Spotify refresh tokens last six
+// months from the sign-in however often they're used; after that (or if the
+// person removed the app) Spotify says invalid_grant and they connect again.
+async function spotifyAccess(env, sub) {
+  const rec = await readListen(env, sub), sp = rec.sp;
+  if (!sp || !sp.rt) throw new ListenError('spotify_connect', 401);
+  if (sp.at && sp.exp - 60000 > Date.now()) return sp.at;
+  const r = await spotifyToken(env, { grant_type: 'refresh_token', refresh_token: sp.rt });
+  let t = {};
+  try { t = await r.json(); } catch {}
+  if (!r.ok) {
+    if (t.error === 'invalid_grant') {
+      delete rec.sp;
+      await writeListen(env, sub, rec);
+      throw new ListenError('spotify_connect', 401);
+    }
+    throw new ListenError('spotify_unavailable', 502);
+  }
+  if (!t.access_token) throw new ListenError('spotify_unavailable', 502);
+  rec.sp = { ...sp, at: t.access_token, exp: Date.now() + (t.expires_in || 3600) * 1000, rt: t.refresh_token || sp.rt };
+  await writeListen(env, sub, rec);
+  return rec.sp.at;
+}
+
+async function spotifyGet(token, path) {
+  let r;
+  try {
+    r = await fetch(SPOTIFY_API + path, { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(LISTEN_TIMEOUT_MS) });
+  } catch { throw new ListenError('spotify_unavailable', 502); }
+  if (r.status === 401) throw new ListenError('spotify_connect', 401);
+  if (r.status === 403) throw new ListenError('spotify_not_allowed', 403);   // not in the app's User Management
+  if (r.status === 429) throw new ListenError('spotify_busy', 503);
+  if (!r.ok) throw new ListenError('spotify_unavailable', 502);
+  try { return await r.json(); } catch { throw new ListenError('spotify_unavailable', 502); }
+}
+
+const spotifyArtistRow = a => (a && SPOTIFY_ID_RE.test(a.id || '') && a.name ? [a.id, cleanStr(a.name, 200)] : null);
+
+async function handleListenPost(request, env) {
+  const sess = await lookupSession(request, env);
+  if (!sess || !sess.sub) return json({ error: 'invalid_session' }, 401);
+  let body;
+  try { body = await request.json(); } catch { body = null; }
+  if (!body || typeof body !== 'object') return json({ error: 'bad_json' }, 400);
+  try { return await listenAction(body, env, sess.sub); }
+  catch (e) {
+    if (e instanceof ListenError) return json({ error: e.message }, e.status);
+    throw e;
+  }
+}
+
+async function listenAction(body, env, sub) {
+  const action = body.action;
+
+  if (action === 'status') {
+    const rec = await readListen(env, sub);
+    return json({
+      lastfm:  { configured: !!env.LASTFM_API_KEY, user: rec.lf || '' },
+      spotify: { configured: spotifyConfigured(env), connected: !!(rec.sp && rec.sp.rt), user: (rec.sp && rec.sp.user) || '' },
+    }, 200);
+  }
+
+  // ── Last.fm: public profiles by username, no sign-in ──
+  if (action === 'lastfm_set') {
+    const user = String(body.user || '').trim();
+    if (user) {
+      if (!env.LASTFM_API_KEY) return json({ error: 'not_configured' }, 503);
+      if (!LASTFM_USER_RE.test(user)) return json({ error: 'lastfm_no_user' }, 404);
+      await lastfmGet(env, { method: 'user.gettopartists', user, limit: '1' });   // exists and is public
+    }
+    const rec = await readListen(env, sub);
+    if (user) rec.lf = user; else delete rec.lf;
+    await writeListen(env, sub, rec);
+    return json({ user }, 200);
+  }
+  if (action === 'lastfm_top') {
+    if (!env.LASTFM_API_KEY) return json({ error: 'not_configured' }, 503);
+    const page = body.page === undefined ? 1 : body.page;
+    if (!LASTFM_PERIODS.has(body.period) || !Number.isInteger(page) || page < 1 || page > LASTFM_MAX_PAGE) return json({ error: 'bad_page' }, 400);
+    const rec = await readListen(env, sub);
+    if (!rec.lf) return json({ error: 'lastfm_no_user' }, 404);
+    const j = await lastfmGet(env, { method: 'user.gettopartists', user: rec.lf, period: body.period, limit: String(LASTFM_PAGE_SIZE), page: String(page) });
+    const top = j.topartists || {};
+    const list = Array.isArray(top.artist) ? top.artist : top.artist ? [top.artist] : [];
+    const artists = [];
+    for (const a of list) {
+      const plays = parseInt(a && a.playcount, 10);
+      if (!a.name || !(plays > 0)) continue;
+      const row = [cleanStr(a.name, 200), plays];
+      if (MB_ID_RE.test(a.mbid || '')) row.push(a.mbid);
+      artists.push(row);
+    }
+    const pages = parseInt(top['@attr'] && top['@attr'].totalPages, 10) || 1;
+    return json({ artists, more: page < Math.min(pages, LASTFM_MAX_PAGE) }, 200);
+  }
+
+  // ── Spotify: the person's own account ──
+  if (action === 'spotify_disconnect') {
+    // Spotify has no revoke call: dropping the token here ends our access.
+    const rec = await readListen(env, sub);
+    delete rec.sp;
+    await writeListen(env, sub, rec);
+    return json({ connected: false }, 200);
+  }
+  if (action !== 'spotify_start' && action !== 'spotify_top' && action !== 'spotify_following' && action !== 'spotify_saved') return json({ error: 'bad_action' }, 400);
+  if (!spotifyConfigured(env)) return json({ error: 'not_configured' }, 503);
+
+  if (action === 'spotify_start') {
+    const verifier = await generateCodeVerifier(), state = randomState();
+    await env.BAY_SHOWS_KV.put(spotifyState(state), JSON.stringify({ sub, v: verifier }), { expirationTtl: 600 });
+    const q = new URLSearchParams({
+      response_type: 'code', client_id: env.SPOTIFY_CLIENT_ID, redirect_uri: SPOTIFY_REDIRECT, scope: SPOTIFY_SCOPE, state,
+      code_challenge: await generateCodeChallenge(verifier), code_challenge_method: 'S256',
+    });
+    return json({ url: SPOTIFY_ACCOUNTS + '/authorize?' + q.toString() }, 200);
+  }
+
+  if (action === 'spotify_top') {
+    if (!Object.hasOwn(SPOTIFY_TOP, body.range)) return json({ error: 'bad_page' }, 400);
+    const j = await spotifyGet(await spotifyAccess(env, sub), `/me/top/artists?limit=50&time_range=${SPOTIFY_TOP[body.range]}`);
+    return json({ artists: (j.items || []).map(spotifyArtistRow).filter(Boolean) }, 200);
+  }
+  if (action === 'spotify_following') {
+    const after = body.after === undefined ? '' : String(body.after);
+    if (after && !SPOTIFY_ID_RE.test(after)) return json({ error: 'bad_page' }, 400);
+    const j = await spotifyGet(await spotifyAccess(env, sub), '/me/following?type=artist&limit=50' + (after ? '&after=' + after : ''));
+    const a = j.artists || {}, next = a.next && a.cursors && a.cursors.after;
+    return json({ artists: (a.items || []).map(spotifyArtistRow).filter(Boolean), after: next && SPOTIFY_ID_RE.test(next) ? next : '' }, 200);
+  }
+  // spotify_saved: the main artist of each saved song, newest first.
+  const offset = body.offset === undefined ? 0 : body.offset;
+  if (!Number.isInteger(offset) || offset < 0 || offset % 50 || offset >= SPOTIFY_MAX_SAVED) return json({ error: 'bad_page' }, 400);
+  const j = await spotifyGet(await spotifyAccess(env, sub), `/me/tracks?limit=50&offset=${offset}`);
+  const artists = (j.items || []).map(i => spotifyArtistRow(i && i.track && i.track.artists && i.track.artists[0])).filter(Boolean);
+  return json({ artists, more: !!j.next && offset + 50 < SPOTIFY_MAX_SAVED }, 200);
+}
+
+// Spotify sends the person here after consent. As with MusicBrainz, the state
+// names the Google account that asked, so a stray code can't be attached to
+// someone else.
+async function handleSpotifyCallback(request, env) {
+  const url = new URL(request.url);
+  const back = result => Response.redirect(MB_APP_URL + '#spotify=' + encodeURIComponent(result), 302);
+  if (!spotifyConfigured(env)) return back('not_configured');
+  const code = url.searchParams.get('code'), state = url.searchParams.get('state');
+  if (url.searchParams.get('error')) return back('denied');
+  if (!code || !state) return back('missing_params');
+  const raw = await env.BAY_SHOWS_KV.get(spotifyState(state));
+  if (!raw) return back('invalid_state');
+  await env.BAY_SHOWS_KV.delete(spotifyState(state));
+  let st;
+  try { st = JSON.parse(raw); } catch { return back('invalid_state'); }
+  if (!st || !st.sub || !st.v) return back('invalid_state');
+  try {
+    const r = await spotifyToken(env, { grant_type: 'authorization_code', code, redirect_uri: SPOTIFY_REDIRECT, code_verifier: st.v });
+    if (!r.ok) return back('token_exchange_failed');
+    const t = await r.json();
+    if (!t.refresh_token || !t.access_token) return back('token_exchange_failed');
+    // Also the allowlist check: someone the owner hasn't added gets 403 here.
+    const me = await spotifyGet(t.access_token, '/me');
+    const rec = await readListen(env, st.sub);
+    rec.sp = { rt: t.refresh_token, at: t.access_token, exp: Date.now() + (t.expires_in || 3600) * 1000, user: cleanStr(me.display_name || me.id, 64) };
+    await writeListen(env, st.sub, rec);
+    return back('connected');
+  } catch (e) {
+    return back(e instanceof ListenError ? e.message : 'token_exchange_failed');
+  }
 }
 
 // ── Main fetch handler (ES module format) ────────────────────────
@@ -1492,6 +1747,7 @@ export default {
     if (pathname === '/auth')     return handleAuth(request, env);
     if (pathname === '/callback') return handleCallback(request, env);
     if (pathname === '/mb/callback') return handleMbCallback(request, env);
+    if (pathname === '/spotify/callback') return handleSpotifyCallback(request, env);
     if (pathname === '/itunes') {
       if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405);
       return handleItunes(request, env);
@@ -1501,7 +1757,7 @@ export default {
       return handleMbRecent(request, env);
     }
 
-    if (pathname === '/refresh' || pathname === '/logout' || pathname === '/cal' || pathname === '/push' || pathname === '/mb' || pathname === '/admin') {
+    if (pathname === '/refresh' || pathname === '/logout' || pathname === '/cal' || pathname === '/push' || pathname === '/mb' || pathname === '/listen' || pathname === '/admin') {
       if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
       // Not the security boundary (a script can forge Origin). The session is.
       // This just stops other websites from driving these endpoints.
@@ -1509,6 +1765,7 @@ export default {
       if (pathname === '/cal') return handleCalPost(request, env);
       if (pathname === '/push') return handlePushPost(request, env);
       if (pathname === '/mb') return handleMbPost(request, env);
+      if (pathname === '/listen') return handleListenPost(request, env);
       if (pathname === '/admin') return handleAdminPost(request, env);
       return pathname === '/refresh' ? handleRefresh(request, env) : handleLogout(request, env);
     }

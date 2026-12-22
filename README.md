@@ -133,6 +133,22 @@ inside a billing; venues match on the same key or as a prefix. Shows by followed
 artists are pushed to `/cal` as stars at the follow time; unfollowing pushes
 unstars at the unfollow time. Followed venues stay off the calendar.
 
+Follow suggestions (PWA v19.50): ♥ Following ▸ *Suggestions from what you listen
+to* lists artists you play that have upcoming shows, from Last.fm, Spotify or both.
+`POST /listen` (session Bearer, app origin) relays one upstream page per call:
+`{action: status | lastfm_set | lastfm_top | spotify_start | spotify_top |
+spotify_following | spotify_saved | spotify_disconnect}`. KV `listen:<google sub>`
+holds the Last.fm username and the Spotify refresh token; the history itself is only
+kept in the browser and re-read at most daily. A listed artist matches on Spotify id,
+then MusicBrainz id, then name (never on name alone when both Spotify ids are known
+and differ). ✕ writes a cleared follow record, so it syncs. Setup, in the Worker's
+*Settings ▸ Variables and Secrets*, as secrets: `LASTFM_API_KEY`, `SPOTIFY_CLIENT_ID`,
+`SPOTIFY_CLIENT_SECRET` (the same values as the Apps Script properties), plus
+`https://bay-shows-auth.dranahan.workers.dev/spotify/callback` as a redirect URI on
+the Spotify app. Each source stays hidden until its secrets are set. Spotify's
+Personal tier only admits the app's owner and up to five people added in its User
+Management; Last.fm works for anyone with a public profile.
+
 ✕-hidden shows (PWA v19.11) sync too: `bay_shows_hidden.json` is `{h: {id: hidden-at ms}, u: {id: {t, d}}}`
 (hides and un-hides, merged like stars and unstars). Filters ▸ "Show hidden & muted"
 brings back hidden and muted shows, greyed and labeled, with "unhide" / "follow again".
@@ -182,5 +198,6 @@ console log are in the run's artifacts. PRs that change `index.html` without
 | `bay-overrides-v1` | local event edits (migrated from `bay-events-manual-v9`) |
 | `bay-prefs-v18` | view and filter prefs (incl. `followingOnly`, `mutedMode` grey/hide) |
 | `bay-follows-v1` | follows / not following `{ [a:name \| v:name]: {s, t, n} }` |
+| `bay-listening-v1` | listening history for follow suggestions `{ email, lf, sp }` (this browser only) |
 | `bay-hidden-v1`, `bay-unhidden-v1`, `bay-tickets-v1`, `bay-dj-override-v1` | hidden events and un-hides (Drive-synced), ticket marks, DJ overrides |
 | `bay-gdrive-token-v1`, `bay-gdrive-user-v1`, `bay-gdrive-fileid-v1` | Drive sync session and file ids |

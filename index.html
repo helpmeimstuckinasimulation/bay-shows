@@ -65,7 +65,19 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.49
+// BAY SHOWS PWA  v19.50
+//
+// Changes vs v19.49 (follow suggestions from what you listen to):
+//   - ♥ Following > "Suggestions from what you listen to" (ListenModal): artists
+//     you play that have upcoming shows, and ones with none listed yet, each
+//     with ♡ Follow and ✕ (don't suggest). Nothing is followed without a tap.
+//   - Two sources, either or both: Last.fm (type a username; public profiles)
+//     and Spotify (sign in once; Spotify limits the app to the owner plus five
+//     people added by hand). Worker POST /listen relays the lists; they're kept
+//     only in this browser (bay-listening-v1) and re-read at most daily.
+//   - ✕ is a cleared follow record, so it syncs like follows do and an artist
+//     you unfollowed isn't suggested again.
+//   - LISTEN block, listen.test.js / listen-worker.test.js.
 //
 // Changes vs v19.47 (set genre by hand):
 //   - Artist page "Set genre" (owner only, next to Fix links): pick the genre
@@ -351,7 +363,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.49';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.50';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1258,6 +1270,155 @@ function directoryEndDate(today, days) {
   return t.toISOString().slice(0, 10);
 }
 // DIRECTORY_END
+// LISTEN_BEGIN: follow suggestions from listening history (v19.50; tested by apps-script/test/listen.test.js)
+// The saved history: {email, lf: {user, at, all, year}, sp: {at, short, medium, long, following, saved}}.
+// Last.fm rows are [name, plays, mbid?]; Spotify rows are [artist id, name]
+// (saved has one row per saved song), best first.
+const LISTEN_KEY = 'bay-listening-v1';
+const LISTEN_MAX_AGE_MS = 24 * 60 * 60 * 1000;   // Spotify's request quota is shared with the build's lookups
+const LISTEN_MIN_PLAYS = 3;          // Last.fm only: fewer plays than this isn't a suggestion
+const LISTEN_MIN_PLAYS_LATER = 20;   // the same, for artists with no shows listed
+const LISTEN_LATER_MAX = 100;
+// Not one artist: scrobbles filed under a guest credit or a placeholder.
+const LISTEN_JUNK_RE = /\b(feat|ft|featuring)\b\.?|^various( artists)?$|^\[?unknown( artist)?\]?$/i;
+const listenSpotifyId = u => { const m = typeof u === 'string' && u.match(/open\.spotify\.com\/(?:intl-[a-z-]+\/)?artist\/([A-Za-z0-9]+)/i); return m ? m[1] : ''; };
+
+// One record per artist across both sources, grouped by the follow name key:
+// {key, name, plays, year, ids, mbids, top (0-1 best Spotify top-artist place),
+//  topRange, following, saved, score}.
+function listenArtists(hist) {
+  const lf = (hist && hist.lf) || {}, sp = (hist && hist.sp) || {}, out = new Map();
+  const rec = name => {
+    if (typeof name !== 'string' || !name.trim() || LISTEN_JUNK_RE.test(name.trim())) return null;
+    const key = followNameKey(name);
+    if (!key) return null;
+    let r = out.get(key);
+    if (!r) { r = { key, name: name.trim(), plays: 0, year: 0, ids: [], mbids: [], top: 0, topRange: '', following: false, saved: 0, score: 0 }; out.set(key, r); }
+    return r;
+  };
+  const add = (list, v) => { if (v && !list.includes(v)) list.push(v); };
+  for (const [name, plays, mbid] of lf.all || [])  { const r = rec(name); if (r) { r.plays += plays; add(r.mbids, mbid); } }
+  for (const [name, plays, mbid] of lf.year || []) { const r = rec(name); if (r) { r.year += plays; add(r.mbids, mbid); } }
+  for (const range of ['short', 'medium', 'long']) {
+    const rows = sp[range] || [];
+    rows.forEach(([id, name], i) => {
+      const r = rec(name);
+      if (!r) return;
+      add(r.ids, id);
+      const place = 1 - 0.8 * i / Math.max(rows.length, 1);
+      r.score += (range === 'long' ? 2 : 3) * place;
+      if (place > r.top) { r.top = place; r.topRange = range; }
+    });
+  }
+  for (const [id, name] of sp.following || []) { const r = rec(name); if (r) { add(r.ids, id); r.following = true; } }
+  for (const [id, name] of sp.saved || [])     { const r = rec(name); if (r) { add(r.ids, id); r.saved++; } }
+  for (const r of out.values()) {
+    // The year's plays can exceed "all" when an artist is past the end of the
+    // all-time pages we read.
+    r.plays = Math.max(r.plays, r.year);
+    r.score += 2 * Math.log10(1 + r.plays) + 3 * Math.log10(1 + r.year) + (r.following ? 1.5 : 0) + 0.5 * Math.min(r.saved, 5);
+  }
+  return [...out.values()];
+}
+const listenOnSpotify = r => r.top > 0 || r.following || r.saved > 0;
+
+// {soon, later}: artists with upcoming shows, and ones without, that have no
+// follow record yet (any record counts: following, not following, or cleared).
+//   rows    directoryRows(events, 'a', {follows}): one per listed artist
+//   linksOf name -> the artist's links (artistLinks entry)
+// A listed artist matches on its Spotify id, then its MusicBrainz id, then its
+// name. The name alone isn't enough when both sides have a Spotify id and they
+// differ: that's another artist with the same name.
+function listenSuggestions(hist, rows, linksOf, follows) {
+  const artists = listenArtists(hist);
+  const byKey = new Map(), byId = new Map(), byMbid = new Map();
+  for (const a of artists) {
+    byKey.set(a.key, a);
+    for (const id of a.ids) if (!byId.has(id)) byId.set(id, a);
+    for (const id of a.mbids) if (!byMbid.has(id)) byMbid.set(id, a);
+  }
+  const st = follows || {}, idx = buildFollowIndex(st), cache = new Map();
+  const decided = name => {
+    if (validFollowRec(st[followKey('a', name)])) return true;
+    const r = followRecFor(name, idx.artists, cache, false);
+    return !!(r && r.s);
+  };
+  const soon = [], playing = new Set();
+  for (const row of rows || []) {
+    const links = linksOf(row.name) || {};
+    const id = listenSpotifyId(links.spotify);
+    const mb = String(links.musicbrainz || '').match(/\/artist\/([0-9a-f-]{36})/i);
+    let a = (id && byId.get(id)) || (mb && byMbid.get(mb[1].toLowerCase())) || null;
+    if (!a) {
+      const same = byKey.get(row.key);
+      if (same && !(id && same.ids.length && !same.ids.includes(id))) a = same;
+    }
+    if (!a) continue;
+    playing.add(a);
+    if (a.plays < LISTEN_MIN_PLAYS && !listenOnSpotify(a)) continue;
+    if (decided(row.name) || decided(a.name)) continue;
+    soon.push({ ...a, name: row.name, as: a.key === row.key ? '' : a.name, n: row.n, next: row.next, r: row.r, city: row.city });
+  }
+  const best = (x, y) => y.score - x.score || (x.key < y.key ? -1 : 1);
+  const later = artists
+    .filter(a => !playing.has(a) && (a.plays >= LISTEN_MIN_PLAYS_LATER || listenOnSpotify(a)) && !decided(a.name))
+    .sort(best).slice(0, LISTEN_LATER_MAX);
+  return { soon: soon.sort(best), later };
+}
+const sortListenSoonest = list => list.slice().sort((x, y) => (x.next < y.next ? -1 : x.next > y.next ? 1 : y.score - x.score));
+
+// Why an artist is suggested, e.g. "412 plays, 38 this past year · Spotify top artist".
+function listenWhy(a) {
+  const n = x => x.toLocaleString('en-US'), out = [];
+  if (a.plays) out.push(`${n(a.plays)} ${a.plays === 1 ? 'play' : 'plays'}` + (a.year && a.year < a.plays ? `, ${n(a.year)} this past year` : a.year ? ' this past year' : ''));
+  if (a.top) out.push({ short: 'Spotify top artist this month', medium: 'Spotify top artist lately', long: 'Spotify top artist' }[a.topRange]);
+  if (a.following) out.push('followed on Spotify');
+  if (a.saved) out.push(`${a.saved} saved ${a.saved === 1 ? 'song' : 'songs'}`);
+  return out.join(' · ');
+}
+// The saved history if it belongs to this Google account, else nothing.
+const listenHistoryFor = (hist, email) => (hist && typeof hist === 'object' && hist.email === email ? hist : { email });
+const listenStale = (src, nowMs) => !src || !(nowMs - src.at < LISTEN_MAX_AGE_MS);
+
+// Read one source through the Worker, page by page. api(action, payload).
+async function fetchLastfmHistory(api, user, nowMs) {
+  const all = [];
+  for (let page = 1; ; page++) {
+    const r = await api('lastfm_top', { period: 'overall', page });
+    all.push(...r.artists);
+    if (!r.more) break;
+  }
+  const year = (await api('lastfm_top', { period: '12month', page: 1 })).artists;
+  return { user, at: nowMs, all, year };
+}
+async function fetchSpotifyHistory(api, nowMs) {
+  const out = { at: nowMs, following: [], saved: [] };
+  for (const range of ['short', 'medium', 'long']) out[range] = (await api('spotify_top', { range })).artists;
+  let after = '';
+  for (let i = 0; i < 4; i++) {
+    const r = await api('spotify_following', after ? { after } : {});
+    out.following.push(...r.artists);
+    after = r.after;
+    if (!after) break;
+  }
+  for (let offset = 0; ; offset += 50) {
+    const r = await api('spotify_saved', { offset });
+    out.saved.push(...r.artists);
+    if (!r.more) break;
+  }
+  return out;
+}
+// "#spotify=connected" etc. from the Worker after the Spotify sign-in.
+function listenResultFromHash(hash) {
+  const m = String(hash || '').match(/^#spotify=([a-z_]{1,40})$/);
+  return m ? m[1] : null;
+}
+// LISTEN_END
+let LISTEN_RESULT = null;
+if (typeof location !== 'undefined' && typeof history !== 'undefined') {
+  LISTEN_RESULT = listenResultFromHash(location.hash);
+  if (LISTEN_RESULT) { try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {} }
+}
 
 function debounce(fn, ms) {
   let timer;
@@ -3576,7 +3737,7 @@ function BrowseModal({ events, follows, prefs, activePage, headerRegion, onSetFo
         }, `Show ${Math.min(BROWSE_PAGE, shown.length - limit)} more (${(shown.length - limit).toLocaleString()} left)`))));
 }
 
-function FollowsModal({ follows, prefs, savePrefs, events, fmOf, onSetFollow, onArtistClick, onVenueClick, onBrowse, onClose, driveUser, onSignIn }) {
+function FollowsModal({ follows, prefs, savePrefs, events, fmOf, onSetFollow, onArtistClick, onVenueClick, onBrowse, onListen, onClose, driveUser, onSignIn }) {
   const [adding, setAdding] = useState('');
   const [addKind, setAddKind] = useState('a');
   useEffect(() => {
@@ -3623,8 +3784,12 @@ function FollowsModal({ follows, prefs, savePrefs, events, fmOf, onSetFollow, on
       React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.5, marginTop: '6px' } },
         "Follow or set Not following from an artist or venue page (tap its name on a show). Followed shows get a ♥ and count under NEW ♥; followed artists' shows also go into your starred-shows calendar. Syncs across devices when signed in."),
       pushForThisAccount() && React.createElement(PushAlerts, { driveUser, onSignIn }),
+      onListen && React.createElement("button", {
+        style: { display: 'block', fontSize: '11px', color: 'var(--accent)', textDecoration: 'underline', marginTop: '6px', padding: '4px 0' },
+        onClick: onListen
+      }, "Suggestions from what you listen to →"),
       onBrowse && React.createElement("button", {
-        style: { fontSize: '11px', color: 'var(--accent)', textDecoration: 'underline', marginTop: '8px', padding: 0 },
+        style: { display: 'block', fontSize: '11px', color: 'var(--accent)', textDecoration: 'underline', padding: '4px 0' },
         onClick: onBrowse
       }, "Browse all artists and venues by number of shows →"),
       head(`FOLLOWING (${following.length})`),
@@ -3655,6 +3820,219 @@ function FollowsModal({ follows, prefs, savePrefs, events, fmOf, onSetFollow, on
       muted.length ? muted.map(row) : React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)' } }, "Nothing muted.")
     )
   );
+}
+
+// ── Suggestions from listening history (v19.50, LISTEN block) ────
+const listenApi = async (action, payload) => {
+  const cur = lsGet(GDRIVE_AUTH_KEY, null);
+  const session = cur && cur.session;
+  if (!session) throw new Error('sign_in');
+  let resp;
+  try {
+    resp = await fetch(WORKER_BASE + '/listen', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, ...(payload || {}) }),
+    });
+  } catch (e) { throw new Error('offline'); }
+  let data = {};
+  try { data = await resp.json(); } catch (e) {}
+  if (!resp.ok) throw new Error(data.error === 'invalid_session' ? 'sign_in' : data.error || 'listen_' + resp.status);
+  return data;
+};
+const LISTEN_ERRORS = {
+  sign_in: 'Your Google sign-in expired. Sign in again to use this.',
+  offline: 'Could not reach the server. Check your connection and try again.',
+  lastfm_no_user: 'Last.fm has no user with that name.',
+  lastfm_private: 'That Last.fm profile is private. On Last.fm, open Settings > Privacy and turn off “Hide recent listening information”.',
+  lastfm_busy: 'Last.fm is busy. Try again in a minute.',
+  lastfm_unavailable: 'Could not reach Last.fm. Try again in a minute.',
+  lastfm_key: 'Last.fm refused the app’s key.',
+  spotify_connect: 'Spotify needs you to connect again (it asks every six months).',
+  spotify_not_allowed: 'Spotify only lets this app read accounts its owner has added. Ask the person who shared Bay Shows with you to add yours, or use Last.fm.',
+  spotify_busy: 'Spotify’s limit for this app is used up for now. Try again tomorrow.',
+  spotify_unavailable: 'Could not reach Spotify. Try again in a minute.',
+  denied: 'Spotify sign-in was cancelled.',
+  invalid_state: 'That Spotify sign-in link expired. Connect again.',
+  token_exchange_failed: 'Spotify sign-in failed. Connect again.',
+};
+const listenErrorText = code => LISTEN_ERRORS[code] || `Something went wrong (${code}).`;
+
+function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick, onClose, covered, driveUser, onSignIn }) {
+  const email = (driveUser && driveUser.email) || '';
+  const [src, setSrc] = useState(null);       // Worker status, null until it answers
+  const [hist, setHist] = useState(() => listenHistoryFor(lsGet(LISTEN_KEY, null), email));
+  const [busy, setBusy] = useState('');       // what is loading, shown as text
+  const [msgs, setMsgs] = useState(() => (LISTEN_RESULT && LISTEN_RESULT !== 'connected' ? { spotify: listenErrorText(LISTEN_RESULT) } : {}));
+  const [name, setName] = useState('');
+  const [sort, setSort] = useState('most');
+  const [tab, setTab] = useState('soon');
+  // Follows as they were when the list was made: a row stays put after a tap,
+  // so it can be undone, and is gone the next time.
+  const [base, setBase] = useState(follows);
+  const followsRef = useRef(follows); followsRef.current = follows;
+  const live = useRef(true);
+  const coveredRef = useRef(covered); coveredRef.current = covered;
+  useEffect(() => {
+    LISTEN_RESULT = null;
+    const h = e => { if (e.key === 'Escape' && !coveredRef.current) onClose(); };
+    document.addEventListener('keydown', h);
+    return () => { live.current = false; document.removeEventListener('keydown', h); };
+  }, []);
+  const say = (k, text) => { if (live.current) setMsgs(m => ({ ...m, [k]: text })); };
+  const save = patch => {
+    const next = { ...listenHistoryFor(lsGet(LISTEN_KEY, null), email), ...patch };
+    lsSet(LISTEN_KEY, next);
+    if (live.current) { setHist(next); setBase(followsRef.current); }
+  };
+
+  // Reads whichever connected sources are more than a day old (or all: force).
+  const load = async (status, force) => {
+    const cur = listenHistoryFor(lsGet(LISTEN_KEY, null), email), now = Date.now();
+    const lfUser = status.lastfm.configured && status.lastfm.user;
+    if (lfUser && (force || listenStale(cur.lf, now) || cur.lf.user !== lfUser)) {
+      if (live.current) setBusy('Reading your Last.fm history…');
+      try { save({ lf: await fetchLastfmHistory(listenApi, lfUser, now) }); say('lastfm', ''); }
+      catch (e) { say('lastfm', listenErrorText(e.message)); }
+    } else if (!status.lastfm.user && cur.lf) save({ lf: undefined });
+    if (status.spotify.connected && (force || listenStale(cur.sp, now))) {
+      if (live.current) setBusy('Reading your Spotify history…');
+      try { save({ sp: await fetchSpotifyHistory(listenApi, now) }); say('spotify', ''); }
+      catch (e) {
+        say('spotify', listenErrorText(e.message));
+        if (e.message === 'spotify_connect' && live.current) setSrc(s => s && { ...s, spotify: { ...s.spotify, connected: false } });
+      }
+    } else if (!status.spotify.connected && cur.sp) save({ sp: undefined });
+    if (live.current) setBusy('');
+  };
+  useEffect(() => {
+    if (!email) return;
+    setHist(listenHistoryFor(lsGet(LISTEN_KEY, null), email)); say('all', '');
+    (async () => {
+      try {
+        const st = await listenApi('status');
+        if (!live.current) return;
+        setSrc(st);
+        await load(st, false);
+      } catch (e) { say('all', listenErrorText(e.message)); }
+    })();
+  }, [email]);
+
+  const setLastfm = async user => {
+    setBusy(user ? 'Checking Last.fm…' : 'Removing…'); say('lastfm', '');
+    try {
+      await listenApi('lastfm_set', { user });
+      const st = { ...src, lastfm: { ...src.lastfm, user } };
+      if (live.current) { setSrc(st); setName(''); }
+      await load(st, false);
+    } catch (e) { say('lastfm', listenErrorText(e.message)); }
+    if (live.current) setBusy('');
+  };
+  const connectSpotify = async () => {
+    setBusy('Opening Spotify…'); say('spotify', '');
+    try { const r = await listenApi('spotify_start'); window.location.href = r.url; }
+    catch (e) { say('spotify', listenErrorText(e.message)); if (live.current) setBusy(''); }
+  };
+  const disconnectSpotify = async () => {
+    setBusy('Disconnecting…');
+    try {
+      await listenApi('spotify_disconnect');
+      if (live.current) setSrc(s => ({ ...s, spotify: { ...s.spotify, connected: false, user: '' } }));
+      save({ sp: undefined });
+    } catch (e) { say('spotify', listenErrorText(e.message)); }
+    if (live.current) setBusy('');
+  };
+
+  const today = todayStr();
+  const rows = useMemo(() => directoryRows((events || []).filter(e => !OTHER_ET_TYPES.has(e.et)), 'a', { today, isPast: hasEnded }), [events, today]);
+  const lists = useMemo(() => listenSuggestions(hist, rows, n => (artistLinks || {})[linkFixKey(n)], base), [hist, rows, artistLinks, base]);
+  const has = !!(hist.lf || hist.sp);
+  const shown = tab === 'later' ? lists.later : sort === 'next' ? sortListenSoonest(lists.soon) : lists.soon;
+
+  const note = { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.5 };
+  const bad = { ...note, color: 'var(--red)', marginTop: '4px' };
+  const link = { fontSize: '10px', color: 'var(--text3)', textDecoration: 'underline', padding: '4px 0' };
+  const primary = { ...S.actionBtn, color: 'var(--accent)', borderColor: 'var(--accent)', whiteSpace: 'nowrap', padding: '5px 10px' };
+  const label = { fontSize: '11px', color: 'var(--text2)', width: '58px', flexShrink: 0 };
+  const line = { display: 'flex', alignItems: 'center', gap: '8px', minHeight: '32px' };
+  const grow = { flex: 1, minWidth: 0, fontSize: '12px', color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
+  const iconBtn = (on, color) => ({ width: '34px', height: '30px', flexShrink: 0, borderRadius: '4px', cursor: 'pointer', fontSize: '14px', lineHeight: 1,
+    border: `1px solid ${on ? color : 'var(--border)'}`, color: on ? 'var(--bg)' : 'var(--text3)', background: on ? color : 'transparent' });
+  const short = d => { const [y, m, dd] = d.split('-').map(Number); return new Date(y, m - 1, dd).toLocaleDateString([], { month: 'short', day: 'numeric' }); };
+
+  const lastfmRow = src && src.lastfm.configured && React.createElement("div", null,
+    src.lastfm.user
+      ? React.createElement("div", { style: line },
+          React.createElement("span", { style: label }, 'Last.fm'),
+          React.createElement("span", { style: grow }, src.lastfm.user),
+          React.createElement("button", { style: link, disabled: !!busy, onClick: () => setLastfm('') }, 'remove'))
+      : React.createElement("form", { style: line, onSubmit: e => { e.preventDefault(); if (name.trim() && !busy) setLastfm(name.trim()); } },
+          React.createElement("span", { style: label }, 'Last.fm'),
+          React.createElement("input", {
+            style: { ...S.input, flex: 1, minWidth: 0, fontSize: '16px', padding: '4px 8px' }, value: name, placeholder: 'username', 'aria-label': 'Last.fm username',
+            autoCapitalize: 'none', autoCorrect: 'off', spellCheck: false, onChange: e => setName(e.target.value)
+          }),
+          React.createElement("button", { type: 'submit', style: primary, disabled: !!busy || !name.trim() }, 'Add')),
+    msgs.lastfm && React.createElement("div", { style: bad }, msgs.lastfm));
+  const spotifyRow = src && src.spotify.configured && React.createElement("div", null,
+    React.createElement("div", { style: line },
+      React.createElement("span", { style: label }, 'Spotify'),
+      src.spotify.connected
+        ? React.createElement("span", { style: grow }, src.spotify.user || 'connected')
+        : React.createElement("span", { style: { ...note, flex: 1 } }, lsGet(ADMIN_KEY, false) ? '' : 'Only accounts the app’s owner has added'),
+      src.spotify.connected
+        ? React.createElement("button", { style: link, disabled: !!busy, onClick: disconnectSpotify }, 'disconnect')
+        : React.createElement("button", { style: primary, disabled: !!busy, onClick: connectSpotify }, 'Connect')),
+    msgs.spotify && React.createElement("div", { style: bad }, msgs.spotify));
+
+  const row = a => {
+    const r = (follows || {})[followKey('a', a.name)], s = r && validFollowRec(r) ? r.s : null;
+    const skipped = s === '', where = a.n ? [`${a.n} ${a.n === 1 ? 'show' : 'shows'}`, 'next ' + short(a.next), a.city || fmtRegion(a.r)].filter(Boolean).join(' · ') : '';
+    return React.createElement("div", { key: a.key + '|' + a.name, className: 'listen-row', style: { display: 'flex', alignItems: 'center', gap: '8px', borderTop: '1px solid var(--border2)', padding: '7px 0' } },
+      React.createElement("div", { style: { flex: 1, minWidth: 0, cursor: a.n ? 'pointer' : 'default', opacity: skipped ? 0.45 : 1 }, onClick: a.n ? () => onArtistClick(a.name) : undefined, title: a.n ? 'Open the artist page' : undefined },
+        React.createElement("div", { style: { fontSize: '12px', color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, a.name),
+        where && React.createElement("div", { style: { fontSize: '10px', color: 'var(--text2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, where),
+        React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.4 } }, (a.as ? `as “${a.as}”: ` : '') + listenWhy(a))),
+      React.createElement("button", {
+        style: iconBtn(s === 'f', 'var(--accent)'), 'aria-label': s === 'f' ? 'Following (tap to undo)' : 'Follow',
+        title: s === 'f' ? 'Following. Tap to undo.' : 'Follow', onClick: () => onSetFollow('a', a.name, s === 'f' ? '' : 'f')
+      }, s === 'f' ? '♥' : '♡'),
+      React.createElement("button", {
+        style: { ...iconBtn(false), opacity: skipped ? 0.45 : 1 }, disabled: skipped, 'aria-label': 'Don’t suggest',
+        title: skipped ? 'Won’t be suggested again. ♡ still follows.' : 'Don’t suggest this artist', onClick: () => onSetFollow('a', a.name, '')
+      }, '✕'));
+  };
+
+  const empty = tab === 'later' ? 'Nobody here: everyone you play a lot either has a show listed or is already sorted.'
+    : 'No new suggestions. Artists you already follow, set to not following, or dismissed are left out.';
+  return React.createElement("div", { style: S.modal, onClick: onClose },
+    React.createElement("div", { style: { ...S.modalInner, height: '92vh', maxHeight: '92vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', paddingBottom: 0 }, onClick: e => e.stopPropagation() },
+      React.createElement("div", { style: { flexShrink: 0 } },
+        React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
+          React.createElement("div", { style: S.modalTitle }, "FROM YOUR LISTENING"),
+          React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose, 'aria-label': 'Close' }, "×")),
+        !email && React.createElement("div", { style: { ...note, marginTop: '8px' } },
+          React.createElement("div", { style: { marginBottom: '8px' } }, 'Sign in with Google first, so your Last.fm or Spotify connection works on all your devices.'),
+          React.createElement("button", { style: primary, onClick: onSignIn }, 'Sign in with Google')),
+        email && !src && !msgs.all && React.createElement("div", { style: { ...note, marginTop: '8px' } }, 'Loading…'),
+        msgs.all && React.createElement("div", { style: bad }, msgs.all),
+        src && !lastfmRow && !spotifyRow && React.createElement("div", { style: { ...note, marginTop: '8px' } }, 'Not set up yet: the server has no Last.fm or Spotify key.'),
+        React.createElement("div", { style: { marginTop: '8px' } }, lastfmRow, spotifyRow),
+        src && !has && !busy && React.createElement("div", { style: { ...note, marginTop: '6px' } },
+          'Add either one to see which artists you play have shows coming up. Your history stays in this browser, and nobody is followed until you tap ♡.'),
+        email && (busy || has) && React.createElement("div", { style: { ...note, display: 'flex', justifyContent: 'space-between', alignItems: 'center', minHeight: '24px' }, role: 'status' },
+          busy || `Updated ${usageAgo(Math.min(...[hist.lf, hist.sp].filter(Boolean).map(x => x.at)), Date.now())}`,
+          !busy && src && React.createElement("button", { style: link, onClick: () => load(src, true).catch(() => {}) }, 'refresh')),
+        has && React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', margin: '6px 0 8px' } },
+          React.createElement("div", { style: S.sectionToggle },
+            React.createElement("button", { style: S.sectionBtn(tab === 'soon'), onClick: () => setTab('soon') }, `PLAYING HERE (${lists.soon.length})`),
+            React.createElement("button", { style: { ...S.sectionBtn(tab === 'later'), borderRight: 'none' }, onClick: () => setTab('later') }, `NO SHOWS YET (${lists.later.length})`)),
+          tab === 'soon' && lists.soon.length > 1 && React.createElement("button", { style: link, onClick: () => setSort(sort === 'most' ? 'next' : 'most') },
+            sort === 'most' ? 'sort: best match' : 'sort: soonest')),
+        has && tab === 'later' && React.createElement("div", { style: { ...note, marginBottom: '6px' } }, 'Follow them now and their shows are marked ♥ when one is listed.')),
+      React.createElement("div", { style: { flex: 1, overflowY: 'auto', WebkitOverflowScrolling: 'touch', paddingBottom: 'calc(16px + var(--safe-bottom))' } },
+        has && shown.map(row),
+        has && !busy && !shown.length && React.createElement("div", { style: { ...note, padding: '12px 0' } }, empty))));
 }
 
 // ── MusicBrainz tag picker (v19.34, MBTAG block helpers) ─────────
@@ -5694,6 +6072,7 @@ function App() {
   const [follows, setFollows] = useState(() => lsGet(FOLLOWS_KEY, {}));
   const [showFollows, setShowFollows] = useState(false);
   const [showBrowse, setShowBrowse] = useState(false);
+  const [showListen, setShowListen] = useState(() => !!LISTEN_RESULT);   // back from the Spotify sign-in
   const [showUsers, setShowUsers] = useState(false);
   // v19.7: newSince is this visit's baseline (fixed for the visit so highlights
   // don't vanish as you look); the stored marker advances when the app is hidden.
@@ -6901,6 +7280,12 @@ function App() {
       onVenueClick: name => { setPanelHistory([]); setArtistPanel(null); setVenuePanel(name); },
       onClose: () => setShowBrowse(false),
     }),
+    showListen && React.createElement(ListenModal, {
+      events: allEvents, artistLinks: shownArtistLinks, follows, onSetFollow: changeFollow,
+      covered: anyPanelOpen, driveUser, onSignIn: signInWithGoogle,
+      onArtistClick: name => { setPanelHistory([]); setVenuePanel(null); setArtistPanel({ name }); },
+      onClose: () => setShowListen(false),
+    }),
     artistPanel && React.createElement(ArtistPanel, {
       artistName: artistPanel.name, events: allEvents, artistLinks: shownArtistLinks,
       isOwner: !!(driveUser && lsGet(ADMIN_KEY, false)), linkFixes, onSetLinkFix: changeLinkFix,
@@ -6956,6 +7341,7 @@ function App() {
       onArtistClick: name => { setShowFollows(false); setArtistPanel({ name }); },
       onVenueClick: name => { setShowFollows(false); setVenuePanel(name); },
       onBrowse: () => { setShowFollows(false); setShowBrowse(true); },
+      onListen: () => { setShowFollows(false); setShowListen(true); },
       onClose: () => setShowFollows(false),
     }),
     sharedId && React.createElement(SharedShowModal, {
