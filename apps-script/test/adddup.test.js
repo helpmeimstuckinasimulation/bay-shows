@@ -16,6 +16,7 @@ function server({ lock = true, broken = false } = {}) {
   const sheet = {
     getDataRange: () => ({ getValues: () => rows.map(r => r.slice()) }),
     appendRow: r => { if (broken) throw new Error('sheet down'); rows.push(plain(r)); },
+    getRange: (r, c) => ({ setValue: v => { rows[r - 1][c - 1] = v; } }),
     getParent: () => ({ getSpreadsheetTimeZone: () => 'America/Los_Angeles' }),
   };
   ctx.DriveApp = { getFolderById: () => ({ getFilesByName: () => ({ hasNext: () => true, next: () => ({ getId: () => 'id' }) }) }) };

@@ -27,10 +27,11 @@ test('film, karaoke and non-music shows go to Bay Other', () => {
   assert.equal(type(['Freakyoke'], 'Thee Stork Club'), 'karaoke');
   assert.equal(type(['LARRY-OKE!!'], "Smiley's Schooner Saloon"), 'karaoke');
   for (const acts of [
-    ["Graham Lustig's The Nutcracker"], ['Oakland Ballet'], ['Disney On Ice presents Jump In!', 'Disney On Ice'],
+    ['Disney On Ice presents Jump In!', 'Disney On Ice'],
     ['Stars on Ice - U.S.'], ['Phoenix Pro Wrestling'], ["RuPaul's Drag Race Werq the World Tour"],
     ['Magic Of Lights: Gloey Adventure Pack'], ['Punk Yoga'],
   ]) assert.equal(type(acts), 'other', acts.join('; '));
+  for (const acts of [["Graham Lustig's The Nutcracker"], ['Oakland Ballet']]) assert.equal(type(acts), 'dance', acts[0]);
 });
 
 test('live bills stay on Bay Shows', () => {
@@ -46,15 +47,15 @@ test('live bills stay on Bay Shows', () => {
 
 test('ticket seller category decides first', () => {
   assert.equal(type(['Dropout Improv'], 'The Masonic', { _tmSeg: 'Arts & Theatre', _tmGenre: 'Comedy' }), 'comedy');
-  assert.equal(type(['Swan Lake'], 'War Memorial', { _tmSeg: 'Arts & Theatre', _tmGenre: 'Dance' }), 'other');
-  assert.equal(type(['Hamilton'], 'Orpheum', { _tmSeg: 'Arts & Theatre', _tmGenre: 'Theatre' }), 'other');
+  assert.equal(type(['Swan Lake'], 'War Memorial', { _tmSeg: 'Arts & Theatre', _tmGenre: 'Dance' }), 'dance');
+  assert.equal(type(['Hamilton'], 'Orpheum', { _tmSeg: 'Arts & Theatre', _tmGenre: 'Theatre' }), 'theater');
   assert.equal(type(['Paw Patrol Live'], 'SAP Center', { _tmSeg: 'Miscellaneous', _tmGenre: 'Family' }), 'other');
   assert.equal(type(['Some Movie'], 'Castro Theatre', { _tmSeg: 'Film', _tmGenre: 'Drama' }), 'film');
   // TM puts symphonies and opera under Arts & Theatre: still live music.
   assert.equal(type(['SF Symphony'], 'Davies', { _tmSeg: 'Arts & Theatre', _tmGenre: 'Classical' }), 'live');
   assert.equal(type(['Carmen'], 'Opera House', { _tmSeg: 'Arts & Theatre', _tmGenre: 'Opera' }), 'live');
   assert.equal(type(['Big Band'], 'Arena', { _tmSeg: 'Music', _tmGenre: 'Rock' }), 'live');
-  assert.equal(type(['Wicked'], 'Golden Gate', { _sgType: 'theater' }), 'other');
+  assert.equal(type(['Wicked'], 'Golden Gate', { _sgType: 'theater' }), 'theater');
   assert.equal(type(['A Band'], 'Golden Gate', { _sgType: 'concert' }), 'live');
 });
 

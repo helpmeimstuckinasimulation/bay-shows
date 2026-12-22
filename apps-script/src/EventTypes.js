@@ -1,6 +1,6 @@
 // ── Non-live-music screen (v2.58) ────────────────────────────────────────────
 // Which tab a show lands on comes from its event type (et): 'dj' goes to Bay
-// Club, comedy/film/sports/karaoke/happy_hour/other go to Bay Other, 'live'
+// Club, comedy/theater/dance/film/sports/karaoke/happy_hour/other go to Bay Other, 'live'
 // stays on Bay Shows. Venue scrapers (Kilowatt, Stork Club, Paramount, Castro,
 // Eventim, arenas) put DJ nights, ballet, film screenings and ice shows on Bay
 // Shows because inferEventType only knew a few title words. The 2026-12-20
@@ -17,7 +17,8 @@
 var NON_MUSIC_TITLE_RES_ = [
   // [type, regex]
   ['film',  /\b(?:16|35|70)\s?mm\b/i],
-  ['other', /\bnutcracker\b|\bballet\b|\bon ice\b|\bwrestling\b|\bdrag race\b|\bmagic of lights\b|\bcirque du soleil\b|\byoga\b|\bpodcast\b|\bin conversation\b/i],
+  ['dance', /\bnutcracker\b|\bballet\b/i],
+  ['other', /\bon ice\b|\bwrestling\b|\bdrag race\b|\bmagic of lights\b|\bcirque du soleil\b|\byoga\b|\bpodcast\b|\bin conversation\b/i],
 ];
 
 // A club night named for what's played: "Latin Night", "Darkwave Party",
@@ -53,7 +54,9 @@ function sellerEventType_(ev) {
     if (genre === 'comedy') return 'comedy';
     // TM files symphonies, opera and some concerts under Arts & Theatre.
     if (!genre || /classical|opera|music|undefined/.test(genre)) return null;
-    return 'other';   // Theatre, Dance, Children's Theatre, Magic, Circus, Spectacular...
+    if (genre === 'dance') return 'dance';
+    if (/theat(?:re|er)/.test(genre)) return 'theater';
+    return 'other';   // Magic, Circus, Spectacular...
   }
   if (seg === 'miscellaneous') {
     if (!genre || /festival|music|undefined/.test(genre)) return null;
@@ -62,8 +65,9 @@ function sellerEventType_(ev) {
   var sg = String(ev._sgType || '').toLowerCase();
   if (sg === 'comedy') return 'comedy';
   if (sg === 'film') return 'film';
-  if (sg === 'theater' || sg === 'family' || sg === 'broadway_tickets_national' ||
-      sg === 'cirque_du_soleil' || sg === 'dance_performance_tour') return 'other';
+  if (sg === 'theater' || sg === 'broadway_tickets_national') return 'theater';
+  if (sg === 'dance_performance_tour') return 'dance';
+  if (sg === 'family' || sg === 'cirque_du_soleil') return 'other';
   return null;
 }
 
