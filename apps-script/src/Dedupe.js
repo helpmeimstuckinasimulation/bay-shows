@@ -135,3 +135,33 @@ function dedupeFind(index, ev) {
   for (var i = 0; i < list.length; i++) if (list[i] !== ev && dedupeSameShow(list[i], ev)) return list[i];
   return null;
 }
+
+// ─── Same-time rule: 19hz vs a venue's own listing (v2.65) ─────────────────────
+// The one part of "same venue, same time, no shared names" that the shadow log
+// (DedupeShadow.js, 2026-12-07 to 12-21) showed is safe: a 19hz one-off and a
+// listing from a venue source (TM, SG, Eventbrite, DICE, Eventim, venue sites) at
+// the same dedupe venue key with exactly the same start time. 24 of 24 such pairs
+// were the same night (19hz lists the lineup, the venue lists the party name).
+// Not applied to: The List, 19hz weekly placeholders, two venue-source listings,
+// untimed listings, or a gap of any size (Public Works' two rooms 30 min apart).
+// Only when exactly one 19hz listing fits, and each 19hz listing takes at most one
+// venue listing this way, so two rooms at 9 PM can't both fold into one.
+// Off with Script Property DEDUPE_SAME_TIME_OFF = 1.
+function dedupeSameTimeOn_() {
+  try { return !PropertiesService.getScriptProperties().getProperty('DEDUPE_SAME_TIME_OFF'); }
+  catch (e) { return true; }
+}
+
+// used: Set of 19hz listings already matched this way in this merge.
+function dedupeFindSameTime19hz_(hzIndex, ev, used) {
+  var info = dedupeInfo(ev);
+  if (!info.vk || DEDUPE_NO_VENUE[info.vk]) return null;
+  var t = dedupeStartMins(ev);
+  if (t === null) return null;
+  var hits = (hzIndex[ev.date + '|' + info.vk] || []).filter(function(h) {
+    return h !== ev && !h._recurring && dedupeStartMins(h) === t;
+  });
+  if (hits.length !== 1 || used.has(hits[0])) return null;
+  used.add(hits[0]);
+  return hits[0];
+}

@@ -32,13 +32,13 @@ test('logs a cross-source pair at the same venue and time with no shared names, 
   const { merged, outs } = build(g,
     [],
     [hz('Holiday Rave w/ DJ Foo @ The Midway (San Francisco)', '9:00pm')],
-    [ven('Midway', ['Winter Wonderland Party'], '9pm', { lk: 'https://tm/x' })]);
+    [ven('Midway', ['Winter Wonderland Party'], '9:30pm', { lk: 'https://tm/x' })]);   // exact same time merges since v2.65
   assert.equal(merged.length, 2, 'both listings stay in the feed');
   const pairs = plain(g.dedupeShadowPairs_(merged, outs, TODAY));
   assert.equal(pairs.length, 1);
   const p = pairs[0];
   assert.equal(p.date, D);
-  assert.equal(p.gap, 0);
+  assert.equal(p.gap, 30);
   assert.deepEqual([p.a.src, p.b.src].sort(), ['19hz', 'ticketmaster']);
   assert.ok(p.key.startsWith(D + '|midway|'));
   assert.ok([p.a.lk, p.b.lk].includes('https://tm/x'));

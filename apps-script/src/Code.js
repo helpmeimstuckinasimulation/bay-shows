@@ -1,6 +1,16 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.65 (same-time duplicates, from the shadow trial):
+ *   - A venue-source listing (TM, SG, Eventbrite, DICE, Eventim, venue sites) now
+ *     merges into a 19hz one-off at the same venue with exactly the same start
+ *     time even when they share no act name (19hz lists the lineup, the venue the
+ *     party name). 24 of 24 such pairs in the 2-week shadow log were the same
+ *     show. Only when one 19hz listing fits; each takes at most one venue listing.
+ *     Same aka / ticket link / first-seen carry as other merges. Off with Script
+ *     Property DEDUPE_SAME_TIME_OFF = 1. The shadow log keeps running for the
+ *     other cases (The List, same source, 19hz weekly, near times).
+ *
  * CHANGES IN v2.64 (MusicBrainz links from Fix links):
  *   - A MusicBrainz link set in the app's Fix links re-points the artist's MB
  *     cache entry on the next backfill (tags, genre, url-rels from that MB
@@ -389,7 +399,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.64';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.65';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1634,7 +1644,7 @@ function mergeEvents(rlRaw,hzRaw,today,meta,allVenueRaw,communityRaw,fsStamp){
   const rlIndex={},rlNorm={};
   rlRaw.forEach(function(ev){rlIndex[ev.date+'|'+venueSlug(ev.venue)]=ev;dedupeIndexAdd(rlNorm,ev);updateMeta(meta,metaKey('rl',ev),ev,today,fsStamp);});
   const out=rlRaw.slice();
-  var dropped=[],stats={hzNorm:0,hzRec:0,venueNew:0,rlWholeVenue:0};
+  var dropped=[],stats={hzNorm:0,hzRec:0,venueNew:0,rlWholeVenue:0,sameTime:0},sameTimeOn=dedupeSameTimeOn_(),sameTimeUsed=new Set();
   // keep: the listing that stays; dup: its second copy; isNew: true when the
   // pre-v2.36 rules would have kept dup (it had an id clients may hold).
   function absorb(keep,dup,isNew){if(!keep.lk&&dup.lk)keep.lk=dup.lk;if(ticketRawSoldOut_(dup))keep._soCopy=true;dropped.push({keep:keep,dup:dup,isNew:isNew});}
@@ -1670,6 +1680,7 @@ function mergeEvents(rlRaw,hzRaw,today,meta,allVenueRaw,communityRaw,fsStamp){
     if(rlSame){stats.rlWholeVenue++;return;}   // pre-v2.36 rule, unchanged: The List lists this venue tonight
     var h=hzIndex[key],isNew=false;
     if(!h){h=dedupeFind(hzNorm,ev);isNew=!!h;}
+    if(!h&&sameTimeOn){h=dedupeFindSameTime19hz_(hzNorm,ev,sameTimeUsed);if(h){isNew=true;stats.sameTime++;}}   // v2.65
     if(h){hzDupes++;absorb(h,ev,isNew&&!venueIndex[key]);return;}
     var v=venueIndex[key];
     if(!v){v=dedupeFind(venueNorm,ev);isNew=!!v;}
@@ -1705,7 +1716,7 @@ function mergeEvents(rlRaw,hzRaw,today,meta,allVenueRaw,communityRaw,fsStamp){
   stats.venueNew=newDrops.length-stats.hzNorm-stats.hzRec;
   Logger.log('mergeEvents: v2.36 matching dropped '+newDrops.length+' more copies ('+stats.hzNorm+' 19hz vs The List, '+
              stats.hzRec+' 19hz recurring, '+stats.venueNew+' venue sources); '+akaCount+' old ids passed on as aka; '+
-             stats.rlWholeVenue+' venue-source listings dropped by the whole-venue rule for The List');
+             stats.rlWholeVenue+' venue-source listings dropped by the whole-venue rule for The List; '+stats.sameTime+' venue listings merged into a 19hz listing at the same time (v2.65)');
   return out;
 }
 
