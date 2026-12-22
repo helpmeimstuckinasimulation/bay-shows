@@ -39,9 +39,11 @@ function boot({ stored = null, systemLight = false, blocked = false } = {}) {
   };
 }
 
-test('dark until a choice is made, even on a light system; bad values are dark', () => {
-  assert.equal(boot({ systemLight: true }).shown(), 'dark');
-  assert.equal(boot({ stored: 'purple', systemLight: true }).shown(), 'dark');
+test('follows the system until a choice is made; bad values do too', () => {
+  assert.equal(boot({ systemLight: true }).shown(), 'light');
+  assert.equal(boot({ systemLight: false }).shown(), 'dark');
+  assert.equal(boot({ stored: 'purple', systemLight: true }).shown(), 'light');
+  assert.equal(boot({ stored: 'dark', systemLight: true }).shown(), 'dark', 'a saved choice stays');
 });
 
 test('Match system follows the system, at load and while open', () => {
@@ -65,10 +67,10 @@ test('Light and Dark ignore the system, are saved, and reach other tabs', () => 
 
 test('with storage blocked the choice still works for the visit', () => {
   const t = boot({ blocked: true, systemLight: true });
-  assert.equal(t.shown(), 'dark');
-  t.set('system');
   assert.equal(t.shown(), 'light');
-  t.system(false);
+  t.set('dark');
+  assert.equal(t.shown(), 'dark');
+  t.system(false); t.system(true);
   assert.equal(t.shown(), 'dark');
 });
 
@@ -118,4 +120,12 @@ test('no fixed genre-style color is used as text without ink()', () => {
 
 test('the map has a light base map', () => {
   assert.match(HTML, /const MAP_STYLE_LIGHT_URL = 'https:\/\/tiles\.openfreemap\.org\/styles\/positron'/);
+});
+
+test('iOS top edge: no status-bar tag, and a solid fixed bar iOS can sample', () => {
+  assert.ok(!/<meta name="apple-mobile-web-app-status-bar-style"/.test(HTML));
+  const css = HTML.match(/\.edge-top \{([^}]*)\}/)[1];
+  assert.match(css, /position: fixed; top: 0; left: 0; right: 0;/);
+  assert.ok(parseInt(css.match(/height: (\d+)px/)[1], 10) > 4);
+  assert.match(css, /background: var\(--bg\)/);
 });
