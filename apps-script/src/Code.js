@@ -1,6 +1,13 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.72 (two kinds of "hardcore"):
+ *   - 19hz's bare "hardcore" tag means rave hardcore, but the taxonomy files the
+ *     word under Punk/HC, so raves were labeled and filtered as punk shows. It now
+ *     becomes "hard dance" (Electronic); punk keeps "hardcore". The show's other
+ *     tags, then the acts' own genres, decide. splitHardcoreTags_
+ *     (ArtistLookup.js). Artists tagged gabber, hardstyle etc. likewise.
+ *
  * CHANGES IN v2.71 (event type set in the app):
  *   - The app's edit and add forms (PWA v19.68) send et. It goes in a new last
  *     column of bay_shows_user_changes (the header is added on the first write) and
@@ -440,7 +447,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.70';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.72';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -2075,6 +2082,12 @@ var finalPrice = priceRef.value || price;
   if(ev._ebIsDJ&&!dedupedTags.length)dedupedTags.push('club');
   if(ev._sfjazzGenres&&ev._sfjazzGenres.length)ev._sfjazzGenres.forEach(function(g){if(dedupedTags.indexOf(g)===-1)dedupedTags.push(g);});
   if(ev._ebParenTags&&ev._ebParenTags.length)ev._ebParenTags.forEach(function(t){if(dedupedTags.indexOf(t)===-1)dedupedTags.push(t);});
+  // v2.72: 19hz's "hardcore" is the rave kind; punk keeps the word.
+  if(dedupedTags.some(isBareHardcore_)){
+    var hcTx=taxonomy||SG2G;
+    var hcTags=splitHardcoreTags_(dedupedTags,isHz||!!ev._hzTags,billGenresFromArtists_(artists,mbCache||{},overrides||{},hcTx,null),hcTx);
+    dedupedTags.splice.apply(dedupedTags,[0,dedupedTags.length].concat(hcTags));
+  }
   var finalG=inferGenres(dedupedTags,venue,artists,mbCache||{},venueRegistry||{},overrides||{},taxonomy||SG2G);
   // v2.54: subgenre from the act that gave the show its genre, not any act.
   var mbSubgenre=null;
@@ -2563,7 +2576,7 @@ function mbSearchCandidates_(queryStr){var r=mbFetchJson_(MB_SEARCH_BASE+encodeU
 function tagsToGenre(tags){return _tagsToGenreWithMap(tags,SG2G);}
 function tagsToGenreWithTaxonomy(tags,tx){return _tagsToGenreWithMap(tags,tx||SG2G);}
 // v2.50: per-tag bucket via tagToBucket_ (whole words, ArtistLookup.js).
-function _tagsToGenreWithMap(tags,txMap){if(!tags||!tags.length)return null;if(!txMap)txMap=SG2G;var bucketVotes={},bucketBestTag={};tags.forEach(function(tag){var t=tagName(tag);if(!t)return;var weight=(tagCount(tag)||0)+1;var bucket=tagToBucket_(t,txMap);if(bucket){bucketVotes[bucket]=(bucketVotes[bucket]||0)+weight;bucketBestTag[bucket]=Math.max(bucketBestTag[bucket]||0,tagCount(tag)||0);}});if(!Object.keys(bucketVotes).length)return null;var winner=null,bestVotes=0,bestSingle=-1;Object.keys(bucketVotes).forEach(function(b){var v=bucketVotes[b],s=bucketBestTag[b]||0;if(v>bestVotes||(v===bestVotes&&s>bestSingle)){winner=b;bestVotes=v;bestSingle=s;}});return winner;}
+function _tagsToGenreWithMap(tags,txMap){if(!tags||!tags.length)return null;if(!txMap)txMap=SG2G;var bucketVotes={},bucketBestTag={};var rave=raveHardcoreArtist_(tags);tags.forEach(function(tag){var t=tagName(tag);if(!t)return;if(rave&&isBareHardcore_(t))t=RAVE_HARDCORE_LABEL_;var weight=(tagCount(tag)||0)+1;var bucket=tagToBucket_(t,txMap);if(bucket){bucketVotes[bucket]=(bucketVotes[bucket]||0)+weight;bucketBestTag[bucket]=Math.max(bucketBestTag[bucket]||0,tagCount(tag)||0);}});if(!Object.keys(bucketVotes).length)return null;var winner=null,bestVotes=0,bestSingle=-1;Object.keys(bucketVotes).forEach(function(b){var v=bucketVotes[b],s=bucketBestTag[b]||0;if(v>bestVotes||(v===bestVotes&&s>bestSingle)){winner=b;bestVotes=v;bestSingle=s;}});return winner;}
 function tagName(tag){if(!tag)return'';return(typeof tag==='object'?(tag.name||''):String(tag)).toLowerCase().trim();}
 function tagCount(tag){if(!tag)return 0;return typeof tag==='object'?(tag.count||0):0;}
 function offsetDate(days){const d=new Date();d.setDate(d.getDate()+days);return formatLocalDate(d);}

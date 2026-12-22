@@ -510,6 +510,51 @@ function tagToBucket_(tag, tx) {
   return out;
 }
 
+// ── Two kinds of "hardcore" (v2.72) ──────────────────────────────────────────
+// 19hz is an electronic calendar: its bare "hardcore" tag means the rave kind
+// (gabber, happy hardcore), but the taxonomy files "hardcore" under Punk/HC, so
+// raves came out as punk shows. Darin (2026-12-22): punk keeps "hardcore", the
+// electronic kind gets another name. "hard dance" is 19hz's own umbrella tag for
+// it and is already mapped to Electronic.
+var RAVE_HARDCORE_LABEL_ = 'hard dance';
+var ELECTRONIC_BUCKETS_ = { 'Electronic': 1, 'House': 1, 'Techno': 1, 'Trance': 1, 'Bass Music': 1,
+  'Club/Global': 1, 'Electronic/Synth': 1, 'Pop/EDM': 1, 'Hard Dance': 1 };
+var PUNK_METAL_BUCKETS_ = { 'Punk/HC': 1, 'Metal': 1 };
+// Tags only the rave kind goes with. An artist's own tags need one of these: a
+// band like Enter Shikari carries both "hardcore" and plain "electronic".
+var RAVE_TAG_RE_ = /\b(gabber|gabba|speedcore|extratone|frenchcore|uptempo|hardstyle|hard dance|hard bounce|happy hardcore|uk hardcore|hardcore techno|industrial hardcore)\b/;
+
+function isBareHardcore_(tag) { return genreTagNorm_(tag) === 'hardcore'; }
+
+// A show's source tags, with a rave "hardcore" renamed. The other tags decide by
+// majority (a tie stays punk). With nothing to go on, a 19hz tag is the rave kind
+// unless the acts' own genres are punk or metal; any other source's is punk.
+function splitHardcoreTags_(tags, from19hz, billGenres, tx) {
+  if (!(tags || []).some(isBareHardcore_)) return tags;
+  var elec = 0, punk = 0;
+  tags.forEach(function(t) {
+    if (isBareHardcore_(t)) return;
+    var b = tagToBucket_(t, tx);
+    if (ELECTRONIC_BUCKETS_[b]) elec++;
+    else if (PUNK_METAL_BUCKETS_[b]) punk++;
+  });
+  var rave = elec || punk ? elec > punk
+    : !!from19hz && !(billGenres || []).some(function(g) { return PUNK_METAL_BUCKETS_[g]; });
+  if (!rave) return tags;
+  var out = [], has = false;
+  tags.forEach(function(t) {
+    var x = isBareHardcore_(t) ? RAVE_HARDCORE_LABEL_ : t;
+    if (genreTagNorm_(x) === RAVE_HARDCORE_LABEL_) { if (has) return; has = true; }
+    out.push(x);
+  });
+  return out;
+}
+
+// The same for an artist's looked-up tags (a gabber DJ is not Punk/HC).
+function raveHardcoreArtist_(tags) {
+  return (tags || []).some(function(t) { return RAVE_TAG_RE_.test(genreTagNorm_(tagName(t))); });
+}
+
 // An artist's own genre: override sheet first, then its cached lookup tags.
 function artistOwnGenre_(name, mbCache, overrides, tx) {
   var key = artistCacheKey(name);
