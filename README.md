@@ -163,6 +163,8 @@ account. Spotify's own related-artists API is closed to apps registered since
 (`apps-script/src/Similar.js`) looks up each listed artist that has a trusted MusicBrainz
 id and pushes `{names, sim: {artist: [[close], [wider]]}}` to `/feed?part=similar`; the
 matching happens in the browser. One close match lists an artist, wider ones need two.
+The lists cover the tab they were opened from (PWA v19.72): Shows, Club, or both from
+Events and Other; a menu switches.
 
 Setup, in the Worker's
 *Settings ▸ Variables and Secrets*, as secrets: `SPOTIFY_CLIENT_ID`,

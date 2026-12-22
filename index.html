@@ -167,7 +167,14 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.71
+// BAY SHOWS PWA  v19.72
+//
+// Changes vs v19.71:
+//   - Suggestions opens on the current tab's artists: from Shows, no one whose
+//     only upcoming dates are on Club, and the reverse; Events and Other show
+//     both. Counts and next dates are the tab's. A menu in the list switches.
+//     "Only shows with: suggested" picks its artists per tab the same way.
+//     listenPageSuggestions / listenRows, similar.test.js.
 //
 // Changes vs v19.70: with "Only shows with" on, the header says how many more shows
 //   match on the other tabs ("Also in CLUB 12", tap to go), as a search does. DJ
@@ -599,7 +606,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.71';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.72';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1832,6 +1839,18 @@ function listenSuggestions(hist, rows, linksOf, follows, clicks) {
   held.push(...rest.filter(a => listenHeld(a, LISTEN_MIN_PLAYS_LATER)));
   return { soon: soon.sort(best), later, held: held.sort((x, y) => (x.key < y.key ? -1 : 1)) };
 }
+// The same lists for one tab (v19.72): pageRows are the artists with a show on
+// it, with that tab's counts and dates. "No shows yet" still means none on any
+// tab, so an artist who only plays clubs isn't called showless on Shows.
+function listenPageSuggestions(hist, pageRows, allRows, linksOf, follows, clicks) {
+  const page = listenSuggestions(hist, pageRows, linksOf, follows, clicks);
+  if (pageRows === allRows) return page;
+  const all = listenSuggestions(hist, allRows, linksOf, follows, clicks);
+  return { soon: page.soon, later: all.later, held: page.held.filter(a => a.n).concat(all.held.filter(a => !a.n)) };
+}
+// Which tab's artists to suggest when opened from `page`. Other has no music, so
+// it and Events get everyone.
+const listenScope = page => (page === 'shows' || page === 'club' ? page : 'events');
 // Listed artists the person doesn't play yet, but that ListenBrainz users play
 // alongside ones they play or follow (v19.54).
 //   similar  the Worker's /feed?part=similar (apps-script/src/Similar.js):
@@ -4680,10 +4699,14 @@ const readListenSources = async (email, status, force, on) => {
     catch (e) { on.say('lb', listenErrorText(e.message, e.cause)); }
   } else if (!user && cur.lb) on.save({ lb: undefined });
 };
-// The listed artists suggestions are picked from.
-const listenRows = (events, today) => directoryRows((events || []).filter(e => !OTHER_ET_TYPES.has(e.et)), 'a', { today, isPast: hasEnded });
+// The listed artists suggestions are picked from: those with a show on the tab
+// (scope 'shows' or 'club'), or on either ('events').
+const listenRows = (events, today, scope, showDJ) => directoryRows((events || []).filter(e => !OTHER_ET_TYPES.has(e.et)), 'a', {
+  today, isPast: hasEnded, pageOk: scope === 'events' ? null : e => eventOnPage(e, scope, showDJ, OTHER_ET_TYPES),
+});
 
-function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick, onClose, covered, driveUser, onSignIn }) {
+function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick, onClose, covered, driveUser, onSignIn, activePage, showDJ }) {
+  const [scope, setScope] = useState(() => listenScope(activePage));
   const email = (driveUser && driveUser.email) || '';
   const [src, setSrc] = useState(null);       // Worker status, null until it answers
   const [hist, setHist] = useState(() => listenHistoryFor(lsGet(LISTEN_KEY, null), email));
@@ -4765,9 +4788,10 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
   };
 
   const today = todayStr();
-  const rows = useMemo(() => listenRows(events, today), [events, today]);
+  const allRows = useMemo(() => listenRows(events, today, 'events'), [events, today]);
+  const rows = useMemo(() => (scope === 'events' ? allRows : listenRows(events, today, scope, showDJ)), [events, today, scope, showDJ, allRows]);
   const chosen = useMemo(() => listenFollows(base, follows), [base, follows]);
-  const lists = useMemo(() => listenSuggestions(hist, rows, n => (artistLinks || {})[linkFixKey(n)], chosen, lsGet(CLICKS_KEY, {})), [hist, rows, artistLinks, chosen]);
+  const lists = useMemo(() => listenPageSuggestions(hist, rows, allRows, n => (artistLinks || {})[linkFixKey(n)], chosen, lsGet(CLICKS_KEY, {})), [hist, rows, allRows, artistLinks, chosen]);
   const alike = useMemo(() => similarSuggestions(similar, linkFixKey, hist, rows, n => (artistLinks || {})[linkFixKey(n)], chosen, lsGet(CLICKS_KEY, {})), [similar, hist, rows, artistLinks, chosen]);
   const has = !!(hist.lb || hist.sp);
   // Without a listening history only the similar list has anything to go on.
@@ -4837,9 +4861,10 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
     ? (simFailed ? 'Could not load the similar artists. Check your connection and try again.'
       : !similar ? 'Loading…'
       : !seeded ? 'Follow a few artists (♡ on an artist page) and this lists upcoming shows by similar ones.'
+      : scope !== 'events' ? `Nobody here on the ${scope === 'club' ? 'Club' : 'Shows'} tab. Pick “Shows + Club” above to look at both.`
       : 'Nobody here yet. The more artists you follow or play, the more this can find.')
     : view === 'later' ? 'Nobody here: everyone you play a lot either has a show listed or is already sorted.'
-    : 'No new suggestions. Artists you already follow, set to not following, or dismissed are left out.';
+    : `No new suggestions${scope === 'events' ? '' : ` on the ${scope === 'club' ? 'Club' : 'Shows'} tab`}. Artists you already follow, set to not following, or dismissed are left out.`;
   return React.createElement("div", { style: S.modal, onClick: onClose },
     React.createElement("div", { style: { ...S.modalInner, height: 'calc(var(--app-h) * 0.92)', maxHeight: 'calc(var(--app-h) * 0.92)', display: 'flex', flexDirection: 'column', overflow: 'hidden', paddingBottom: 0 }, onClick: e => e.stopPropagation() },
       React.createElement("div", { style: { flexShrink: 0 } },
@@ -4862,8 +4887,11 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
             has && React.createElement("button", { style: S.sectionBtn(view === 'soon'), onClick: () => setTab('soon') }, `YOU PLAY (${lists.soon.length})`),
             React.createElement("button", { style: { ...S.sectionBtn(view === 'similar'), ...(has ? null : { borderRight: 'none' }) }, onClick: () => setTab('similar') }, `SIMILAR (${similar ? alike.length : '…'})`),
             has && React.createElement("button", { style: { ...S.sectionBtn(view === 'later'), borderRight: 'none' }, onClick: () => setTab('later') }, `NO SHOWS YET (${lists.later.length})`)),
-          view !== 'later' && list.length > 1 && React.createElement("button", { style: link, onClick: () => setSort(sort === 'most' ? 'next' : 'most') },
-            sort === 'most' ? 'sort: best match' : 'sort: soonest')),
+          view !== 'later' && React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '12px', flex: 1, justifyContent: 'space-between' } },
+            React.createElement("select", { style: { ...S.input, width: 'auto', fontSize: '16px', padding: '2px 4px' }, value: scope, onChange: e => setScope(e.target.value), 'aria-label': 'Which tab' },
+              ['shows', 'club', 'events'].map(p => React.createElement("option", { key: p, value: p }, { shows: 'Shows', club: 'Club', events: 'Shows + Club' }[p]))),
+            list.length > 1 && React.createElement("button", { style: link, onClick: () => setSort(sort === 'most' ? 'next' : 'most') },
+              sort === 'most' ? 'sort: best match' : 'sort: soonest'))),
         view === 'similar' && alike.length > 0 && React.createElement("div", { style: { ...note, marginBottom: '6px' } }, 'Upcoming shows by artists that ListenBrainz users play alongside yours. No Spotify recommendations involved.'),
         has && tab === 'later' && React.createElement("div", { style: { ...note, marginBottom: '6px' } }, 'Follow them now and their shows are marked ♥ when one is listed.')),
       React.createElement("div", { style: { flex: 1, overflowY: 'auto', WebkitOverflowScrolling: 'touch', paddingBottom: 'calc(16px + var(--safe-bottom))' } },
@@ -7441,9 +7469,14 @@ function App() {
   }, [wantSuggested, driveUser && driveUser.email, showListen]);
   const suggested = useMemo(() => {
     if (!wantSuggested || !allEvents.length) return null;
-    return suggestedArtists(listenHistoryFor(lsGet(LISTEN_KEY, null), listenEmail), similarList, linkFixKey,
-      listenRows(allEvents, todayStr()), n => shownArtistLinks[linkFixKey(n)], follows, lsGet(CLICKS_KEY, {}));
-  }, [wantSuggested, allEvents, listenEmail, listenTick, showListen, similarList, shownArtistLinks, follows]);
+    // Per tab, like the lists in Suggestions: each tab has its own best 100.
+    const out = new Map();
+    for (const page of ['shows', 'club']) {
+      for (const [k, a] of suggestedArtists(listenHistoryFor(lsGet(LISTEN_KEY, null), listenEmail), similarList, linkFixKey,
+        listenRows(allEvents, todayStr(), page, prefs.showDJ), n => shownArtistLinks[linkFixKey(n)], follows, lsGet(CLICKS_KEY, {}))) if (!out.has(k)) out.set(k, a);
+    }
+    return out;
+  }, [wantSuggested, allEvents, listenEmail, listenTick, showListen, similarList, shownArtistLinks, follows, prefs.showDJ]);
   const pickMatches = useMemo(() => {
     const out = new Map();
     if (picks.length) for (const e of allEvents) {
@@ -8160,7 +8193,7 @@ function App() {
     }),
     showListen && React.createElement(ListenModal, {
       events: allEvents, artistLinks: shownArtistLinks, follows, onSetFollow: changeFollow,
-      covered: anyPanelOpen, driveUser, onSignIn: signInWithGoogle,
+      covered: anyPanelOpen, driveUser, onSignIn: signInWithGoogle, activePage, showDJ: prefs.showDJ,
       onArtistClick: name => { setPanelHistory([]); setVenuePanel(null); setArtistPanel({ name }); },
       onClose: () => setShowListen(false),
     }),
