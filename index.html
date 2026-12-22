@@ -167,7 +167,11 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.62
+// BAY SHOWS PWA  v19.63
+//
+// Changes vs v19.62: in the iPhone Home Screen app, links to other websites open in
+//   Safari itself instead of the in-app browser sheet. Sites with their own iPhone
+//   app (Spotify, Instagram, Ticketmaster...) are left as they were (SAFARI block).
 //
 // Changes vs v19.61: the owner's "Last.fm ↗" button is gone from the artist page
 //   (it often only opened a name search); Last.fm stays a background source.
@@ -547,7 +551,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.62';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.63';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -2021,6 +2025,50 @@ function spotifyLinkProps(url, appOn, coarse) {
   return app ? { href: app } : { href: url, target: '_blank', rel: 'noopener' };
 }
 // SPOTIFY_END
+// SAFARI_BEGIN: open web links in Safari from the iPhone Home Screen app (v19.63; tested by apps-script/test/safari-links.test.js)
+// iOS shows target=_blank links in an in-app browser sheet. x-safari-https://
+// (undocumented by Apple; works on iOS 17+, not 16) hands them to Safari.
+// It also skips the "open in the site's app" step, so sites whose links open an
+// iPhone app are left alone. To send one of them to Safari, drop it from the list.
+const SAFARI_KEEP_HOSTS = [
+  'spotify.com', 'spotify.link', 'music.apple.com', 'itunes.apple.com', 'youtube.com', 'youtu.be', 'soundcloud.com',
+  'instagram.com', 'facebook.com', 'twitter.com', 'x.com', 'tiktok.com',
+  'maps.apple.com', 'maps.google.com', 'maps.app.goo.gl', 'calendar.google.com',
+  'ticketmaster.com', 'livenation.com', 'axs.com', 'dice.fm', 'eventbrite.com', 'seatgeek.com', 'stubhub.com',
+];
+// iPhone/iPad Home Screen app on iOS 17+? An iPad that reports itself as a Mac
+// gives no iOS version, so it keeps the old behavior.
+function safariLinksOn(w) {
+  const nav = (w && w.navigator) || {};
+  const m = /(?:iPhone|iPad|iPod).*? OS (\d+)_/.exec(nav.userAgent || '');
+  return nav.standalone === true && !!m && Number(m[1]) >= 17;
+}
+// https link to another site -> x-safari-https link, else null (leave it alone).
+function safariHref(url, origin) {
+  let u;
+  try { u = new URL(String(url || '')); } catch { return null; }
+  if (u.protocol !== 'https:' || u.origin === origin) return null;
+  const h = u.hostname.replace(/^www\./, '');
+  if (SAFARI_KEEP_HOSTS.some(k => h === k || h.endsWith('.' + k))) return null;
+  if (h === 'google.com' && /^\/maps(\/|$)/.test(u.pathname)) return null;
+  return 'x-safari-' + u.href;
+}
+// Runs before the link's own click handlers, which may stop the event or cancel
+// it (a long press). So only swap the address for this one tap, then put it back.
+function installSafariLinks(w) {
+  if (!safariLinksOn(w)) return false;
+  w.document.addEventListener('click', ev => {
+    const a = ev.target && ev.target.closest && ev.target.closest('a[target="_blank"]');
+    const to = a && safariHref(a.href, w.location.origin);
+    if (!to) return;
+    const href = a.getAttribute('href');
+    a.setAttribute('href', to);
+    a.removeAttribute('target');   // a new tab would be left blank
+    w.setTimeout(() => { a.setAttribute('href', href); a.setAttribute('target', '_blank'); }, 0);
+  }, true);
+  return true;
+}
+// SAFARI_END
 
 // MBTAG_BEGIN: MusicBrainz tag/add/link-seeding/pill tagging on artist pages (v19.32-19.34; tested by apps-script/test/mbtag.test.js)
 const MB_ARTIST_RE = /^https:\/\/musicbrainz\.org\/artist\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i;
@@ -8082,6 +8130,7 @@ function App() {
 }
 
 // ── Bootstrap ─────────────────────────────────────────────────────
+installSafariLinks(window);
 const root = ReactDOM.createRoot(document.getElementById('root'));
 root.render(React.createElement(App, null));
   </script>
