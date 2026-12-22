@@ -167,7 +167,10 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.61
+// BAY SHOWS PWA  v19.62
+//
+// Changes vs v19.61: the owner's "Last.fm ↗" button only shows when the artist
+//   has a Last.fm link (it opened a name search otherwise), like MusicBrainz.
 //
 // Changes vs v19.60 (what a deleted Home Screen icon used to lose):
 //   - Ticket marks, DJ/live marks and your edits/cancellations (Mine) now sync
@@ -544,7 +547,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.61';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.62';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -5120,8 +5123,9 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
           title: 'Vote genre tags onto this artist on MusicBrainz, picked from the app\u2019s genres',
           style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid #ba478f66', color: mbPickerOpen ? '#fff' : ink('#ba478f'), background: mbPickerOpen ? '#ba478f' : 'transparent', cursor: 'pointer' }
         }, mbPickerOpen ? 'Tag genres ▴' : 'Tag genres ▾'),
-        React.createElement("a", {
-          href: mbLinks.lastfm || `https://www.last.fm/search/artists?q=${encodeURIComponent(artistName)}`,
+        // v19.62: like MusicBrainz, no Last.fm button without a Last.fm link.
+        mbLinks.lastfm && React.createElement("a", {
+          href: mbLinks.lastfm,
           target: '_blank', rel: 'noopener',
           style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid #d5100744', color: ink('#d51007'), background: '#d5100711', textDecoration: 'none' }
         }, "Last.fm ↗")
