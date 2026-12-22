@@ -167,7 +167,16 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.60
+// BAY SHOWS PWA  v19.61
+//
+// Changes vs v19.60 (what a deleted Home Screen icon used to lose):
+//   - Ticket marks, DJ/live marks and your edits/cancellations (Mine) now sync
+//     through Drive bay_shows_marks.json, merged per show, newest wins. The first
+//     sync joins what each device holds. Sync kind 'marks', MARKS block,
+//     marks.test.js. Shows you added aren't in it: the shared sheet has them.
+//   - Edited door/start/end times reach the shared sheet (they were sent under
+//     names it doesn't read). A second edit of a show adds to the first instead of
+//     replacing it. Saving with nothing changed no longer submits a blank edit.
 //
 // Changes vs v19.59:
 //   - Bottom bar: contents centered and, on phones with a home indicator, pulled
@@ -535,7 +544,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.60';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.61';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -547,7 +556,9 @@ const MANUAL_KEY   = 'bay-events-manual-v9';
 const PREFS_KEY    = 'bay-prefs-v18';
 const HIDDEN_KEY   = 'bay-hidden-v1';
 const TICKETS_KEY  = 'bay-tickets-v1';
+const UNTICKETED_KEY = 'bay-unticketed-v1'; // {id: {t, d}} cleared ticket marks, for the merge
 const DJ_OVERRIDE_KEY = 'bay-dj-override-v1';
+const DJ_TIMES_KEY = 'bay-dj-times-v1';     // {id: ms} when each DJ/live mark was made; none = made before marks synced
 const OVERRIDES_KEY   = 'bay-overrides-v1';
 const CAL_SUB_KEY     = 'bay-cal-sub-v1';   // v19.9: {on, url, sig, count, at} starred-calendar link, as last seen here
 const UNSTARRED_KEY   = 'bay-unstarred-v1'; // v19.9: {tagId: {t, d}} unstars, for the calendar's per-show merge
@@ -576,6 +587,7 @@ const GOOG_TAGS_FILE  = 'bay_shows_tags.json';
 const GOOG_UNSTARRED_FILE = 'bay_shows_unstarred.json';   // v19.9: {tagId: {t, d}}, merged with stars per show
 const GOOG_SEEN_FILE  = 'bay_shows_seen.json';   // v19.7: last-visit marker, max-merged
 const GOOG_HIDDEN_FILE = 'bay_shows_hidden.json';   // v19.11: {h: {id: ts}, u: {id: {t, d}}} ✕-hidden shows
+const GOOG_MARKS_FILE = 'bay_shows_marks.json';     // {t, u, dj, edits, cancels}, see MARKS block
 const GOOG_CLICKS_FILE = 'bay_shows_listen_clicks.json'; // v19.53: taps on listen links (LISTEN block)
 const GOOG_FOLLOWS_FILE = 'bay_shows_follows.json'; // v19.11: follows + not following, merged per name
 const GDRIVE_FILEID_KEY = 'bay-gdrive-fileid-v1';
@@ -887,6 +899,97 @@ function syncHiddenWithDrive(token) {
   return p;
 }
 
+// MARKS_BEGIN: tickets, DJ/live marks, own edits and cancellations (tested by
+// apps-script/test/marks.test.js). One Drive file:
+//   t {id: ms}, u {id: {t, d}}      ticket marks and cleared ones, merged like stars
+//   dj {id: {v: 'dj'|'live', t}}    newest wins; t 0 = made before marks synced
+//   edits [{event_id, fields, submittedAt}], cancels [{event_id, submittedAt}]
+// Two devices' edits of one show are joined field by field, newest field wins.
+// Records for shows older than STAR_UNSTAR_KEEP_DAYS (marks) or already past
+// (edits, cancellations) are dropped by the date in the show's id.
+const markObj = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+const markIdDate = id => (/-(\d{4}-\d{2}-\d{2})(?:-|$)/.exec(String(id)) || [])[1] || '';
+function markDaysAgo(today, days) {
+  const [y, m, d] = String(today).split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d - days)).toISOString().slice(0, 10);
+}
+function mergeDjMarks(a, b, oldest) {
+  const x = markObj(a), y = markObj(b), out = {};
+  const ok = r => r && (r.v === 'dj' || r.v === 'live');
+  for (const id of new Set([...Object.keys(x), ...Object.keys(y)])) {
+    const date = markIdDate(id);
+    if (date && date < oldest) continue;
+    const p = ok(x[id]) ? x[id] : null, q = ok(y[id]) ? y[id] : null;
+    if (!p && !q) continue;
+    // Same time, different mark: the same one everywhere, whichever side asks.
+    const win = !p ? q : !q ? p : starTs(p.t) !== starTs(q.t) ? (starTs(p.t) > starTs(q.t) ? p : q) : (p.v < q.v ? p : q);
+    out[id] = { v: win.v, t: starTs(win.t) };
+  }
+  return out;
+}
+function joinEdits(p, q) {
+  const newer = starTs(p.submittedAt) > starTs(q.submittedAt) ? p : q, older = newer === p ? q : p;
+  return { event_id: newer.event_id, fields: { ...markObj(older.fields), ...markObj(newer.fields) }, submittedAt: starTs(newer.submittedAt) };
+}
+function mergeOwnChanges(a, b, today, join) {
+  const by = {};
+  for (const x of [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]) {
+    if (!x || !x.event_id) continue;
+    const date = markIdDate(x.event_id);
+    if (date && date < today && !/^uc-/.test(x.event_id)) continue;
+    by[x.event_id] = by[x.event_id] ? join(by[x.event_id], x) : x;
+  }
+  return Object.keys(by).sort().map(k => by[k]);
+}
+function mergeMarks(a, b, today) {
+  const x = markObj(a), y = markObj(b);
+  const tk = mergeStarState(markObj(x.t), markObj(x.u), markObj(y.t), markObj(y.u), today, STAR_UNSTAR_KEEP_DAYS);
+  return {
+    t: tk.stars, u: tk.unstars,
+    dj: mergeDjMarks(x.dj, y.dj, markDaysAgo(today, STAR_UNSTAR_KEEP_DAYS)),
+    edits: mergeOwnChanges(x.edits, y.edits, today, joinEdits),
+    cancels: mergeOwnChanges(x.cancels, y.cancels, today, (p, q) => (starTs(p.submittedAt) > starTs(q.submittedAt) ? p : q)),
+  };
+}
+const sortedJson = v => JSON.stringify(v, (k, o) => (o && typeof o === 'object' && !Array.isArray(o)
+  ? Object.fromEntries(Object.keys(o).sort().map(n => [n, o[n]])) : o));
+function readLocalMarks() {
+  const ov = markObj(lsGet(OVERRIDES_KEY, null)), times = lsGet(DJ_TIMES_KEY, {});
+  const dj = {};
+  for (const [id, v] of Object.entries(lsGet(DJ_OVERRIDE_KEY, {}))) dj[id] = { v, t: starTs(times[id]) };
+  return { t: lsGet(TICKETS_KEY, {}), u: lsGet(UNTICKETED_KEY, {}), dj, edits: ov.edits, cancels: ov.cancels };
+}
+function writeLocalMarks(m) {
+  lsSet(TICKETS_KEY, m.t); lsSet(UNTICKETED_KEY, m.u);
+  lsSet(DJ_OVERRIDE_KEY, Object.fromEntries(Object.entries(m.dj).map(([id, x]) => [id, x.v])));
+  lsSet(DJ_TIMES_KEY, Object.fromEntries(Object.entries(m.dj).map(([id, x]) => [id, x.t])));
+  lsSet(OVERRIDES_KEY, { ...loadOverrides(), edits: m.edits, cancels: m.cancels });
+}
+let _marksSyncChain = Promise.resolve();
+function syncMarksWithDrive(token) {
+  const run = async () => {
+    const remote = await driveRead(token, GOOG_MARKS_FILE);
+    // Local is read after the round trip, so a tap made during it is kept.
+    const m = mergeMarks(readLocalMarks(), remote, todayStr());
+    writeLocalMarks(m);
+    const empty = !Object.keys(m.t).length && !Object.keys(m.u).length && !Object.keys(m.dj).length && !m.edits.length && !m.cancels.length;
+    if (remote ? sortedJson(m) !== sortedJson(remote) : !empty) await driveWrite(token, GOOG_MARKS_FILE, m);
+    return m;
+  };
+  const p = withSyncTimeout(_marksSyncChain.then(run, run), syncRunTimeoutMs());
+  _marksSyncChain = p.catch(() => {});
+  return p;
+}
+// An edit as the shared sheet's columns: t = doors, tStart = show, tEnd = end.
+function editForSheet(fields) {
+  const { t_doors, t_show, te, links, ...rest } = fields || {};
+  if (t_doors !== undefined) rest.t = t_doors;
+  if (t_show !== undefined) rest.tStart = t_show;
+  if (te !== undefined) rest.tEnd = te;
+  return rest;
+}
+// MARKS_END
+
 // v19.11: follows / not following, same pattern as stars: merge per name with
 // Drive's bay_shows_follows.json (newest wins), write back whichever side
 // changed, one sync at a time, and re-read local before saving so a tap made
@@ -948,7 +1051,7 @@ function syncListenClicksWithDrive(token) {
 // hidden) with its time; a sync that succeeds clears the kinds changed before it
 // started; a sync that can't run says why, and the header icon shows it.
 const SYNC_PENDING_KEY = 'bay-sync-pending-v1';   // {stars|follows|hidden: last local change ms}
-const SYNC_KINDS = ['stars', 'follows', 'hidden', 'links', 'clicks'];   // v19.42: links = hand-set artist links (owner); v19.53: clicks = taps on listen links
+const SYNC_KINDS = ['stars', 'follows', 'hidden', 'links', 'clicks', 'marks'];   // v19.42: links = hand-set artist links (owner); v19.53: clicks = taps on listen links
 const SYNC_RETRY_MS = 5 * 60 * 1000;   // v19.40: also the pull interval while the app is open
 // A focus pull is due when the last one started at least gapMs ago.
 const syncPullDue = (lastPullMs, nowMs, gapMs) => !(nowMs - lastPullMs < gapMs);
@@ -3425,6 +3528,8 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onToggleDJ, onClose })
     if (form.lk.trim()     !== orig.lk)     { changed.lk = form.lk.trim(); if (form.lk.trim()) { changed.links = { ...(event.links || {}), ticket: form.lk.trim() }; } }
     if (form.n.trim()      !== orig.n)      changed.n       = form.n.trim();
 
+    // Nothing in the form changed (the DJ / Live choice saves on its own).
+    if (!Object.keys(changed).length) { setSubmitMsg('✓ Saved'); setTimeout(onClose, 800); return; }
     await onSubmitEdit(event.id, changed);
     setSubmitMsg('✓ Edit submitted — pending next rebuild');
     setTimeout(onClose, 1500);
@@ -6829,6 +6934,17 @@ function App() {
     const d = debounce(() => { syncClicks().catch(() => {}); }, 600);
     _debouncedClickSync.current = () => { notePending('clicks'); d(); };
   }
+  // v19.61: ticket marks, DJ/live marks, own edits and cancellations (MARKS block).
+  const syncMarks = useCallback(tok => trackedSync('marks', tok, async token => {
+    const r = await syncMarksWithDrive(token);
+    setTickets(lsGet(TICKETS_KEY, {})); setDjOverrides(lsGet(DJ_OVERRIDE_KEY, {})); setOverridesTick(t => t + 1);
+    return r;
+  }), [trackedSync]);
+  const _debouncedMarksSync = useRef(null);
+  if (!_debouncedMarksSync.current) {
+    const d = debounce(() => { syncMarks().catch(() => {}); }, 600);
+    _debouncedMarksSync.current = () => { notePending('marks'); d(); };
+  }
   const noteListen = useCallback((name, streamer, links) => {
     lsSet(CLICKS_KEY, addListenClick(lsGet(CLICKS_KEY, {}), name, streamer, links, lsGet(LISTEN_KEY, null), Date.now()));
     _debouncedClickSync.current();
@@ -6840,7 +6956,7 @@ function App() {
     _debouncedLinkSync.current();
   }, []);
   const shownArtistLinks = useMemo(() => applyLinkFixes(artistLinks, linkFixes), [artistLinks, linkFixes]);
-  const syncProblem = syncProblems.stars || syncProblems.follows || syncProblems.hidden || syncProblems.links || syncProblems.clicks || null;
+  const syncProblem = syncProblems.stars || syncProblems.follows || syncProblems.hidden || syncProblems.links || syncProblems.clicks || syncProblems.marks || null;
   const clearFollows = useCallback(keys => {
     const next = clearFollowKeys(lsGet(FOLLOWS_KEY, {}), keys, Date.now());
     lsSet(FOLLOWS_KEY, next); setFollows(next);
@@ -6872,13 +6988,14 @@ function App() {
       try { await syncHidden(token); } catch {}
       try { await syncLinks(token); } catch {}
       try { await syncClicks(token); } catch {}
+      try { await syncMarks(token); } catch {}
       const n = Object.keys(r.stars).length;
       setDriveSyncMsg(r.firstBackup ? `Signed in · ${n} shows backed up`
         : r.restored > 0 ? `Synced — ${r.restored} saved show${r.restored > 1 ? 's' : ''} restored`
         : 'Synced with Drive');
     } catch (e) { setDriveSyncMsg('Sync error: ' + e.message); }
     finally { setDriveSyncing(false); setTimeout(() => setDriveSyncMsg(''), 6000); }
-  }, [prefs, syncStars, syncFollows, syncHidden, syncLinks, syncClicks]);
+  }, [prefs, syncStars, syncFollows, syncHidden, syncLinks, syncClicks, syncMarks]);
 
   // v19.59: the owner flag (ADMIN_KEY) only comes from /refresh. Right after a
   // sign-in there is a fresh token, so /refresh wouldn't run for up to an hour
@@ -6907,6 +7024,7 @@ function App() {
       syncHidden(tok).catch(() => {});
       syncLinks(tok).catch(() => {});
       syncClicks(tok).catch(() => {});
+      syncMarks(tok).catch(() => {});
       fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: `Bearer ${tok}` } })
         .then(r => r.json())
         .then(u => { if (u.email) { setDriveUser({ email: u.email }); lsSet(GDRIVE_USER_KEY, { email: u.email }); } })
@@ -7010,12 +7128,13 @@ function App() {
         syncHidden().catch(() => {});
         syncLinks().catch(() => {});
         syncClicks().catch(() => {});
+        syncMarks().catch(() => {});
       }
       hiddenAt = null;
     };
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
-  }, [syncStars, syncFollows, syncHidden, syncLinks, syncClicks]);
+  }, [syncStars, syncFollows, syncHidden, syncLinks, syncClicks, syncMarks]);
   // v19.38: changes that haven't reached Drive retry when the network comes
   // back and on any return to the app.
   // v19.40: while the app is open and visible it also pulls everything from
@@ -7023,7 +7142,7 @@ function App() {
   // last pull (a desktop window next to another one gets focus without ever
   // being hidden), so a window left open picks up the phone's changes.
   useEffect(() => {
-    const run = { stars: syncStars, follows: syncFollows, hidden: syncHidden, links: syncLinks, clicks: syncClicks };
+    const run = { stars: syncStars, follows: syncFollows, hidden: syncHidden, links: syncLinks, clicks: syncClicks, marks: syncMarks };
     let lastPull = Date.now();   // the mount sync just ran
     const syncKinds = kinds => { for (const k of kinds) run[k]().catch(() => {}); };
     const pullAll = () => { lastPull = Date.now(); syncKinds(SYNC_KINDS); };
@@ -7051,7 +7170,7 @@ function App() {
       document.removeEventListener('visibilitychange', onVis);
       clearInterval(iv);
     };
-  }, [syncStars, syncFollows, syncHidden, syncLinks, syncClicks]);
+  }, [syncStars, syncFollows, syncHidden, syncLinks, syncClicks, syncMarks]);
   const savePrefs = p => {
     setPrefs(p); lsSet(PREFS_KEY, p); syncPrefsToDrive(p);
     if (p.regions && p.regions.length > 0) setHeaderRegion('all');
@@ -7420,7 +7539,16 @@ function App() {
     }
     saveTags(next, un);
   };
-  const toggleTicket = id => { const next = { ...tickets }; if (next[id]) delete next[id]; else next[id] = Date.now(); setTickets(next); lsSet(TICKETS_KEY, next); };
+  const toggleTicket = id => {
+    const next = { ...lsGet(TICKETS_KEY, {}) }, un = { ...lsGet(UNTICKETED_KEY, {}) };
+    if (next[id]) {
+      delete next[id];
+      const ev = allEvents.find(e => e.id === id);
+      un[id] = { t: Date.now(), d: (ev && ev.d) || todayStr() };
+    } else { next[id] = Date.now(); delete un[id]; }
+    lsSet(TICKETS_KEY, next); lsSet(UNTICKETED_KEY, un); setTickets(next);
+    _debouncedMarksSync.current();
+  };
   // v19.11: hide / un-hide read the saved lists (a sync may have landed) and sync to Drive.
   const hideEvent    = id => {
     const next = { ...lsGet(HIDDEN_KEY, {}), [id]: Date.now() };
@@ -7435,7 +7563,11 @@ function App() {
     lsSet(HIDDEN_KEY, next); lsSet(UNHIDDEN_KEY, un); setHidden(next);
     _debouncedHiddenSync.current();
   };
-  const toggleDJ     = (id, val) => { const next = { ...djOverrides, [id]: val }; setDjOverrides(next); lsSet(DJ_OVERRIDE_KEY, next); };
+  const toggleDJ     = (id, val) => {
+    const next = { ...lsGet(DJ_OVERRIDE_KEY, {}), [id]: val };
+    lsSet(DJ_OVERRIDE_KEY, next); lsSet(DJ_TIMES_KEY, { ...lsGet(DJ_TIMES_KEY, {}), [id]: Date.now() }); setDjOverrides(next);
+    _debouncedMarksSync.current();
+  };
 
   // v19.9: starred shows calendar. Every signed-in device pushes its stars
   // (with star times) and its unstar records whenever they change; the Worker
@@ -7512,10 +7644,11 @@ function App() {
     const ov = loadOverrides();
     const idx = ov.edits.findIndex(ed => ed.event_id === event_id);
     const entry = { event_id, fields, submittedAt: now };
-    if (idx >= 0) ov.edits[idx] = entry; else ov.edits.push(entry);
+    if (idx >= 0) ov.edits[idx] = joinEdits(ov.edits[idx], entry); else ov.edits.push(entry);
     saveOverrides(ov); setOverridesTick(t => t + 1);
+    _debouncedMarksSync.current();
     if (driveUser && COMMUNITY_ENDPOINT) {
-      try { const tok = await getOrRefreshToken(); if (tok) await submitToServer(tok, { type: 'edit', event: { event_id, ...fields } }); } catch {}
+      try { const tok = await getOrRefreshToken(); if (tok) await submitToServer(tok, { type: 'edit', event: { event_id, ...editForSheet(fields) } }); } catch {}
     }
   }, [driveUser]);
 
@@ -7525,6 +7658,7 @@ function App() {
     if (!ov.cancels.find(c => c.event_id === event_id)) {
       ov.cancels.push({ event_id, submittedAt: now });
       saveOverrides(ov); setOverridesTick(t => t + 1);
+      _debouncedMarksSync.current();
     }
     if (driveUser && COMMUNITY_ENDPOINT) {
       try { const tok = await getOrRefreshToken(); if (tok) await submitToServer(tok, { type: 'cancel', event: { event_id } }); } catch {}

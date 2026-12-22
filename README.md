@@ -221,10 +221,10 @@ console log are in the run's artifacts. PRs that change `index.html` without
 | `bay-artist-links-v1` | artist links cache `{ payload, ts }` |
 | `bay-events-tags-v9` | saved events `{ [eventId]: epochMs }` |
 | `bay-events-snap-v9` | snapshot for NEW badges |
-| `bay-overrides-v1` | local event edits (migrated from `bay-events-manual-v9`) |
 | `bay-prefs-v18` | view and filter prefs (incl. `followingOnly`, `mutedMode` grey/hide) |
 | `bay-follows-v1` | follows / not following `{ [a:name \| v:name]: {s, t, n} }` |
 | `bay-listening-v1` | listening history for follow suggestions `{ email, lb, sp }` (this browser only) |
 | `bay-listen-clicks-v1` | taps on listen links per artist, so those listens don't count as the person's own (Drive `bay_shows_listen_clicks.json`) |
-| `bay-hidden-v1`, `bay-unhidden-v1`, `bay-tickets-v1`, `bay-dj-override-v1` | hidden events and un-hides (Drive-synced), ticket marks, DJ overrides |
+| `bay-hidden-v1`, `bay-unhidden-v1` | hidden events and un-hides (Drive-synced) |
+| `bay-tickets-v1`, `bay-unticketed-v1`, `bay-dj-override-v1`, `bay-dj-times-v1`, `bay-overrides-v1` | ticket marks, DJ/live marks, own edits and cancellations; shows you added stay local (Drive `bay_shows_marks.json`, merged per show, newest wins) |
 | `bay-gdrive-token-v1`, `bay-gdrive-user-v1`, `bay-gdrive-fileid-v1` | Drive sync session and file ids |
