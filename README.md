@@ -141,7 +141,17 @@ spotify_following | spotify_saved | spotify_disconnect}`. KV `listen:<google sub
 holds the ListenBrainz username and the Spotify refresh token; the history itself is only
 kept in the browser and re-read at most daily. A listed artist matches on Spotify id,
 then MusicBrainz id, then name (never on name alone when both Spotify ids are known
-and differ). ✕ writes a cleared follow record, so it syncs. Setup, in the Worker's
+and differ). ✕ writes a cleared follow record, so it syncs.
+
+Listens that began with a tap on a listen link in the app don't count (PWA v19.53). Taps
+are kept per artist in `bay_shows_listen_clicks.json` (merge = union). ListenBrainz: the
+artist's listens from the tap until a 30-minute gap, 3 hours at most, are subtracted.
+Spotify gives rankings, not counts: a top-artist place is ignored while its period (4
+weeks, 6 months, a year) includes a tap that went to Spotify, unless the person already
+played the artist, follows it, or saved its songs. Artists left out only for this are
+listed under *show* at the end of the list.
+
+Setup, in the Worker's
 *Settings ▸ Variables and Secrets*, as secrets: `SPOTIFY_CLIENT_ID`,
 `SPOTIFY_CLIENT_SECRET` (the same values as the Apps Script properties), plus
 `https://bay-shows-auth.dranahan.workers.dev/spotify/callback` as a redirect URI on
@@ -201,6 +211,7 @@ console log are in the run's artifacts. PRs that change `index.html` without
 | `bay-overrides-v1` | local event edits (migrated from `bay-events-manual-v9`) |
 | `bay-prefs-v18` | view and filter prefs (incl. `followingOnly`, `mutedMode` grey/hide) |
 | `bay-follows-v1` | follows / not following `{ [a:name \| v:name]: {s, t, n} }` |
-| `bay-listening-v1` | listening history for follow suggestions `{ email, lf, sp }` (this browser only) |
+| `bay-listening-v1` | listening history for follow suggestions `{ email, lb, sp }` (this browser only) |
+| `bay-listen-clicks-v1` | taps on listen links per artist, so those listens don't count as the person's own (Drive `bay_shows_listen_clicks.json`) |
 | `bay-hidden-v1`, `bay-unhidden-v1`, `bay-tickets-v1`, `bay-dj-override-v1` | hidden events and un-hides (Drive-synced), ticket marks, DJ overrides |
 | `bay-gdrive-token-v1`, `bay-gdrive-user-v1`, `bay-gdrive-fileid-v1` | Drive sync session and file ids |

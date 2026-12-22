@@ -65,7 +65,15 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.52
+// BAY SHOWS PWA  v19.53
+//
+// Changes vs v19.52:
+//   - Listens that began with a tap on a listen link here no longer count toward
+//     the suggestions: exactly subtracted from ListenBrainz, and a Spotify
+//     top-artist place is ignored while its period includes the tap. Taps sync
+//     through Drive bay_shows_listen_clicks.json (sync kind 'clicks'). Artists
+//     left out only for this are listed under "show" at the end of the list.
+//     LISTEN block, listen-clicks.test.js.
 //
 // Changes vs v19.51 (ListenBrainz replaces Last.fm):
 //   - Since 2026-12-01 Last.fm's API needs a paid Pro account on the app's key,
@@ -374,7 +382,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.52';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.53';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -414,6 +422,7 @@ const GOOG_TAGS_FILE  = 'bay_shows_tags.json';
 const GOOG_UNSTARRED_FILE = 'bay_shows_unstarred.json';   // v19.9: {tagId: {t, d}}, merged with stars per show
 const GOOG_SEEN_FILE  = 'bay_shows_seen.json';   // v19.7: last-visit marker, max-merged
 const GOOG_HIDDEN_FILE = 'bay_shows_hidden.json';   // v19.11: {h: {id: ts}, u: {id: {t, d}}} ✕-hidden shows
+const GOOG_CLICKS_FILE = 'bay_shows_listen_clicks.json'; // v19.53: taps on listen links (LISTEN block)
 const GOOG_FOLLOWS_FILE = 'bay_shows_follows.json'; // v19.11: follows + not following, merged per name
 const GDRIVE_FILEID_KEY = 'bay-gdrive-fileid-v1';
 
@@ -761,6 +770,21 @@ function syncLinkFixesWithDrive(token) {
   return p;
 }
 
+// v19.53: taps on listen links, same pattern as follows (merge = union).
+let _clickSyncChain = Promise.resolve();
+function syncListenClicksWithDrive(token) {
+  const run = async () => {
+    const remote = await driveRead(token, GOOG_CLICKS_FILE);
+    const m = mergeListenClicks(lsGet(CLICKS_KEY, {}), remote);
+    lsSet(CLICKS_KEY, m);
+    if (Object.keys(m).length && !sameListenClicks(m, remote || {})) await driveWrite(token, GOOG_CLICKS_FILE, m);
+    return m;
+  };
+  const p = withSyncTimeout(_clickSyncChain.then(run, run), syncRunTimeoutMs());
+  _clickSyncChain = p.catch(() => {});
+  return p;
+}
+
 // DRIVE_IO_END
 
 // SYNC_STATUS_BEGIN (tested by apps-script/test/syncstatus.test.js)
@@ -770,7 +794,7 @@ function syncLinkFixesWithDrive(token) {
 // hidden) with its time; a sync that succeeds clears the kinds changed before it
 // started; a sync that can't run says why, and the header icon shows it.
 const SYNC_PENDING_KEY = 'bay-sync-pending-v1';   // {stars|follows|hidden: last local change ms}
-const SYNC_KINDS = ['stars', 'follows', 'hidden', 'links'];   // v19.42: links = hand-set artist links (owner)
+const SYNC_KINDS = ['stars', 'follows', 'hidden', 'links', 'clicks'];   // v19.42: links = hand-set artist links (owner); v19.53: clicks = taps on listen links
 const SYNC_RETRY_MS = 5 * 60 * 1000;   // v19.40: also the pull interval while the app is open
 // A focus pull is due when the last one started at least gapMs ago.
 const syncPullDue = (lastPullMs, nowMs, gapMs) => !(nowMs - lastPullMs < gapMs);
@@ -1294,30 +1318,90 @@ const LISTEN_MIN_PLAYS_LATER = 20;   // the same, for artists with no shows list
 const LISTEN_LATER_MAX = 100;
 // Not one artist: scrobbles filed under a guest credit or a placeholder.
 const LISTEN_JUNK_RE = /\b(feat|ft|featuring)\b\.?|^various( artists)?$|^\[?unknown( artist)?\]?$/i;
+// Listens that began with a tap on a listen link here (v19.53) say the person was
+// curious, not that they play the artist, so they aren't counted. Taps are kept
+// per artist and synced through Drive (kind 'clicks'):
+//   {followNameKey: {n: name, t: [tap ms, oldest first], p: last tap that went to Spotify, mb: MusicBrainz id, o: 1 if already played before the tap}}
+// ListenBrainz has a time for every listen, so exactly those are subtracted: the
+// artist's listens from the tap on, until a gap of CLICK_GAP_S (CLICK_MAX_S at
+// most). Spotify only gives rankings: a top-artist place is ignored while its
+// period still includes a tap, unless the person played the artist anyway.
+const CLICKS_KEY = 'bay-listen-clicks-v1';
+const CLICKS_PER_ARTIST = 40;
+const CLICK_GAP_S = 30 * 60, CLICK_MAX_S = 3 * 3600, CLICK_EARLY_S = 60;
+const CLICK_SETTLE_MS = 14 * 86400000;   // listens can reach ListenBrainz days late (imports)
+const SPOTIFY_RANGE_MS = { short: 28 * 86400000, medium: 183 * 86400000, long: 365 * 86400000 };
+function cleanClickRec(c) {
+  if (!c || typeof c !== 'object' || typeof c.n !== 'string' || !Array.isArray(c.t)) return null;
+  const t = [...new Set(c.t.filter(x => typeof x === 'number' && x > 0))].sort((a, b) => a - b).slice(-CLICKS_PER_ARTIST);
+  if (!t.length) return null;
+  const out = { n: c.n, t };
+  if (typeof c.p === 'number' && c.p > 0) out.p = c.p;
+  if (typeof c.mb === 'string' && c.mb) out.mb = c.mb;
+  if (c.o) out.o = 1;
+  return out;
+}
+function mergeListenClicks(a, b) {
+  const out = {};
+  for (const k of [...new Set([...Object.keys(a || {}), ...Object.keys(b || {})])].sort()) {
+    const x = cleanClickRec((a || {})[k]), y = cleanClickRec((b || {})[k]);
+    if (!x || !y) { if (x || y) out[k] = x || y; continue; }
+    const [old, cur] = x.t[x.t.length - 1] <= y.t[y.t.length - 1] ? [x, y] : [y, x];
+    out[k] = cleanClickRec({ n: cur.n, t: x.t.concat(y.t), p: Math.max(x.p || 0, y.p || 0), mb: cur.mb || old.mb, o: x.o || y.o });
+  }
+  return out;
+}
+const sameListenClicks = (a, b) => JSON.stringify(mergeListenClicks(a, {})) === JSON.stringify(mergeListenClicks(b, {}));
+function addListenClick(clicks, name, streamer, links, hist, nowMs) {
+  const key = followNameKey(name);
+  if (!key) return clicks || {};
+  const mb = listenMbid(links), id = listenSpotifyId((links || {}).spotify);
+  const known = listenArtists(hist, clicks).some(a => (a.key === key || (id && a.ids.includes(id)) || (mb && a.mbids.includes(mb))) && listenCounts(a));
+  return mergeListenClicks(clicks, { [key]: { n: name, t: [nowMs], p: streamer === 'spotify' ? nowMs : 0, mb, o: known ? 1 : 0 } });
+}
+const listenMbid = links => { const m = String((links || {}).musicbrainz || '').match(/\/artist\/([0-9a-f-]{36})/i); return m ? m[1].toLowerCase() : ''; };
 const listenSpotifyId = u => { const m = typeof u === 'string' && u.match(/open\.spotify\.com\/(?:intl-[a-z-]+\/)?artist\/([A-Za-z0-9]+)/i); return m ? m[1] : ''; };
 
 // One record per artist across both sources, grouped by the follow name key:
 // {key, name, plays, recent, since, ids, mbids, top (0-1 best Spotify top-artist place),
-//  topRange, following, saved, score}.
-function listenArtists(hist) {
+//  topRange, following, saved, score, viaApp (plays not counted, see
+//  CLICKS_KEY), topViaApp (a Spotify place was ignored)}.
+function listenArtists(hist, clicks) {
   const lb = (hist && hist.lb) || {}, sp = (hist && hist.sp) || {}, out = new Map();
   const rec = name => {
     if (typeof name !== 'string' || !name.trim() || LISTEN_JUNK_RE.test(name.trim())) return null;
     const key = followNameKey(name);
     if (!key) return null;
     let r = out.get(key);
-    if (!r) { r = { key, name: name.trim(), plays: 0, recent: 0, since: lb.since, ids: [], mbids: [], top: 0, topRange: '', following: false, saved: 0, score: 0 }; out.set(key, r); }
+    if (!r) { r = { key, name: name.trim(), plays: 0, recent: 0, since: lb.since, ids: [], mbids: [], top: 0, topRange: '', following: false, saved: 0, score: 0, viaApp: 0, topViaApp: false }; out.set(key, r); }
     return r;
   };
   const add = (list, v) => { if (v && !list.includes(v)) list.push(v); };
   for (const [name, plays, mbid] of lb.all || [])  { const r = rec(name); if (r) { r.plays += plays; add(r.mbids, mbid); } }
   for (const [name, plays, mbid] of lb.recent || []) { const r = rec(name); if (r) { r.recent += plays; add(r.mbids, mbid); } }
+  const byMbid = new Map();
+  for (const r of out.values()) for (const id of r.mbids) if (!byMbid.has(id)) byMbid.set(id, r);
+  const upto = lb.upto || {};
+  for (const [key, trip] of Object.entries((lb.trips && lb.trips.by) || {})) {
+    const r = byMbid.get(trip.mb) || out.get(key);
+    if (!r) continue;
+    // Only what the totals include: they can be older than the listen.
+    const inTotals = (start, end) => trip.s.filter(t => t >= Math.max(start, lb.from || 0) && t <= end).length;
+    const n = Math.min(r.plays, inTotals(0, upto.all || 0));
+    const nRecent = Math.min(r.recent, inTotals(upto.recentFrom || 0, upto.recent || 0));
+    r.plays -= n; r.recent -= nRecent; r.viaApp = Math.max(n, nRecent);
+  }
+  const curious = (r, range) => {
+    const c = (clicks || {})[r.key];
+    return !!(c && c.p && !c.o && Math.max(r.plays, r.recent) < LISTEN_MIN_PLAYS && c.p > sp.at - SPOTIFY_RANGE_MS[range]);
+  };
   for (const range of ['short', 'medium', 'long']) {
     const rows = sp[range] || [];
     rows.forEach(([id, name], i) => {
       const r = rec(name);
       if (!r) return;
       add(r.ids, id);
+      if (curious(r, range)) { r.topViaApp = true; return; }
       const place = 1 - 0.8 * i / Math.max(rows.length, 1);
       r.score += (range === 'long' ? 2 : 3) * place;
       if (place > r.top) { r.top = place; r.topRange = range; }
@@ -1334,16 +1418,20 @@ function listenArtists(hist) {
   return [...out.values()];
 }
 const listenOnSpotify = r => r.top > 0 || r.following || r.saved > 0;
+const listenCounts = (r, min = LISTEN_MIN_PLAYS) => r.plays >= min || listenOnSpotify(r);
+// Would have been suggested if the listens that began here counted.
+const listenHeld = (r, min = LISTEN_MIN_PLAYS) => !listenCounts(r, min) && (r.topViaApp || (r.viaApp > 0 && r.plays + r.viaApp >= min));
 
-// {soon, later}: artists with upcoming shows, and ones without, that have no
+// {soon, later, held}: artists with upcoming shows, and ones without, that have no
 // follow record yet (any record counts: following, not following, or cleared).
+// held = left out only because the listens began here; n = its upcoming shows.
 //   rows    directoryRows(events, 'a', {follows}): one per listed artist
 //   linksOf name -> the artist's links (artistLinks entry)
 // A listed artist matches on its Spotify id, then its MusicBrainz id, then its
 // name. The name alone isn't enough when both sides have a Spotify id and they
 // differ: that's another artist with the same name.
-function listenSuggestions(hist, rows, linksOf, follows) {
-  const artists = listenArtists(hist);
+function listenSuggestions(hist, rows, linksOf, follows, clicks) {
+  const artists = listenArtists(hist, clicks);
   const byKey = new Map(), byId = new Map(), byMbid = new Map();
   for (const a of artists) {
     byKey.set(a.key, a);
@@ -1356,27 +1444,27 @@ function listenSuggestions(hist, rows, linksOf, follows) {
     const r = followRecFor(name, idx.artists, cache, false);
     return !!(r && r.s);
   };
-  const soon = [], playing = new Set();
+  const soon = [], held = [], playing = new Set();
   for (const row of rows || []) {
     const links = linksOf(row.name) || {};
     const id = listenSpotifyId(links.spotify);
-    const mb = String(links.musicbrainz || '').match(/\/artist\/([0-9a-f-]{36})/i);
-    let a = (id && byId.get(id)) || (mb && byMbid.get(mb[1].toLowerCase())) || null;
+    const mb = listenMbid(links);
+    let a = (id && byId.get(id)) || (mb && byMbid.get(mb)) || null;
     if (!a) {
       const same = byKey.get(row.key);
       if (same && !(id && same.ids.length && !same.ids.includes(id))) a = same;
     }
     if (!a) continue;
     playing.add(a);
-    if (a.plays < LISTEN_MIN_PLAYS && !listenOnSpotify(a)) continue;
+    if (!listenCounts(a) && !listenHeld(a)) continue;
     if (decided(row.name) || decided(a.name)) continue;
-    soon.push({ ...a, name: row.name, as: a.key === row.key ? '' : a.name, n: row.n, next: row.next, r: row.r, city: row.city });
+    (listenCounts(a) ? soon : held).push({ ...a, name: row.name, as: a.key === row.key ? '' : a.name, n: row.n, next: row.next, r: row.r, city: row.city });
   }
   const best = (x, y) => y.score - x.score || (x.key < y.key ? -1 : 1);
-  const later = artists
-    .filter(a => !playing.has(a) && (a.plays >= LISTEN_MIN_PLAYS_LATER || listenOnSpotify(a)) && !decided(a.name))
-    .sort(best).slice(0, LISTEN_LATER_MAX);
-  return { soon: soon.sort(best), later };
+  const rest = artists.filter(a => !playing.has(a) && !decided(a.name));
+  const later = rest.filter(a => listenCounts(a, LISTEN_MIN_PLAYS_LATER)).sort(best).slice(0, LISTEN_LATER_MAX);
+  held.push(...rest.filter(a => listenHeld(a, LISTEN_MIN_PLAYS_LATER)));
+  return { soon: soon.sort(best), later, held: held.sort((x, y) => (x.key < y.key ? -1 : 1)) };
 }
 const sortListenSoonest = list => list.slice().sort((x, y) => (x.next < y.next ? -1 : x.next > y.next ? 1 : y.score - x.score));
 
@@ -1387,6 +1475,8 @@ function listenWhy(a) {
   if (a.top) out.push({ short: 'Spotify top artist this month', medium: 'Spotify top artist lately', long: 'Spotify top artist' }[a.topRange]);
   if (a.following) out.push('followed on Spotify');
   if (a.saved) out.push(`${a.saved} saved ${a.saved === 1 ? 'song' : 'songs'}`);
+  if (a.viaApp) out.push(`${n(a.viaApp)} ${a.viaApp === 1 ? 'play' : 'plays'} from Bay Shows not counted`);
+  if (a.topViaApp && !a.top) out.push('on your Spotify top artists since you opened it here');
   return out.join(' · ');
 }
 // The saved history if it belongs to this Google account, else nothing.
@@ -1411,6 +1501,7 @@ async function lbListenCount(get, user) {
 async function fetchLbHistory(get, user, nowMs, progress) {
   if (!(await lbListenCount(get, user))) throw new Error('lb_empty');
   const since = lbSince(nowMs);
+  const upto = {};   // the newest listen the totals can include, in seconds
   const stats = async (range, pages) => {   // null = not worked out yet
     const out = [];
     for (let i = 0; i < pages; i++) {
@@ -1418,6 +1509,7 @@ async function fetchLbHistory(get, user, nowMs, progress) {
       if (r.status === 204) return i ? out : null;
       if (r.status !== 200) throw lbError(r);
       const rows = (r.data && r.data.payload && r.data.payload.artists) || [];
+      if (!i) upto[range] = Number(r.data && r.data.payload && r.data.payload.to_ts) || 0;
       for (const a of rows) if (a && a.artist_name && a.listen_count > 0) out.push([a.artist_name, a.listen_count].concat(a.artist_mbid || []));
       if (rows.length < LB_PAGE) break;
     }
@@ -1427,7 +1519,7 @@ async function fetchLbHistory(get, user, nowMs, progress) {
   if (all && all.length) {
     let recent = (await stats('this_year', 1)) || [];
     if (since < new Date(nowMs).getFullYear()) recent = recent.concat((await stats('year', 1)) || []);
-    return { user, at: nowMs, all, recent, since, counted: 0 };
+    return { user, at: nowMs, all, recent, since, counted: 0, upto: { all: upto.all_time, recent: upto.this_year || upto.year || 0, recentFrom: new Date(since, 0, 1).getTime() / 1000 } };
   }
   const from = new Date(since, 0, 1).getTime() / 1000, tot = new Map(), rec = new Map();
   let counted = 0, before = 0;
@@ -1448,7 +1540,43 @@ async function fetchLbHistory(get, user, nowMs, progress) {
     before = last;
   }
   const rows = m => [...m.values()].sort((x, y) => y[1] - x[1]);
-  return { user, at: nowMs, all: rows(tot), recent: rows(rec), since, counted };
+  const end = Math.ceil(nowMs / 1000);
+  return { user, at: nowMs, all: rows(tot), recent: rows(rec), since, counted, from: before, upto: { all: end, recent: end, recentFrom: from } };
+}
+// The listens that followed a tap here: {by: {followNameKey: {mb, s: [listen
+// times, seconds]}}, done: ['key|tap ms', ...]}. Taps in done are old enough
+// that nothing more will arrive; prev is the last answer for the same user.
+const LB_TRIP_PAGES = 10;
+async function fetchLbTrips(get, user, clicks, prev, nowMs) {
+  const by = {}, done = new Set((prev && prev.done) || []), todo = [];
+  for (const [k, v] of Object.entries((prev && prev.by) || {})) by[k] = { mb: v.mb, s: v.s.slice() };
+  for (const [key, c] of Object.entries(clicks || {})) for (const t of c.t) if (!done.has(key + '|' + t)) todo.push({ key, c, t });
+  todo.sort((x, y) => x.t - y.t);
+  for (let i = 0; todo.length && i < LB_TRIP_PAGES; i++) {
+    // With min_ts it answers the oldest listens after that time, newest first.
+    const r = await get(`${lbUserPath(user)}/listens?count=${LB_PAGE}&min_ts=${Math.floor(todo[0].t / 1000) - CLICK_EARLY_S - 1}`);
+    if (r.status !== 200) throw lbError(r);
+    const page = ((r.data && r.data.payload && r.data.payload.listens) || []).slice().sort((x, y) => x.listened_at - y.listened_at);
+    const end = page.length < LB_PAGE ? Infinity : page[page.length - 1].listened_at;
+    do {   // every tap this page covers to the end of its longest visit; always at least one
+      const { key, c, t } = todo.shift(), t0 = t / 1000;
+      let last = t0;
+      for (const l of page) {
+        const at = l.listened_at;
+        if (at < t0 - CLICK_EARLY_S) continue;
+        if (at > last + CLICK_GAP_S || at > t0 + CLICK_MAX_S) break;
+        const m = l.track_metadata || {}, mapped = (m.mbid_mapping && m.mbid_mapping.artists) || [];
+        const hit = mapped.find(a => (c.mb && a.artist_mbid === c.mb) || followNameKey(a.artist_credit_name) === key);
+        if (!hit && followNameKey(m.artist_name) !== key) continue;
+        last = Math.max(last, at);
+        const b = by[key] || (by[key] = { mb: '', s: [] });
+        if (hit) b.mb = hit.artist_mbid;
+        if (!b.s.includes(at)) b.s.push(at);
+      }
+      if (nowMs - t > CLICK_SETTLE_MS) done.add(key + '|' + t);
+    } while (todo.length && todo[0].t / 1000 + CLICK_MAX_S <= end);
+  }
+  return { by, done: [...done] };
 }
 async function fetchSpotifyHistory(api, nowMs) {
   const out = { at: nowMs, following: [], saved: [] };
@@ -3933,6 +4061,7 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
   const [name, setName] = useState('');
   const [sort, setSort] = useState('most');
   const [tab, setTab] = useState('soon');
+  const [showHeld, setShowHeld] = useState(false);
   // Follows as they were when the list was made: a row stays put after a tap,
   // so it can be undone, and is gone the next time.
   const [base, setBase] = useState(follows);
@@ -3967,7 +4096,13 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
     if (user && (force || listenStale(cur.lb, now) || cur.lb.user !== user)) {
       const show = n => { if (live.current) setBusy(n ? `Reading your ListenBrainz history (${n.toLocaleString()} listens)…` : 'Reading your ListenBrainz history…'); };
       show(0);
-      try { save({ lb: await fetchLbHistory(lbGet, user, now, show) }); say('lb', ''); }
+      try {
+        const lb = await fetchLbHistory(lbGet, user, now, show);
+        const prev = cur.lb && cur.lb.user === user ? cur.lb.trips : null;
+        try { lb.trips = await fetchLbTrips(lbGet, user, lsGet(CLICKS_KEY, {}), prev, now); }
+        catch (e) { lb.trips = prev; }   // the next read tries again
+        save({ lb }); say('lb', '');
+      }
       catch (e) { say('lb', listenErrorText(e.message, e.cause)); }
     } else if (!user && cur.lb) save({ lb: undefined });
     if (live.current) setBusy('');
@@ -4013,7 +4148,8 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
 
   const today = todayStr();
   const rows = useMemo(() => directoryRows((events || []).filter(e => !OTHER_ET_TYPES.has(e.et)), 'a', { today, isPast: hasEnded }), [events, today]);
-  const lists = useMemo(() => listenSuggestions(hist, rows, n => (artistLinks || {})[linkFixKey(n)], base), [hist, rows, artistLinks, base]);
+  const lists = useMemo(() => listenSuggestions(hist, rows, n => (artistLinks || {})[linkFixKey(n)], base, lsGet(CLICKS_KEY, {})), [hist, rows, artistLinks, base]);
+  const held = lists.held.filter(a => !!a.n === (tab === 'soon'));
   const has = !!(hist.lb || hist.sp);
   const shown = tab === 'later' ? lists.later : sort === 'next' ? sortListenSoonest(lists.soon) : lists.soon;
 
@@ -4101,7 +4237,11 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
         has && tab === 'later' && React.createElement("div", { style: { ...note, marginBottom: '6px' } }, 'Follow them now and their shows are marked ♥ when one is listed.')),
       React.createElement("div", { style: { flex: 1, overflowY: 'auto', WebkitOverflowScrolling: 'touch', paddingBottom: 'calc(16px + var(--safe-bottom))' } },
         has && shown.map(row),
-        has && !busy && !shown.length && React.createElement("div", { style: { ...note, padding: '12px 0' } }, empty))));
+        has && !busy && !shown.length && React.createElement("div", { style: { ...note, padding: '12px 0' } }, empty),
+        has && held.length > 0 && React.createElement("div", { style: { ...note, borderTop: '1px solid var(--border2)', padding: '8px 0' } },
+          `${held.length} left out: played mainly after you tapped a listen link here. `,
+          React.createElement("button", { style: link, onClick: () => setShowHeld(!showHeld) }, showHeld ? 'hide' : 'show')),
+        has && showHeld && held.map(row))));
 }
 
 // ── MusicBrainz tag picker (v19.34, MBTAG block helpers) ─────────
@@ -4251,7 +4391,7 @@ function MbTagPicker({ mbid, defaultTop }) {
 // v19.45: the artist page's one Listen button (STREAMERS block). Tap opens the
 // preferred streamer (or the next one with a link); "▾" or a long press lists
 // every streamer the artist has and sets which one opens first.
-function ListenButton({ links, streamer, onSetStreamer, spotifyApp, onToggleSpotifyApp, coarse }) {
+function ListenButton({ links, streamer, onListen, onSetStreamer, spotifyApp, onToggleSpotifyApp, coarse }) {
   const [sheet, setSheet] = useState(false);
   const hold = useRef(null);
   const held = useRef(false);
@@ -4279,7 +4419,7 @@ function ListenButton({ links, streamer, onSetStreamer, spotifyApp, onToggleSpot
         onPointerMove: ev => { const h = hold.current; if (h && Math.hypot(ev.clientX - h.x, ev.clientY - h.y) > 10) cancelHold(); },
         onPointerUp: cancelHold, onPointerCancel: cancelHold, onPointerLeave: cancelHold,
         onContextMenu: ev => { ev.preventDefault(); openSheet(); },
-        onClick: ev => { if (held.current) { ev.preventDefault(); held.current = false; } },
+        onClick: ev => { if (held.current) { ev.preventDefault(); held.current = false; } else onListen(first.key); },
       }, `▶ ${first.label}`),
       React.createElement("button", {
         onClick: openSheet, 'aria-label': 'Other streamers', title: 'Other streamers',
@@ -4295,7 +4435,7 @@ function ListenButton({ links, streamer, onSetStreamer, spotifyApp, onToggleSpot
           React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)', padding: '8px 12px', letterSpacing: '0.04em' } }, "LISTEN ON"),
           avail.map(k => React.createElement("a", {
             key: k, ...linkProps(k), style: { ...item, color: STREAMER_BY_KEY[k].color },
-            onClick: () => { held.current = false; setSheet(false); },
+            onClick: () => { held.current = false; setSheet(false); onListen(k); },
           }, STREAMER_BY_KEY[k].label + (k === avail[0] ? '  ·  opens first' : ''))),
           React.createElement("label", { style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '12px', fontSize: '13px', color: 'var(--text2)' } },
             "Open first:",
@@ -4321,7 +4461,7 @@ function ListenButton({ links, streamer, onSetStreamer, spotifyApp, onToggleSpot
 }
 
 // v19.42: owner-only "Fix links" box on the artist page (LINKFIX block).
-function LinkFixEditor({ name, links, fix, onSet }) {
+function LinkFixEditor({ onListen, name, links, fix, onSet }) {
   const [text, setText] = useState('');
   const [err, setErr] = useState('');
   const own = (fix && fix.l) || {};
@@ -4347,8 +4487,8 @@ function LinkFixEditor({ name, links, fix, onSet }) {
     ),
     err && React.createElement("div", { style: { color: '#ff6b6b', marginBottom: '6px' } }, err),
     React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '6px' } },
-      React.createElement("a", { href: `https://open.spotify.com/search/${q}`, target: '_blank', rel: 'noopener', style: small }, "Find on Spotify \u2197"),
-      React.createElement("a", { href: `https://bandcamp.com/search?q=${q}&item_type=b`, target: '_blank', rel: 'noopener', style: small }, "Find on Bandcamp \u2197"),
+      React.createElement("a", { href: `https://open.spotify.com/search/${q}`, target: '_blank', rel: 'noopener', style: small, onClick: () => onListen('spotify') }, "Find on Spotify \u2197"),
+      React.createElement("a", { href: `https://bandcamp.com/search?q=${q}&item_type=b`, target: '_blank', rel: 'noopener', style: small, onClick: () => onListen('bandcamp') }, "Find on Bandcamp \u2197"),
       React.createElement("a", { href: `https://musicbrainz.org/search?query=${q}&type=artist&method=indexed`, target: '_blank', rel: 'noopener', style: small }, "Find on MusicBrainz \u2197")
     ),
     // v19.49: a MusicBrainz link here also re-points the nightly lookup (genre,
@@ -4422,7 +4562,7 @@ function GenreFixEditor({ name, fix, onSet }) {
   );
 }
 
-function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSetLinkFix, streamer, onSetStreamer, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onVenueClick, onBack, onClose }) {
+function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSetLinkFix, onListen, streamer, onSetStreamer, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onVenueClick, onBack, onClose }) {
   const artistEvents = events.filter(e =>
     artistArray(e.a).some(a => a.toLowerCase() === artistName.toLowerCase())
   ).sort((a, b) => a.d < b.d ? -1 : 1);
@@ -4433,6 +4573,7 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
     .replace(/[łŁ]/g, 'l').replace(/[œŒ]/g, 'oe')
     .normalize('NFD').replace(/[̀-ͯ]/g, '');
   const mbLinks = (artistLinks && artistLinks[normalizeKey(artistName)]) || {};
+  const listened = key => { if (onListen) onListen(artistName, key, mbLinks); };
   const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
   const [spotifyApp, setSpotifyApp] = useState(() => lsGet(SPOTIFY_APP_KEY, false) === true);
   const toggleSpotifyApp = () => { const v = !spotifyApp; setSpotifyApp(v); lsSet(SPOTIFY_APP_KEY, v); };
@@ -4492,7 +4633,7 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
       // Website / Instagram. Discogs, MusicBrainz, Last.fm and the MusicBrainz
       // tools are lookup plumbing: only in the owner's Fix links box.
       React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '10px' } },
-        React.createElement(ListenButton, { links: mbLinks, streamer, onSetStreamer: onSetStreamer || (() => {}), spotifyApp, onToggleSpotifyApp: toggleSpotifyApp, coarse }),
+        React.createElement(ListenButton, { onListen: listened, links: mbLinks, streamer, onSetStreamer: onSetStreamer || (() => {}), spotifyApp, onToggleSpotifyApp: toggleSpotifyApp, coarse }),
         ...ARTIST_OTHER_LINKS.filter(({ key }) => mbLinks[key]).map(({ key, label, color }) =>
           React.createElement("a", {
             key, href: mbLinks[key], target: '_blank', rel: 'noopener',
@@ -4561,7 +4702,7 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
           style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid #d5100744', color: '#d51007', background: '#d5100711', textDecoration: 'none' }
         }, "Last.fm ↗")
       ),
-      fixOpen && isOwner && onSetLinkFix && React.createElement(LinkFixEditor, { name: artistName, links: mbLinks, fix: linkFix, onSet: onSetLinkFix }),
+      fixOpen && isOwner && onSetLinkFix && React.createElement(LinkFixEditor, { onListen: listened, name: artistName, links: mbLinks, fix: linkFix, onSet: onSetLinkFix }),
       fixOpen && mbPickerOpen && mbId && React.createElement(MbTagPicker, { mbid: mbId, defaultTop: typeof mbLinks.g === 'string' ? resolveGenre(mbLinks.g) : null }),
       artistEvents.length > 0 && React.createElement("div", null,
         React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', letterSpacing: '0.1em', marginBottom: '8px' } },
@@ -6346,6 +6487,19 @@ function App() {
     const d = debounce(() => { syncLinks().catch(() => {}); }, 600);
     _debouncedLinkSync.current = () => { notePending('links'); d(); };
   }
+  // v19.53: a tap on a listen link, so the listens after it aren't taken for
+  // the person's own (LISTEN block). The app often goes to the background right
+  // away: the pending note makes the sync run on return.
+  const syncClicks = useCallback(tok => trackedSync('clicks', tok, syncListenClicksWithDrive), [trackedSync]);
+  const _debouncedClickSync = useRef(null);
+  if (!_debouncedClickSync.current) {
+    const d = debounce(() => { syncClicks().catch(() => {}); }, 600);
+    _debouncedClickSync.current = () => { notePending('clicks'); d(); };
+  }
+  const noteListen = useCallback((name, streamer, links) => {
+    lsSet(CLICKS_KEY, addListenClick(lsGet(CLICKS_KEY, {}), name, streamer, links, lsGet(LISTEN_KEY, null), Date.now()));
+    _debouncedClickSync.current();
+  }, []);
   const changeLinkFix = useCallback((name, patch) => {
     if (!name) return;
     const next = setLinkFix(lsGet(LINKFIX_KEY, {}), name, patch, Date.now());
@@ -6353,7 +6507,7 @@ function App() {
     _debouncedLinkSync.current();
   }, []);
   const shownArtistLinks = useMemo(() => applyLinkFixes(artistLinks, linkFixes), [artistLinks, linkFixes]);
-  const syncProblem = syncProblems.stars || syncProblems.follows || syncProblems.hidden || syncProblems.links || null;
+  const syncProblem = syncProblems.stars || syncProblems.follows || syncProblems.hidden || syncProblems.links || syncProblems.clicks || null;
   const clearFollows = useCallback(keys => {
     const next = clearFollowKeys(lsGet(FOLLOWS_KEY, {}), keys, Date.now());
     lsSet(FOLLOWS_KEY, next); setFollows(next);
@@ -6384,13 +6538,14 @@ function App() {
       try { await syncFollows(token); } catch {}
       try { await syncHidden(token); } catch {}
       try { await syncLinks(token); } catch {}
+      try { await syncClicks(token); } catch {}
       const n = Object.keys(r.stars).length;
       setDriveSyncMsg(r.firstBackup ? `Signed in · ${n} shows backed up`
         : r.restored > 0 ? `Synced — ${r.restored} saved show${r.restored > 1 ? 's' : ''} restored`
         : 'Synced with Drive');
     } catch (e) { setDriveSyncMsg('Sync error: ' + e.message); }
     finally { setDriveSyncing(false); setTimeout(() => setDriveSyncMsg(''), 6000); }
-  }, [prefs, syncStars, syncFollows, syncHidden, syncLinks]);
+  }, [prefs, syncStars, syncFollows, syncHidden, syncLinks, syncClicks]);
 
   useEffect(() => {
     const savedUser = lsGet(GDRIVE_USER_KEY, null);
@@ -6407,6 +6562,7 @@ function App() {
       syncFollows(tok).catch(() => {});
       syncHidden(tok).catch(() => {});
       syncLinks(tok).catch(() => {});
+      syncClicks(tok).catch(() => {});
       fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: `Bearer ${tok}` } })
         .then(r => r.json())
         .then(u => { if (u.email) { setDriveUser({ email: u.email }); lsSet(GDRIVE_USER_KEY, { email: u.email }); } })
@@ -6509,12 +6665,13 @@ function App() {
         syncFollows().catch(() => {});
         syncHidden().catch(() => {});
         syncLinks().catch(() => {});
+        syncClicks().catch(() => {});
       }
       hiddenAt = null;
     };
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
-  }, [syncStars, syncFollows, syncHidden, syncLinks]);
+  }, [syncStars, syncFollows, syncHidden, syncLinks, syncClicks]);
   // v19.38: changes that haven't reached Drive retry when the network comes
   // back and on any return to the app.
   // v19.40: while the app is open and visible it also pulls everything from
@@ -6522,7 +6679,7 @@ function App() {
   // last pull (a desktop window next to another one gets focus without ever
   // being hidden), so a window left open picks up the phone's changes.
   useEffect(() => {
-    const run = { stars: syncStars, follows: syncFollows, hidden: syncHidden, links: syncLinks };
+    const run = { stars: syncStars, follows: syncFollows, hidden: syncHidden, links: syncLinks, clicks: syncClicks };
     let lastPull = Date.now();   // the mount sync just ran
     const syncKinds = kinds => { for (const k of kinds) run[k]().catch(() => {}); };
     const pullAll = () => { lastPull = Date.now(); syncKinds(SYNC_KINDS); };
@@ -6550,7 +6707,7 @@ function App() {
       document.removeEventListener('visibilitychange', onVis);
       clearInterval(iv);
     };
-  }, [syncStars, syncFollows, syncHidden, syncLinks]);
+  }, [syncStars, syncFollows, syncHidden, syncLinks, syncClicks]);
   const savePrefs = p => {
     setPrefs(p); lsSet(PREFS_KEY, p); syncPrefsToDrive(p);
     if (p.regions && p.regions.length > 0) setHeaderRegion('all');
@@ -7358,7 +7515,7 @@ function App() {
     artistPanel && React.createElement(ArtistPanel, {
       artistName: artistPanel.name, events: allEvents, artistLinks: shownArtistLinks,
       isOwner: !!(driveUser && lsGet(ADMIN_KEY, false)), linkFixes, onSetLinkFix: changeLinkFix,
-      streamer: prefs.streamer || DEFAULT_STREAMER, onSetStreamer: k => savePrefs({ ...prefs, streamer: k }),
+      onListen: noteListen, streamer: prefs.streamer || DEFAULT_STREAMER, onSetStreamer: k => savePrefs({ ...prefs, streamer: k }),
       tags, tickets, tagIndex, follows, onSetFollow: changeFollow,
       onToggleTag: toggleTag, onToggleTicket: toggleTicket, onHide: hideEvent,
       onVenueClick: (vname) => {

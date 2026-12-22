@@ -135,9 +135,10 @@ const stat = (artist_name, listen_count, artist_mbid) => ({ artist_name, listen_
 test('ListenBrainz: ready-made totals, all-time plus this year', async () => {
   const api = lbApi({
     '/user/a%20b/listen-count': () => [200, { count: 9 }],
-    '/stats/user/a%20b/artists': q => [200, { artists: { all_time: [stat('Low', 400, MBID), stat('Beths', 9, null)], this_year: [stat('Low', 30, MBID)], year: [stat('Low', 8, MBID)] }[q.get('range')] }],
+    '/stats/user/a%20b/artists': q => [200, { to_ts: { all_time: 111, this_year: 222, year: 99 }[q.get('range')], artists: { all_time: [stat('Low', 400, MBID), stat('Beths', 9, null)], this_year: [stat('Low', 30, MBID)], year: [stat('Low', 8, MBID)] }[q.get('range')] }],
   });
-  assert.deepEqual(plain(await L.fetchLbHistory(api.get, 'a b', DEC)), { user: 'a b', at: DEC, all: [['Low', 400, MBID], ['Beths', 9]], recent: [['Low', 30, MBID]], since: 2026, counted: 0 });
+  assert.deepEqual(plain(await L.fetchLbHistory(api.get, 'a b', DEC)), { user: 'a b', at: DEC, all: [['Low', 400, MBID], ['Beths', 9]], recent: [['Low', 30, MBID]], since: 2026, counted: 0,
+    upto: { all: 111, recent: 222, recentFrom: new Date(2026, 0, 1).getTime() / 1000 } });
   const jan = plain(await L.fetchLbHistory(api.get, 'a b', JAN));
   assert.equal(jan.since, 2026, 'in January, last year still counts as recent');
   assert.deepEqual(jan.recent, [['Low', 30, MBID], ['Low', 8, MBID]]);
