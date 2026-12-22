@@ -167,7 +167,14 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.67
+// BAY SHOWS PWA  v19.68
+//
+// Changes vs v19.67: event types, and a one-screen Add Event form.
+//   - Edit and Add have a Type list (EVENT_TYPES): live, DJ, comedy, theater, dance,
+//     film, sports, karaoke, happy hour, other. It decides the tab. It is a normal
+//     field of the edit, so it goes to the shared sheet and the build keeps it
+//     (Apps Script v2.71, etSet); before, Live/DJ was a mark only you saw.
+//   - Add Event uses the Edit form's layout (EventFormFields) and a date picker.
 //
 // Changes vs v19.66: the Edit Event form fits an iPhone screen without scrolling.
 //   Live/DJ moved into the title row, date + genre share a row, and "Mark cancelled"
@@ -572,7 +579,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.67';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.68';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -625,7 +632,7 @@ const EB_DJ_SOURCES = new Set([
   'torch','trapsoul','15utah',
 ]);
 
-const OTHER_ET_TYPES = new Set(['comedy', 'film', 'sports', 'karaoke', 'happy_hour','other']);
+const OTHER_ET_TYPES = new Set(['comedy', 'theater', 'dance', 'film', 'sports', 'karaoke', 'happy_hour', 'other']);
 
 const _driveFileIds = (() => {
   try { return JSON.parse(localStorage.getItem(GDRIVE_FILEID_KEY) || '{}'); } catch { return {}; }
@@ -2834,16 +2841,31 @@ function searchHomePage(e, current, showDJ, otherTypes) {
 }
 // SEARCH_END
 
+// EVENT_TYPE_BEGIN (tested by apps-script/test/event-type-pick.test.js)
+// The types the edit and add forms offer; Code.js USER_EVENT_TYPES must match.
+const EVENT_TYPES = [
+  ['live', 'Live music'], ['dj', 'DJ / Club'], ['comedy', 'Comedy'], ['theater', 'Theater'],
+  ['dance', 'Dance'], ['film', 'Film'], ['sports', 'Sports'], ['karaoke', 'Karaoke'],
+  ['happy_hour', 'Happy hour'], ['other', 'Other'],
+];
 // ── DJ classification ────────────────────────────────────────────
+// etSet: a person chose the type, so it beats what the source suggests.
 function classifyDJ(event, djOverrides) {
   const override = djOverrides && djOverrides[event.id];
   if (override === 'live') return false;
   if (override === 'dj')   return true;
+  if (event.etSet) return event.et === 'dj';
   if (event.dj === true) return true;
   if (event.s && EB_DJ_SOURCES.has(event.s)) return true;
   if (event.et === 'dj') return true;
   return event.s === '19hz';
 }
+// The type a form shows for an event, in line with the tab it is listed on.
+function eventTypeOf(event) {
+  if (event._isDJ) return 'dj';
+  return event.et !== 'dj' && EVENT_TYPES.some(t => t[0] === event.et) ? event.et : 'live';
+}
+// EVENT_TYPE_END
 
 // ── Time / end-time inference ─────────────────────────────────────
 const pad = n => String(n).padStart(2, '0');
@@ -3630,8 +3652,68 @@ function CancelledCard({ event }) {
   );
 }
 
+// ── Edit / Add form (shared) ──────────────────────────────────────
+// Laid out to fit an iPhone screen without scrolling (v19.67 edit, v19.68 add).
+const FORM_BOX = { ...S.input, minWidth: 0, minHeight: '36px', display: 'block' };
+const formCell = (label, control, flex) =>
+  React.createElement("label", { style: { display: 'block', flex: flex || 1, minWidth: 0, marginBottom: '8px' } },
+    React.createElement("span", { style: { ...S.label, marginBottom: '2px' } }, label),
+    control
+  );
+const formRow = (...cells) => React.createElement("div", { style: { display: 'flex', gap: '8px' } }, ...cells);
+
+function EventFormSheet({ title, onClose, children }) {
+  return React.createElement("div", { style: S.modal, onClick: onClose },
+    React.createElement("div", { style: { ...S.modalInner, padding: '12px 16px calc(12px + var(--safe-bottom))', maxHeight: 'calc(var(--app-h) * 0.9)', overflowY: 'auto' }, onClick: e => e.stopPropagation() },
+      React.createElement("div", { style: { display: 'flex', alignItems: 'center', marginBottom: '4px' } },
+        React.createElement("div", { style: { ...S.modalTitle, flex: 1 } }, title),
+        React.createElement("button", { 'aria-label': 'Close without saving', style: { color: 'var(--text3)', fontSize: '20px', lineHeight: 1, padding: '8px 12px', margin: '-4px -12px -4px 0' }, onClick: onClose }, "×")
+      ),
+      children
+    )
+  );
+}
+
+// venueControl replaces the plain venue box. Genre only applies to music, so it
+// is off for the types listed on the Other tab.
+function EventFormFields({ form, set, venueControl }) {
+  const text = (label, key, placeholder, flex) =>
+    formCell(label, React.createElement("input", { style: FORM_BOX, value: form[key], onChange: set(key), placeholder: placeholder || '' }), flex);
+  const noGenre = OTHER_ET_TYPES.has(form.et);
+  return React.createElement(React.Fragment, null,
+    text("Artists (comma-separated)", "a", "Headliner, Support Act"),
+    venueControl || text("Venue", "v", "Venue name"),
+    formRow(
+      formCell("Type", React.createElement("select", { style: FORM_BOX, value: form.et, onChange: set('et') },
+        EVENT_TYPES.map(([id, label]) => React.createElement("option", { key: id, value: id }, label))
+      )),
+      formCell("Genre", React.createElement("select", { style: { ...FORM_BOX, opacity: noGenre ? 0.5 : 1 }, disabled: noGenre, value: noGenre ? '' : form.g, onChange: set('g') },
+        noGenre && React.createElement("option", { value: '' }, "—"),
+        GENRE_KEYS.map(g => React.createElement("option", { key: g, value: g }, GENRES[g].label)),
+        React.createElement("option", { value: "other" }, "Other")
+      ))
+    ),
+    formRow(
+      // appearance none: iOS otherwise keeps date inputs at their own width.
+      formCell("Date", React.createElement("input", { type: 'date', style: { ...FORM_BOX, WebkitAppearance: 'none', appearance: 'none' }, value: form.d, onChange: set('d') })),
+      text("Price", "p", "e.g. 15")
+    ),
+    formRow(text("Doors", "tDoors", "19:00"), text("Show", "tShow", "20:00"), text("End", "tEnd", "23:00")),
+    formRow(
+      formCell("Ages", React.createElement("select", { style: FORM_BOX, value: form.age, onChange: set('age') },
+        React.createElement("option", { value: "" }, "—"),
+        React.createElement("option", { value: "all" }, "All ages"),
+        React.createElement("option", { value: "21+" }, "21+"),
+        React.createElement("option", { value: "18+" }, "18+")
+      ), 2),
+      text("Link / Tickets URL", "lk", "https://…", 3)
+    ),
+    formCell("Notes", React.createElement("textarea", { style: { ...FORM_BOX, height: '52px', resize: 'vertical' }, value: form.n, onChange: set('n') }))
+  );
+}
+
 // ── EditModal ─────────────────────────────────────────────────────
-function EditModal({ event, onSubmitEdit, onSubmitCancel, onToggleDJ, onClose }) {
+function EditModal({ event, onSubmitEdit, onSubmitCancel, onClose }) {
   const toStr = v => {
     if (v === null || v === undefined) return '';
     if (Array.isArray(v)) return v.join(', ');
@@ -3644,6 +3726,7 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onToggleDJ, onClose })
     tDoors: toStr(event.t_doors || event.t),
     tShow:  toStr(event.t_show),
     tEnd:   toStr(event.te),
+    et:     eventTypeOf(event),
     g:      resolveGenre(event.g) || 'other',
     p:      event.p !== undefined && event.p !== null ? String(event.p) : '',
     age:    toStr(event.age),
@@ -3653,7 +3736,6 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onToggleDJ, onClose })
 
   const [form, setForm] = useState({ ...orig });
   const [confirmCancel, setConfirmCancel] = useState(false);
-  const [localDJType, setLocalDJType] = useState(event._isDJ ? 'dj' : 'live');
 
   const set = k => e => setForm(f => ({ ...f, [k]: e.target.value }));
 
@@ -3662,11 +3744,6 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onToggleDJ, onClose })
     document.addEventListener('keydown', h);
     return () => document.removeEventListener('keydown', h);
   }, []);
-
-  const handleDJToggle = (val) => {
-    setLocalDJType(val);
-    onToggleDJ && onToggleDJ(event.id, val);
-  };
 
   // The change is on the card at once and is sent in the background (EDITQ).
   const handleSave = () => {
@@ -3677,90 +3754,36 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onToggleDJ, onClose })
     if (form.tDoors.trim() !== orig.tDoors) changed.t_doors = form.tDoors.trim();
     if (form.tShow.trim()  !== orig.tShow)  changed.t_show  = form.tShow.trim();
     if (form.tEnd.trim()   !== orig.tEnd)   changed.te      = form.tEnd.trim();
-    if (form.g             !== orig.g)      changed.g       = form.g;
+    if (form.et            !== orig.et)     changed.et      = form.et;
+    if (form.g !== orig.g && !OTHER_ET_TYPES.has(form.et)) changed.g = form.g;
     if (form.p.trim()      !== orig.p)      changed.p       = form.p.trim();
     if (form.age           !== orig.age)    changed.age     = form.age;
     if (form.lk.trim()     !== orig.lk)     { changed.lk = form.lk.trim(); if (form.lk.trim()) { changed.links = { ...(event.links || {}), ticket: form.lk.trim() }; } }
     if (form.n.trim()      !== orig.n)      changed.n       = form.n.trim();
 
-    // Nothing in the form changed (the DJ / Live choice saves on its own).
     if (Object.keys(changed).length) onSubmitEdit(event.id, changed);
     onClose();
   };
 
   const handleCancel = () => { onSubmitCancel(event.id); onClose(); };
 
-  // v19.67: laid out to fit an iPhone screen without scrolling. The confirm buttons
-  // take the button row's place, so confirming adds only one line of text.
-  const box = { ...S.input, minWidth: 0, minHeight: '36px', display: 'block' };
-  const cell = (label, control, flex) =>
-    React.createElement("label", { style: { display: 'block', flex: flex || 1, minWidth: 0, marginBottom: '8px' } },
-      React.createElement("span", { style: { ...S.label, marginBottom: '2px' } }, label),
-      control
-    );
-  const text = (label, key, placeholder) =>
-    cell(label, React.createElement("input", { style: box, value: form[key], onChange: set(key), placeholder: placeholder || '' }));
-  const row = (...cells) => React.createElement("div", { style: { display: 'flex', gap: '8px' } }, ...cells);
+  // The confirm buttons take the button row's place, so confirming adds only one line.
+  return React.createElement(EventFormSheet, { title: "Edit Event", onClose },
+    React.createElement(EventFormFields, { form, set }),
 
-  return React.createElement("div", { style: S.modal, onClick: onClose },
-    React.createElement("div", { style: { ...S.modalInner, padding: '12px 16px calc(12px + var(--safe-bottom))', maxHeight: 'calc(var(--app-h) * 0.9)', overflowY: 'auto' }, onClick: e => e.stopPropagation() },
-      React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' } },
-        React.createElement("div", { style: { ...S.modalTitle, flex: 1 } }, "Edit Event"),
-        React.createElement("div", { role: 'group', 'aria-label': 'Event type', style: S.sectionToggle },
-          ['live', 'dj'].map(val =>
-            React.createElement("button", {
-              key: val, 'aria-pressed': localDJType === val,
-              style: {
-                fontSize: '11px', padding: '6px 10px', letterSpacing: '0.06em',
-                background: localDJType === val ? (val === 'dj' ? ink('#5b6cff') : 'var(--green)') : 'transparent',
-                color: localDJType === val ? 'var(--bg)' : 'var(--text2)',
-                borderRight: val === 'live' ? '1px solid var(--border)' : 'none',
-                fontWeight: localDJType === val ? 700 : 400,
-              },
-              onClick: () => handleDJToggle(val)
-            }, val === 'dj' ? 'DJ / Club' : 'Live Music')
-          )
-        ),
-        React.createElement("button", { 'aria-label': 'Close without saving', style: { color: 'var(--text3)', fontSize: '20px', lineHeight: 1, padding: '8px 12px', margin: '-4px -12px -4px 0' }, onClick: onClose }, "×")
-      ),
-
-      text("Artists (comma-separated)", "a", "Headliner, Support Act"),
-      text("Venue", "v", "Venue name"),
-      row(
-        // appearance none: iOS otherwise keeps date inputs at their own width.
-        cell("Date", React.createElement("input", { type: 'date', style: { ...box, WebkitAppearance: 'none', appearance: 'none' }, value: form.d, onChange: set('d') })),
-        cell("Genre", React.createElement("select", { style: box, value: form.g, onChange: set('g') },
-          GENRE_KEYS.map(g => React.createElement("option", { key: g, value: g }, GENRES[g].label)),
-          React.createElement("option", { value: "other" }, "Other")
-        ))
-      ),
-      row(text("Doors", "tDoors", "19:00"), text("Show", "tShow", "20:00"), text("End", "tEnd", "23:00")),
-      row(
-        text("Price", "p", "e.g. 15"),
-        cell("Ages", React.createElement("select", { style: box, value: form.age, onChange: set('age') },
-          React.createElement("option", { value: "" }, "—"),
-          React.createElement("option", { value: "all" }, "All ages"),
-          React.createElement("option", { value: "21+" }, "21+"),
-          React.createElement("option", { value: "18+" }, "18+")
-        ))
-      ),
-      text("Link / Tickets URL", "lk", "https://…"),
-      cell("Notes", React.createElement("textarea", { style: { ...box, height: '52px', resize: 'vertical' }, value: form.n, onChange: set('n') })),
-
-      confirmCancel && React.createElement("div", { role: 'alert', style: { fontSize: '11px', color: 'var(--red)', textAlign: 'center' } },
-        "Mark this show as cancelled for all users?"
-      ),
-      // "Never mind" sits where "Mark cancelled" was, so a double tap can't confirm.
-      confirmCancel
-        ? row(
-            React.createElement("button", { style: { ...S.btnSecondary, flex: 1 }, onClick: () => setConfirmCancel(false) }, "Never mind"),
-            React.createElement("button", { style: { ...S.btnPrimary, flex: 1, background: 'var(--red)', color: '#fff' }, onClick: handleCancel }, "Yes, cancelled")
-          )
-        : row(
-            React.createElement("button", { style: { ...S.btnSecondary, flex: 1, color: 'var(--red)', borderColor: 'var(--red)44' }, onClick: () => setConfirmCancel(true) }, "Mark cancelled"),
-            React.createElement("button", { style: { ...S.btnPrimary, flex: 1 }, onClick: handleSave }, "Save changes")
-          )
-    )
+    confirmCancel && React.createElement("div", { role: 'alert', style: { fontSize: '11px', color: 'var(--red)', textAlign: 'center' } },
+      "Mark this show as cancelled for all users?"
+    ),
+    // "Never mind" sits where "Mark cancelled" was, so a double tap can't confirm.
+    confirmCancel
+      ? formRow(
+          React.createElement("button", { style: { ...S.btnSecondary, flex: 1 }, onClick: () => setConfirmCancel(false) }, "Never mind"),
+          React.createElement("button", { style: { ...S.btnPrimary, flex: 1, background: 'var(--red)', color: '#fff' }, onClick: handleCancel }, "Yes, cancelled")
+        )
+      : formRow(
+          React.createElement("button", { style: { ...S.btnSecondary, flex: 1, color: 'var(--red)', borderColor: 'var(--red)44' }, onClick: () => setConfirmCancel(true) }, "Mark cancelled"),
+          React.createElement("button", { style: { ...S.btnPrimary, flex: 1 }, onClick: handleSave }, "Save changes")
+        )
   );
 }
 
@@ -3956,6 +3979,8 @@ function EventLinks({ event }) {
 // Returns a badge element for non-music event types shown on OTHER page.
 const ET_LABELS = {
   comedy:     { label: 'Comedy',    color: '#ca8a04' },
+  theater:    { label: 'Theater',   color: '#dc2626' },
+  dance:      { label: 'Dance',     color: '#c026d3' },
   film:       { label: 'Film',      color: '#0891b2' },
   sports:     { label: 'Sports',    color: '#16a34a' },
   karaoke:    { label: 'Karaoke',   color: '#db2777' },
@@ -5702,129 +5727,56 @@ function AddModal({ onAdd, onClose, driveUser, venueList }) {
   const VENUE_OTHER = '__other__';
   const [form, setForm] = useState({
     a: '', v: '', vOther: '', d: todayStr(),
-    tDoors: '', tStart: '', tEnd: '',
-    g: 'Rock', p: '', age: '', n: '', lk: ''
+    tDoors: '', tShow: '', tEnd: '',
+    et: 'live', g: 'Rock', p: '', age: '', n: '', lk: ''
   });
   const set = k => e => setForm(f => ({ ...f, [k]: e.target.value }));
 
   const resolvedVenue = form.v === VENUE_OTHER ? form.vOther.trim() : form.v;
-  const resolvedTime = (form.tStart || form.tDoors || '').trim();
+  const resolvedTime = (form.tShow || form.tDoors || '').trim();
+
+  const canSave = !!form.d && !!(form.a.trim() || resolvedVenue);
 
   // The show is listed at once and is sent in the background (EDITQ).
   const handleSave = () => {
-    if (!form.a.trim() && !resolvedVenue) return;
+    if (!canSave) return;
 
     const payload = {
       ...form,
       v:  resolvedVenue,
       t:  resolvedTime,
       te: form.tEnd.trim(),
+      g:  OTHER_ET_TYPES.has(form.et) ? '' : form.g,
     };
-    delete payload.vOther; delete payload.tDoors; delete payload.tStart; delete payload.tEnd;
+    delete payload.vOther; delete payload.tDoors; delete payload.tShow; delete payload.tEnd;
     onAdd(payload);
     onClose();
   };
 
   const isSignedIn = !!driveUser;
 
-  const field = (label, key, placeholder, hint) =>
-    React.createElement("div", { style: S.inputGroup },
-      React.createElement("label", { style: S.label },
-        label,
-        hint && React.createElement("span", { style: { color: 'var(--text3)', fontWeight: 'normal', marginLeft: '6px' } }, hint)
-      ),
-      React.createElement("input", { style: S.input, value: form[key], onChange: set(key), placeholder: placeholder || '' })
-    );
+  const venueControl = React.createElement(React.Fragment, null,
+    formCell("Venue", React.createElement("select", { style: FORM_BOX, value: form.v, onChange: set('v') },
+      React.createElement("option", { value: "" }, "— select venue —"),
+      (venueList || []).map(v => React.createElement("option", { key: v, value: v }, v)),
+      React.createElement("option", { value: VENUE_OTHER }, "Other (type below)")
+    )),
+    form.v === VENUE_OTHER && React.createElement("input", {
+      'aria-label': 'Venue name', style: { ...FORM_BOX, margin: '-4px 0 8px' },
+      value: form.vOther, onChange: set('vOther'), placeholder: "Venue name"
+    })
+  );
 
-  return React.createElement("div", { style: S.modal, onClick: onClose },
-    React.createElement("div", { style: { ...S.modalInner, maxHeight: 'calc(var(--app-h) * 0.9)', overflowY: 'auto' }, onClick: e => e.stopPropagation() },
-      React.createElement("div", { style: S.modalTitle }, "Add Event"),
-
-      React.createElement("div", {
-        style: { fontSize: '10px', color: isSignedIn ? 'var(--green)' : 'var(--text3)',
-                 marginBottom: '10px', paddingBottom: '8px', borderBottom: '1px solid var(--border2)' }
-      }, isSignedIn
-        ? `✓ ${driveUser.email} — event will be shared with all users after the next rebuild`
-        : '⚠ Sign in with Google (sync icon) to share events with all users'),
-
-      React.createElement("div", { style: S.inputGroup },
-        React.createElement("label", { style: S.label },
-          "Artists",
-          React.createElement("span", { style: { color: 'var(--text3)', fontWeight: 'normal', marginLeft: '6px' } }, "separate multiple with commas")
-        ),
-        React.createElement("input", {
-          style: S.input, value: form.a, onChange: set('a'),
-          placeholder: "Headliner, Support Act, Opener"
-        })
-      ),
-
-      React.createElement("div", { style: S.inputGroup },
-        React.createElement("label", { style: S.label }, "Venue"),
-        React.createElement("select", { style: S.input, value: form.v, onChange: set('v') },
-          React.createElement("option", { value: "" }, "— select venue —"),
-          (venueList || []).map(v => React.createElement("option", { key: v, value: v }, v)),
-          React.createElement("option", { value: VENUE_OTHER }, "Other (type below)")
-        ),
-        form.v === VENUE_OTHER && React.createElement("input", {
-          style: { ...S.input, marginTop: '4px' },
-          value: form.vOther, onChange: set('vOther'),
-          placeholder: "Venue name"
-        })
-      ),
-
-      field("Date", "d", "YYYY-MM-DD"),
-
-      React.createElement("div", { style: S.inputGroup },
-        React.createElement("label", { style: S.label }, "Times"),
-        React.createElement("div", { style: { display: 'flex', gap: '6px' } },
-          React.createElement("div", { style: { flex: 1 } },
-            React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', marginBottom: '2px' } }, "Doors"),
-            React.createElement("input", { style: S.input, value: form.tDoors, onChange: set('tDoors'), placeholder: "19:00" })
-          ),
-          React.createElement("div", { style: { flex: 1 } },
-            React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', marginBottom: '2px' } }, "Show starts"),
-            React.createElement("input", { style: S.input, value: form.tStart, onChange: set('tStart'), placeholder: "20:00" })
-          ),
-          React.createElement("div", { style: { flex: 1 } },
-            React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', marginBottom: '2px' } }, "End"),
-            React.createElement("input", { style: S.input, value: form.tEnd, onChange: set('tEnd'), placeholder: "23:00" })
-          )
-        )
-      ),
-
-      React.createElement("div", { style: S.inputGroup },
-        React.createElement("label", { style: S.label }, "Genre"),
-        React.createElement("select", { style: S.input, value: form.g, onChange: set('g') },
-          GENRE_KEYS.map(g => React.createElement("option", { key: g, value: g }, GENRES[g].label))
-        )
-      ),
-
-      React.createElement("div", { style: { display: 'flex', gap: '8px' } },
-        React.createElement("div", { style: { ...S.inputGroup, flex: 1 } },
-          React.createElement("label", { style: S.label }, "Price"),
-          React.createElement("input", { style: S.input, value: form.p, onChange: set('p'), placeholder: "e.g. 15" })
-        ),
-        React.createElement("div", { style: { ...S.inputGroup, flex: 1 } },
-          React.createElement("label", { style: S.label }, "Ages"),
-          React.createElement("select", { style: S.input, value: form.age, onChange: set('age') },
-            React.createElement("option", { value: "" }, "—"),
-            React.createElement("option", { value: "all" }, "All ages"),
-            React.createElement("option", { value: "21+" }, "21+"),
-            React.createElement("option", { value: "18+" }, "18+")
-          )
-        )
-      ),
-
-      field("Link / Tickets URL", "lk", "https://…"),
-
-      React.createElement("div", { style: S.inputGroup },
-        React.createElement("label", { style: S.label }, "Notes"),
-        React.createElement("textarea", { style: { ...S.input, height: '52px', resize: 'vertical' }, value: form.n, onChange: set('n') })
-      ),
-
-      React.createElement("button", { style: S.btnPrimary, onClick: handleSave }, isSignedIn ? 'Share Event' : 'Save Locally'),
-      React.createElement("button", { style: S.btnSecondary, onClick: onClose }, "Cancel")
-    )
+  return React.createElement(EventFormSheet, { title: "Add Event", onClose },
+    React.createElement("div", {
+      style: { fontSize: '10px', color: isSignedIn ? 'var(--green)' : 'var(--text3)', marginBottom: '8px' }
+    }, isSignedIn
+      ? '✓ Shared with all users after the next rebuild'
+      : '⚠ Sign in with Google (sync icon) to share with all users'),
+    React.createElement(EventFormFields, { form, set, venueControl }),
+    React.createElement("button", {
+      style: { ...S.btnPrimary, opacity: canSave ? 1 : 0.5 }, disabled: !canSave, onClick: handleSave
+    }, isSignedIn ? 'Share event' : 'Save on this device')
   );
 }
 
@@ -7334,6 +7286,7 @@ function App() {
           Object.entries(ed.fields || {}).filter(([, v]) => v !== '' && v !== null && v !== undefined)
         );
         if (nonEmpty.lk && !nonEmpty.links) nonEmpty.links = { ...(out.links || {}), ticket: nonEmpty.lk };
+        if (nonEmpty.et) nonEmpty.etSet = true;
         out = { ...out, ...nonEmpty, _edited: true, _editPending: isPending(ed.submittedAt, builtAt) };
       }
       if (out._cancelPending && builtAt && !isPending(null, builtAt)) out._cancelPending = false;
@@ -7344,7 +7297,7 @@ function App() {
     // An added show the build has picked up comes from the feed (same id).
     const inFeed = new Set(events.map(e => e.id));
     const localAdds = ov.adds.filter(e => !inFeed.has(e.id)).map(e => ({
-      ...e, _manual: !e.community, _localAdd: true, _cancelPending: false, _editPending: false,
+      ...e, etSet: !!e.et, _manual: !e.community, _localAdd: true, _cancelPending: false, _editPending: false,
     }));
 
     return [...localAdds, ...serverMerged].map(e => ({ ...e, _isDJ: classifyDJ(e, djOverrides) }));
@@ -7709,6 +7662,8 @@ function App() {
     const entry = { event_id, fields, submittedAt: now };
     if (idx >= 0) ov.edits[idx] = joinEdits(ov.edits[idx], entry); else ov.edits.push(entry);
     saveOverrides(ov); setOverridesTick(t => t + 1);
+    // A DJ/live mark beats the event's type, so an older mark must not undo this choice.
+    if (fields.et) toggleDJ(event_id, fields.et === 'dj' ? 'dj' : 'live');
     _debouncedMarksSync.current();
     if (driveUser && COMMUNITY_ENDPOINT) sendEdit(driveUser.email, { type: 'edit', event: { event_id, ...editForSheet(fields) } });
   }, [driveUser, sendEdit]);
@@ -8106,7 +8061,6 @@ function App() {
       event: editingEvent,
       onSubmitEdit: submitEdit,
       onSubmitCancel: submitCancel,
-      onToggleDJ: toggleDJ,
       onClose: () => setEditingEvent(null),
     }),
     showUsers && React.createElement(UsersModal, { onClose: () => setShowUsers(false) }),
