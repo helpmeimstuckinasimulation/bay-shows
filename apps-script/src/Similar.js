@@ -15,7 +15,8 @@
 // passes that add up: "wide" (N=50, the whole top 100) and "close" (N=10, the top
 // 20). Seen in a close pass = close.
 //
-// Runs inside backfillMusicBrainz for at most SIMILAR_RUN_MS. State is in Drive
+// Runs inside backfillMusicBrainz for at most SIMILAR_RUN_MS (SIMILAR_FIRST_MS
+// until every artist has had one pass). State is in Drive
 // (bay_shows_similar): {artist cache key: {m: mbid, p: passes done, t: day of the
 // last one, c: [close names], o: [other names]}}. Off: Script Property
 // SIMILAR_OFF = 1.
@@ -25,6 +26,7 @@ var SIMILAR_URL_        = 'https://api.listenbrainz.org/1/lb-radio/artist/';
 var SIMILAR_PASSES      = ['wide', 'close', 'wide', 'close', 'wide'];   // ~82% of the top 100, ~69% of the top 20 marked close
 var SIMILAR_N_          = { wide: 50, close: 10 };
 var SIMILAR_RUN_MS      = 60 * 1000;
+var SIMILAR_FIRST_MS    = 120 * 1000;   // while some artists have never been asked about
 var SIMILAR_BATCH       = 10;     // requests at once
 var SIMILAR_BATCH_MS    = 4000;   // at least this long per batch: 25 per 10 s
 var SIMILAR_REDO_DAYS   = 60;     // start over (similarity is recomputed as people listen)
@@ -38,8 +40,11 @@ function similarMbid_(entry) {
 }
 
 // Pure. Drops artists no longer listed or matched to another id; returns
-// {state, due: [cache keys]}, fewest passes first so every artist gets one early.
-function similarPlan_(state, artists, mbCache, redoBefore, emptyBefore) {
+// {state, due: [cache keys]}: fewest passes first so every artist gets one early,
+// then the soonest next show (v2.73; it was alphabetical, so for the first days
+// the app only had artists starting with a digit, A or B).
+//   nextShow {cache key: 'yyyy-mm-dd'}; an artist missing from it goes last.
+function similarPlan_(state, artists, mbCache, redoBefore, emptyBefore, nextShow) {
   var out = {}, due = [];
   Object.keys(artists).forEach(function(k) {
     var m = similarMbid_(mbCache[k]);
@@ -50,11 +55,12 @@ function similarPlan_(state, artists, mbCache, redoBefore, emptyBefore) {
     var empty = s.p > 0 && !s.c.length && !s.o.length;
     if (empty ? s.t <= emptyBefore : s.p < SIMILAR_PASSES.length || s.t <= redoBefore) due.push(k);
   });
+  var next = function(k) { return (nextShow && nextShow[k]) || '9999'; };
   var left = function(k) { return out[k].p % SIMILAR_PASSES.length; };
   // A finished list that is due again comes after the unfinished ones.
   due.sort(function(a, b) {
     var fa = out[a].p >= SIMILAR_PASSES.length, fb = out[b].p >= SIMILAR_PASSES.length;
-    return (fa - fb) || (left(a) - left(b)) || (a < b ? -1 : 1);
+    return (fa - fb) || (left(a) - left(b)) || (next(a) < next(b) ? -1 : next(a) > next(b) ? 1 : a < b ? -1 : 1);
   });
   return { state: out, due: due };
 }
@@ -90,6 +96,20 @@ function similarPayload_(state, builtAt) {
   return { _meta: { built_at: builtAt, format: 1 }, names: names, sim: sim };
 }
 
+// Pure. {artist cache key: day of its next show} from the built feed's events.
+function similarNextShows_(events, today) {
+  var out = {};
+  (events || []).forEach(function(ev) {
+    if (!ev || !ev.d || ev.d < today) return;
+    (ev.a || []).forEach(function(a) {
+      if (!a || !String(a).trim()) return;
+      var k = artistCacheKey(a);
+      if (!out[k] || ev.d < out[k]) out[k] = ev.d;
+    });
+  });
+  return out;
+}
+
 // Called by backfillMusicBrainz. Never throws.
 function similarRefresh_(artists, mbCache, today) {
   try {
@@ -97,11 +117,15 @@ function similarRefresh_(artists, mbCache, today) {
     var t0 = Date.now(), saved = {};
     try { saved = JSON.parse(readJsonFile(SIMILAR_DOC_NAME) || '{}') || {}; }
     catch (e) { Logger.log('similar: saved lists unreadable, starting over: ' + e); }
-    var plan = similarPlan_(saved, artists, mbCache, offsetDate(-SIMILAR_REDO_DAYS), offsetDate(-SIMILAR_EMPTY_DAYS));
+    var nextShow = {};
+    try { nextShow = similarNextShows_((JSON.parse(readJsonFile(OUTPUT_DOC_NAME) || '{}') || {}).events, today); }
+    catch (e) { Logger.log('similar: no show dates (' + e + '), going alphabetically'); }
+    var plan = similarPlan_(saved, artists, mbCache, offsetDate(-SIMILAR_REDO_DAYS), offsetDate(-SIMILAR_EMPTY_DAYS), nextShow);
     var state = plan.state, due = plan.due, calls = 0, stopped = '';
+    var budget = due.length && state[due[0]].p === 0 ? SIMILAR_FIRST_MS : SIMILAR_RUN_MS;
     // An artist with passes left rejoins the end of the line, so a short list
     // can finish in one run.
-    while (due.length && !stopped && Date.now() - t0 < SIMILAR_RUN_MS) {
+    while (due.length && !stopped && Date.now() - t0 < budget) {
       var batch = due.splice(0, SIMILAR_BATCH), b0 = Date.now();
       var resps = UrlFetchApp.fetchAll(batch.map(function(k) {
         return {

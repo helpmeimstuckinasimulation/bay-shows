@@ -17,7 +17,7 @@ const block = name => {
 const ctx = {};
 vm.createContext(ctx);
 vm.runInContext(['FOLLOW', 'DIRECTORY', 'LISTEN'].map(block).join('\n') + `
-;globalThis.__l = { setFollow, directoryRows, similarSuggestions, similarWhy };`, ctx);
+;globalThis.__l = { setFollow, directoryRows, similarSuggestions, similarWhy, listenSuggestions, listenFollows };`, ctx);
 const L = ctx.__l;
 const plain = o => JSON.parse(JSON.stringify(o));
 
@@ -67,6 +67,23 @@ test('an artist set to not following is not a reason; a few plays are not either
   assert.deepEqual(run({ Codeine: [['Low'], []] }, { hist: lb([['Low', 2]]) }), []);
 });
 
+test('not following set while the list is open applies at once, follows and dismissals wait', () => {
+  const base = follow('Low'), f = (st, n, s) => L.setFollow(st, 'a', n, s, 2000);
+  const now = f(f(f(base, 'Codeine', 'm'), 'Hum', 'f'), 'Seam', '');
+  const lists = { Codeine: [['Low'], []], Hum: [['Low'], []], Seam: [['Low'], []] };
+  assert.deepEqual(names(run(lists, { follows: L.listenFollows(base, now) })).sort(), ['Hum', 'Seam']);
+  assert.deepEqual(run(lists, { follows: L.listenFollows(base, f(base, 'Low', 'm')) }), [], 'and it stops being a reason');
+  const rows = L.directoryRows([ev('Codeine'), ev('Hum')], 'a', { today: '2026-12-21' });
+  assert.deepEqual(names(plain(L.listenSuggestions(lb([['Codeine', 50], ['Hum', 50]]), rows, () => ({}), L.listenFollows(base, now)).soon)), ['Hum']);
+});
+
+test('not following covers other spacings, and the name the person plays it by', () => {
+  const muted = n => L.setFollow(follow('Low'), 'a', n, 'm', 2000), one = [['Low'], []];
+  assert.deepEqual(run({ 'Hell Bound Pound': one }, { follows: muted('Hellbound Pound') }), []);
+  const id = 's'.repeat(22), hist = { sp: { at: 1, short: [], medium: [], long: [], following: [], saved: [] }, lb: { all: [['Too $hort', 1, M('a')]], recent: [] } };
+  assert.deepEqual(run({ 'Too Short': one }, { hist, follows: muted('Too $hort'), links: { 'Too Short': { spotify: 'https://open.spotify.com/artist/' + id, musicbrainz: 'https://musicbrainz.org/artist/' + M('a') } } }), []);
+});
+
 test('listens that began here do not make an artist a reason', () => {
   const hist = lb([['Low', 5]]);
   hist.lb.upto = { all: 9999 };
@@ -112,6 +129,18 @@ test('plan: only trusted ids, fewest passes first, unlisted and re-matched artis
   assert.deepEqual(Object.keys(r.state).sort(), ['done', 'hum', 'low', 'moved', 'quiet']);
   assert.deepEqual(r.state.moved.c, []);
   assert.ok(plain(s.similarPlan_(state, artists, cache, '2026-12-01', '2026-12-01')).due.includes('quiet'), 'empty ones are asked again later');
+});
+
+test('plan: equal passes go by next show, not by name; unknown dates last', () => {
+  const s = loadScript({ now: NOW });
+  const cache = Object.fromEntries(['alpha', 'beta', 'zulu', 'yankee'].map((k, i) => [k, { mbid: M(String(i)), pin: M(String(i)) }]));
+  const artists = Object.fromEntries(Object.keys(cache).map(k => [k, k]));
+  const events = [{ d: '2027-03-01', a: ['Alpha', 'Zulu'] }, { d: '2026-12-23', a: ['Zulu'] }, { d: '2026-12-01', a: ['Beta'] }, { d: '2027-01-01', a: ['Yankee', ''] }];
+  const next = plain(s.similarNextShows_(events, '2026-12-22'));
+  assert.deepEqual(next, { alpha: '2027-03-01', zulu: '2026-12-23', yankee: '2027-01-01' });
+  assert.deepEqual(plain(s.similarPlan_({}, artists, cache, '', '', next)).due, ['zulu', 'yankee', 'alpha', 'beta']);
+  const asked = { zulu: { m: M('2'), p: 1, t: '2026-12-22', c: [], o: ['X'] } };
+  assert.deepEqual(plain(s.similarPlan_(asked, artists, cache, '', '', next)).due, ['yankee', 'alpha', 'beta', 'zulu']);
 });
 
 test('passes add up: a close pass promotes, a refresh starts over but survives an empty answer', () => {

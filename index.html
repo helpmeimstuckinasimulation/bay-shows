@@ -169,7 +169,7 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 // ─────────────────────────────────────────────────────────────────
 // BAY SHOWS PWA  v19.70
 //
-// Changes vs v19.68: show only events with artists you follow or that are suggested.
+// Changes vs v19.69: show only events with artists you follow or that are suggested.
 //   - ♥ Following and Filters have "ONLY SHOWS WITH": ♥ Artists, ♥ Venues, Suggested
 //     (PICKS block, prefs.picks). Any mix; a show with either passes. It replaces the
 //     "Following only" switch, which carries over as ♥ Artists + ♥ Venues.
@@ -177,6 +177,13 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 //     its artist is suggested while the filter is on. The history and the similar
 //     list are only read when the filter is on (or Suggestions is open).
 //   - Clearing the filters no longer resets the preferred streamer.
+//
+// Changes vs v19.68:
+//   - Suggestions: an artist set to "Not following" from its page leaves all
+//     three lists at once (it stayed, unmarked, until the list was reopened) and
+//     stops being a "because you play X" reason. Names spaced differently
+//     ("Hell Bound Pound" / "Hellbound Pound") count as the same decision.
+//     listenFollows / listenDecided, similar.test.js.
 //
 // Changes vs v19.67: event types, and a one-screen Add Event form.
 //   - Edit and Add have a Type list (EVENT_TYPES): live, DJ, comedy, theater, dance,
@@ -1787,12 +1794,22 @@ const listenMatcher = (artists, linksOf) => {
 // name -> whether any follow record already covers it.
 const listenDecided = follows => {
   const st = follows || {}, idx = buildFollowIndex(st), cache = new Map();
+  // Same letters, spaced differently: "Hellbound Pound" covers "Hell Bound Pound".
+  const joined = new Set(idx.artists.filter(r => r.key.length >= 6).map(r => r.key.replace(/ /g, '')));
   return name => {
-    if (validFollowRec(st[followKey('a', name)])) return true;
+    if (validFollowRec(st[followKey('a', name)]) || joined.has(followNameKey(name).replace(/ /g, ''))) return true;
     const r = followRecFor(name, idx.artists, cache, false);
     return !!(r && r.s);
   };
 };
+// The follows a list was made from (base: rows stay put after ♡ or ✕, so they
+// can be undone), plus whatever is set to not following now: those leave the
+// suggestions at once, and stop being a reason for others (v19.69).
+function listenFollows(base, follows) {
+  const out = { ...(base || {}) };
+  for (const k of Object.keys(follows || {})) if (validFollowRec(follows[k]) && follows[k].s === 'm') out[k] = follows[k];
+  return out;
+}
 function listenSuggestions(hist, rows, linksOf, follows, clicks) {
   const artists = listenArtists(hist, clicks);
   const match = listenMatcher(artists, linksOf), decided = listenDecided(follows);
@@ -1830,9 +1847,10 @@ function similarSuggestions(similar, simKeyOf, hist, rows, linksOf, follows, cli
   for (const k of Object.keys(follows || {})) {
     const r = follows[k], key = k.slice(2);
     if (k[0] !== 'a' || !validFollowRec(r)) continue;
-    if (r.s === 'm') seeds.delete(key);
-    else if (r.s === 'f') { const s = seeds.get(key); seeds.set(key, { name: r.n || key, plays: !!s, w: Math.max(SIMILAR_FOLLOW_W, s ? s.w : 0) }); }
+    if (r.s === 'f') { const s = seeds.get(key); seeds.set(key, { name: r.n || key, plays: !!s, w: Math.max(SIMILAR_FOLLOW_W, s ? s.w : 0) }); }
   }
+  const marks = buildFollowIndex(follows || {}).artists, seen = new Map();
+  for (const [key, s] of seeds) { const r = followRecFor(s.name, marks, seen, false); if (r && r.s === 'm') seeds.delete(key); }
   if (!seeds.size) return [];
   const seedAt = names.map(n => { const key = followNameKey(n), s = seeds.get(key); return s ? { key, ...s } : null; });
   const df = new Map();
@@ -1851,7 +1869,7 @@ function similarSuggestions(similar, simKeyOf, hist, rows, linksOf, follows, cli
     if (!via.some(v => v.close) && via.length < 2) continue;
     if (decided(row.name)) continue;
     const a = match(row);
-    if (a && (listenCounts(a) || listenHeld(a))) continue;   // already in the other lists
+    if (a && (listenCounts(a) || listenHeld(a) || decided(a.name))) continue;   // in the other lists, or decided under the name they play it by
     via.sort((x, y) => y.w - x.w || (x.name < y.name ? -1 : 1));
     out.push({ key: row.key, name: row.name, n: row.n, next: row.next, r: row.r, city: row.city, via, score: via.reduce((t, v) => t + v.w, 0) });
   }
@@ -4744,8 +4762,9 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
 
   const today = todayStr();
   const rows = useMemo(() => listenRows(events, today), [events, today]);
-  const lists = useMemo(() => listenSuggestions(hist, rows, n => (artistLinks || {})[linkFixKey(n)], base, lsGet(CLICKS_KEY, {})), [hist, rows, artistLinks, base]);
-  const alike = useMemo(() => similarSuggestions(similar, linkFixKey, hist, rows, n => (artistLinks || {})[linkFixKey(n)], base, lsGet(CLICKS_KEY, {})), [similar, hist, rows, artistLinks, base]);
+  const chosen = useMemo(() => listenFollows(base, follows), [base, follows]);
+  const lists = useMemo(() => listenSuggestions(hist, rows, n => (artistLinks || {})[linkFixKey(n)], chosen, lsGet(CLICKS_KEY, {})), [hist, rows, artistLinks, chosen]);
+  const alike = useMemo(() => similarSuggestions(similar, linkFixKey, hist, rows, n => (artistLinks || {})[linkFixKey(n)], chosen, lsGet(CLICKS_KEY, {})), [similar, hist, rows, artistLinks, chosen]);
   const has = !!(hist.lb || hist.sp);
   // Without a listening history only the similar list has anything to go on.
   const view = has ? tab : 'similar';
