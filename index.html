@@ -42,11 +42,60 @@
       --red:      #ff4d4d;
       --green:    #47ff8e;
       --blue:     #47b8ff;
+      --ink:      100%;               /* how much of a genre/badge color its text keeps, see ink() */
+      --new-tint: #e8ff4714;
+      --scrim:    rgba(0,0,0,0.8);
+      --veil:     rgba(10,10,15,0.87); /* chips and notes over the map */
+      --map-bg:   #0e0e13;
+      --pin:      #18181fee;
+      --pin-text: #d8d8e0;
+      --pin-line: #6a6a7a;
+      --pin-group:#262633ee;
+      --pin-group-line: #8a8a9c;
+      --pin-sel:  #fff;
+      --pin-halo: #000;
+      --map-icon: invert(1);
+      --scheme:   dark;               /* native date/time pickers */
       --mono:     'JetBrains Mono', monospace;
       --radius:   4px;
       --safe-top:    env(safe-area-inset-top, 0px);
       --safe-bottom: env(safe-area-inset-bottom, 0px);
     }
+    /* Light theme (v19.55). Same names as above; themes.test.js checks contrast.
+       --accent is both text and a fill under --bg text, so it's a dark olive here. */
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg:       #fbfbfd;
+      --bg2:      #f2f2f6;
+      --bg3:      #e9e9ef;
+      --border:   #c6c6d2;
+      --border2:  #dedee6;
+      --text:     #1a1a22;
+      --text2:    #4c4c5e;
+      --text3:    #656577;
+      --accent:   #5a6900;
+      --accent2:  #465200;
+      --red:      #c22626;
+      --green:    #0a6e38;
+      --blue:     #0b62a0;
+      --ink:      58%;
+      --new-tint: #5a69001a;
+      --scrim:    rgba(0,0,0,0.5);
+      --veil:     rgba(251,251,253,0.93);
+      --map-bg:   #f2f3f0;
+      --pin:      #fffffff2;
+      --pin-text: #1a1a22;
+      --pin-line: #77778a;
+      --pin-group:#e4e4ecf2;
+      --pin-group-line: #656577;
+      --pin-sel:  #1a1a22;
+      --pin-halo: #fff;
+      --map-icon: none;
+      --scheme:   light;
+    }
+    /* The installed iPhone app always draws the clock and battery in white
+       (black-translucent, fixed at launch), so keep a dark strip behind them. */
+    :root[data-theme="light"] body::before { content: ''; position: fixed; top: 0; left: 0; right: 0; height: var(--safe-top); background: #0a0a0f; z-index: 9999; pointer-events: none; }
     html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--mono); font-size: 13px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
     #root { height: 100%; }
     a { color: inherit; text-decoration: none; }
@@ -56,6 +105,46 @@
     ::-webkit-scrollbar-track { background: var(--bg); }
     ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
   </style>
+  <script>
+// THEME_BEGIN
+// v19.55. Runs before the first paint so the page never flashes the other theme.
+// The choice is per device (localStorage, not Drive), like the browser's own.
+const THEME_KEY = 'bay-theme-v1';
+const THEMES = ['system', 'light', 'dark'];
+const DEFAULT_THEME = 'dark';                 // the only look before v19.55
+const THEME_BARS = { light: '#fbfbfd', dark: '#0a0a0f' };   // = --bg of each
+const themeMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+let themeNow = DEFAULT_THEME;                 // the choice in use, even if storage is blocked
+function validTheme(t) { return THEMES.indexOf(t) >= 0 ? t : DEFAULT_THEME; }
+function readTheme() {
+  try { return validTheme(localStorage.getItem(THEME_KEY)); } catch (e) { return DEFAULT_THEME; }
+}
+// 'light' or 'dark', whichever is on screen for this choice.
+function resolveTheme(choice) {
+  return choice === 'system' ? (themeMedia && themeMedia.matches ? 'light' : 'dark') : choice;
+}
+function applyTheme(choice) {
+  themeNow = validTheme(choice);
+  const shown = resolveTheme(themeNow);
+  document.documentElement.setAttribute('data-theme', shown);
+  const bar = document.querySelector('meta[name="theme-color"]');
+  if (bar) bar.setAttribute('content', THEME_BARS[shown]);
+  window.dispatchEvent(new Event('bay-theme'));
+}
+function setTheme(choice) {
+  try { localStorage.setItem(THEME_KEY, validTheme(choice)); } catch (e) {}
+  applyTheme(choice);
+}
+applyTheme(readTheme());
+if (themeMedia) {
+  const onSystem = () => { if (themeNow === 'system') applyTheme('system'); };
+  if (themeMedia.addEventListener) themeMedia.addEventListener('change', onSystem);
+  else if (themeMedia.addListener) themeMedia.addListener(onSystem);
+}
+// Another tab changed it.
+window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(readTheme()); });
+// THEME_END
+  </script>
 </head>
 <body>
   <div id="root"></div>
@@ -65,7 +154,15 @@
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.54
+// BAY SHOWS PWA  v19.55
+//
+// Changes vs v19.54 (light theme):
+//   - ◐ in the bottom bar picks the theme: Match system, Light or Dark. Dark
+//     stays the default. Saved per device (bay-theme-v1), applied in <head>
+//     before the first paint (THEME block). The map follows (positron / dark).
+//   - Colors that don't come from the CSS variables (genres, badges, streamers)
+//     go through ink() where they're text, so they darken on a light page.
+//     themes.test.js checks contrast.
 //
 // Changes vs v19.53:
 //   - Suggestions has a third list, SIMILAR: artists with upcoming shows that
@@ -390,7 +487,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.54';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.55';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -3060,6 +3157,62 @@ function nextWeekKey(currentDay, dayKeys) {
   return dayKeys.find(k => k >= targetStr) || null;
 }
 
+// ── Theme (v19.55) ────────────────────────────────────────────────
+// The text form of a fixed color (genre, badge, streamer): as is on dark,
+// mixed toward black on light. Tints and borders behind it keep the raw color.
+// Browsers without color-mix (iOS before 16.2) get the raw color in both.
+const HAS_COLOR_MIX = !!(window.CSS && CSS.supports && CSS.supports('color', 'color-mix(in srgb, red 60%, black)'));
+function ink(color) { return HAS_COLOR_MIX ? `color-mix(in srgb, ${color} var(--ink), black)` : color; }
+
+// [choice, 'light' | 'dark' on screen]
+function useTheme() {
+  const read = () => themeNow + ' ' + resolveTheme(themeNow);
+  const [v, setV] = useState(read);
+  useEffect(() => {
+    const on = () => setV(read());
+    window.addEventListener('bay-theme', on); on();
+    return () => window.removeEventListener('bay-theme', on);
+  }, []);
+  return v.split(' ');
+}
+
+const THEME_ROWS = [
+  { id: 'system', icon: '◐', label: 'Match system' },
+  { id: 'light',  icon: '☀\uFE0E', label: 'Light' },
+  { id: 'dark',   icon: '☾', label: 'Dark' },
+];
+
+// ◐ in the bottom bar. The sheet stays open so each choice can be seen.
+function ThemeButton() {
+  const [choice, shown] = useTheme();
+  const [sheet, setSheet] = useState(false);
+  const item = { display: 'block', width: '100%', textAlign: 'left', padding: '14px 12px', fontSize: '14px', color: 'var(--text)', borderBottom: '1px solid var(--border2)' };
+  return React.createElement(React.Fragment, null,
+    React.createElement("button", {
+      title: 'Theme: match system, light or dark', 'aria-label': 'Theme',
+      style: { fontSize: '10px', border: '1px solid var(--border2)', borderRadius: 'var(--radius)', padding: '1px 6px', color: 'var(--text3)' },
+      onClick: () => setSheet(true)
+    }, '◐'),
+    sheet && ReactDOM.createPortal(
+      React.createElement("div", {
+        style: { position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.45)' },
+        onClick: () => setSheet(false),
+      },
+        React.createElement("div", { role: 'radiogroup', 'aria-label': 'Theme', style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
+          React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)', padding: '8px 12px', letterSpacing: '0.04em' } }, "THEME (THIS DEVICE)"),
+          THEME_ROWS.map(t => React.createElement("button", {
+            key: t.id, role: 'radio', 'aria-checked': choice === t.id,
+            style: { ...item, color: choice === t.id ? 'var(--accent)' : 'var(--text)', fontWeight: choice === t.id ? 700 : 400 },
+            onClick: () => setTheme(t.id)
+          }, `${t.icon}  ${t.label}`, t.id === 'system' && choice === 'system' ? ` (${shown} now)` : '', choice === t.id ? '  ✓' : '')),
+          React.createElement("button", { style: { ...item, color: 'var(--text3)', borderBottom: 'none' }, onClick: () => setSheet(false) }, "Close")
+        )
+      ),
+      document.body
+    )
+  );
+}
+
 // ── Styles ────────────────────────────────────────────────────────
 const S = {
   app: { display: 'flex', flexDirection: 'column', height: '100vh', background: 'var(--bg)', overflow: 'hidden', alignItems: 'center' },
@@ -3079,7 +3232,7 @@ const S = {
   artistLink: { color: 'var(--text)', cursor: 'pointer', borderBottom: '1px dotted var(--border)', paddingBottom: '1px' },
   venueLine: { fontSize: '11px', color: 'var(--text2)', display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' },
   venueLink: { color: 'var(--text2)', cursor: 'pointer', borderBottom: '1px dotted var(--border2)', paddingBottom: '1px' },
-  tag: color => ({ display: 'inline-block', fontSize: '9px', padding: '1px 5px', borderRadius: '2px', background: color + '22', color: color, border: `1px solid ${color}44`, letterSpacing: '0.05em', flexShrink: 0 }),
+  tag: color => ({ display: 'inline-block', fontSize: '9px', padding: '1px 5px', borderRadius: '2px', background: color + '22', color: ink(color), border: `1px solid ${color}44`, letterSpacing: '0.05em', flexShrink: 0 }),
   newBadge: { display: 'inline-block', fontSize: '9px', padding: '1px 5px', borderRadius: '2px', background: 'var(--accent)22', color: 'var(--accent)', border: '1px solid var(--accent)44', letterSpacing: '0.05em', flexShrink: 0, fontWeight: 700 },
   priceBadge: { fontSize: '10px', color: 'var(--green)', flexShrink: 0 },
   ageBadge: free => ({ fontSize: '10px', color: free ? 'var(--green)' : 'var(--text3)', flexShrink: 0 }),
@@ -3089,12 +3242,12 @@ const S = {
   tagBtn: active => ({ fontSize: '10px', color: active ? 'var(--accent)' : 'var(--text3)', border: `1px solid ${active ? 'var(--accent)' : 'var(--border)'}`, borderRadius: 'var(--radius)', padding: '2px 7px', letterSpacing: '0.04em' }),
   ticketBtn: active => ({ fontSize: '10px', color: active ? 'var(--green)' : 'var(--text3)', border: `1px solid ${active ? 'var(--green)' : 'var(--border)'}`, borderRadius: 'var(--radius)', padding: '2px 7px', letterSpacing: '0.04em' }),
   hideBtn: { fontSize: '10px', color: 'var(--text3)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '2px 5px', letterSpacing: '0.04em', opacity: 0.7 },
-  djBadge: { display: 'inline-block', fontSize: '9px', padding: '1px 5px', borderRadius: '2px', background: '#5b6cff22', color: '#5b6cff', border: '1px solid #5b6cff44', letterSpacing: '0.05em', flexShrink: 0 },
+  djBadge: { display: 'inline-block', fontSize: '9px', padding: '1px 5px', borderRadius: '2px', background: '#5b6cff22', color: ink('#5b6cff'), border: '1px solid #5b6cff44', letterSpacing: '0.05em', flexShrink: 0 },
   emptyState: { padding: '48px 16px', textAlign: 'center', color: 'var(--text3)', fontSize: '12px', letterSpacing: '0.06em', lineHeight: 2 },
   loadingWrap: { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: '16px', color: 'var(--text3)', fontSize: '12px', letterSpacing: '0.08em' },
   loadingDot: { width: '6px', height: '6px', borderRadius: '50%', background: 'var(--accent)', animation: 'pulse 1s ease-in-out infinite' },
   statusBar: { padding: '4px 16px', fontSize: '10px', color: 'var(--text3)', borderTop: '1px solid var(--border2)', flexShrink: 0, display: 'flex', gap: '8px', alignItems: 'center', paddingBottom: 'calc(4px + var(--safe-bottom))', background: 'var(--bg)' },
-  modal: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.8)', zIndex: 100, display: 'flex', alignItems: 'flex-end', justifyContent: 'center', backdropFilter: 'blur(4px)' },
+  modal: { position: 'fixed', inset: 0, background: 'var(--scrim)', zIndex: 100, display: 'flex', alignItems: 'flex-end', justifyContent: 'center', backdropFilter: 'blur(4px)' },
   modalInner: { background: 'var(--bg2)', borderRadius: '12px 12px 0 0', padding: '20px 16px', width: '100%', maxWidth: '600px', maxHeight: '80vh', overflowY: 'auto', paddingBottom: 'calc(20px + var(--safe-bottom))', border: '1px solid var(--border)', borderBottom: 'none' },
   modalTitle: { fontSize: '13px', fontWeight: 700, marginBottom: '0', letterSpacing: '0.06em' },
   inputGroup: { marginBottom: '12px' },
@@ -3143,7 +3296,7 @@ function CancelledCard({ event }) {
         artists.length > 0 ? artists.join(' · ') : event.v
       ),
       React.createElement("span", { style: { fontSize: '9px', padding: '1px 5px', borderRadius: '2px', background: 'var(--red)22', color: 'var(--red)', border: '1px solid var(--red)44', letterSpacing: '0.05em', flexShrink: 0 } }, "Cancelled"),
-      event._cancelPending && React.createElement("span", { style: { fontSize: '9px', padding: '1px 5px', borderRadius: '2px', background: '#f59e0b22', color: '#f59e0b', border: '1px solid #f59e0b44', letterSpacing: '0.05em', flexShrink: 0 } }, "Pending")
+      event._cancelPending && React.createElement("span", { style: { fontSize: '9px', padding: '1px 5px', borderRadius: '2px', background: '#f59e0b22', color: ink('#f59e0b'), border: '1px solid #f59e0b44', letterSpacing: '0.05em', flexShrink: 0 } }, "Pending")
     ),
     React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)' } },
       [event.v, event.d ? dateLabel(event.d) : null].filter(Boolean).join(' · ')
@@ -3230,8 +3383,8 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onToggleDJ, onClose })
             key: val,
             style: {
               fontSize: '11px', padding: '5px 14px', letterSpacing: '0.06em',
-              background: localDJType === val ? (val === 'dj' ? '#5b6cff' : 'var(--green)') : 'transparent',
-              color: localDJType === val ? '#000' : 'var(--text2)',
+              background: localDJType === val ? (val === 'dj' ? ink('#5b6cff') : 'var(--green)') : 'transparent',
+              color: localDJType === val ? 'var(--bg)' : 'var(--text2)',
               borderRight: val === 'live' ? '1px solid var(--border)' : 'none',
               fontWeight: localDJType === val ? 700 : 400,
             },
@@ -3554,7 +3707,7 @@ function EtBadge({ et }) {
   return React.createElement("span", {
     style: {
       display: 'inline-block', fontSize: '8px', padding: '1px 4px',
-      borderRadius: '2px', background: def.color + '22', color: def.color,
+      borderRadius: '2px', background: def.color + '22', color: ink(def.color),
       border: `1px solid ${def.color}44`, letterSpacing: '0.05em',
       verticalAlign: 'middle', lineHeight: '1.4', flexShrink: 0,
     }
@@ -3606,7 +3759,7 @@ function EventCard({ event, fm, showHidden, onUnhide, onUnmute, tags, tickets, h
 
   const inlineBadge = (color) => ({
     display: 'inline-block', fontSize: '8px', padding: '1px 4px',
-    borderRadius: '2px', background: color + '22', color: color,
+    borderRadius: '2px', background: color + '22', color: ink(color),
     border: `1px solid ${color}44`, letterSpacing: '0.05em',
     verticalAlign: 'middle', lineHeight: '1.4', flexShrink: 0,
   });
@@ -3616,7 +3769,7 @@ function EventCard({ event, fm, showHidden, onUnhide, onUnmute, tags, tickets, h
     ...holdProps,
     style: { ...S.card, position: 'relative',
              ...(COARSE_POINTER ? { WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' } : null),
-             ...(newEvent && !dimmed ? { boxShadow: 'inset 3px 0 0 var(--accent)', background: 'linear-gradient(90deg, #e8ff4714, transparent 45%)' } : null) },
+             ...(newEvent && !dimmed ? { boxShadow: 'inset 3px 0 0 var(--accent)', background: 'linear-gradient(90deg, var(--new-tint), transparent 45%)' } : null) },
   },
     dimmed && React.createElement("div", { className: 'dim-keep', style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', fontSize: '9px', color: 'var(--text2)', letterSpacing: '0.05em' }, onClick: e => e.stopPropagation() },
       isHidden && React.createElement("span", null, "✕ HIDDEN"),
@@ -3646,7 +3799,7 @@ function EventCard({ event, fm, showHidden, onUnhide, onUnmute, tags, tickets, h
         !OTHER_ET_TYPES.has(event.et) && genreChips(genreBadges, event.sg, 3).map((g, gi) =>
           React.createElement("span", { key: `g${gi}`, style: inlineBadge(g.color) }, g.label)
         ),
-        newEvent && React.createElement("span", { style: inlineBadge('#e8ff47') }, "NEW"),
+        newEvent && React.createElement("span", { style: { ...inlineBadge('#e8ff47'), color: 'var(--accent)', background: 'var(--new-tint)', borderColor: 'color-mix(in srgb, var(--accent) 27%, transparent)' } }, "NEW"),
         isDJ && React.createElement("span", { style: inlineBadge('#5b6cff') }, "DJ"),
         event.rec && React.createElement("span", { style: inlineBadge('#888855') }, "recurring"),
         (event.community || event._manual || event.so === 'community' || event.so === 'manual') &&
@@ -3674,7 +3827,7 @@ function EventCard({ event, fm, showHidden, onUnhide, onUnmute, tags, tickets, h
             : event.p && (() => {
                 const pc = ticketPriceChange(event);
                 return React.createElement("span", {
-                  style: { fontSize: '10px', color: pc ? (pc.up ? '#f59e0b' : '#22c55e') : 'var(--text3)' },
+                  style: { fontSize: '10px', color: pc ? ink(pc.up ? '#f59e0b' : '#22c55e') : 'var(--text3)' },
                   title: pc ? `was $${pc.from} (changed ${new Date(event.pt).toLocaleDateString()})` : undefined
                 }, pc ? (pc.up ? '▲ ' : '▼ ') : '', `$${String(event.p).replace(/^\$+/, '')}`);
               })()
@@ -4500,7 +4653,7 @@ function ListenButton({ links, streamer, onListen, onSetStreamer, spotifyApp, on
   const linkProps = key => key === 'spotify'
     ? spotifyLinkProps(links.spotify, spotifyApp, coarse)
     : { href: streamerHref(key, links[key]), target: '_blank', rel: 'noopener' };
-  const box = color => ({ fontSize: '11px', padding: '4px 10px', border: `1px solid ${color}66`, color, background: `${color}14`, textDecoration: 'none', fontWeight: 600 });
+  const box = color => ({ fontSize: '11px', padding: '4px 10px', border: `1px solid ${color}66`, color: ink(color), background: `${color}14`, textDecoration: 'none', fontWeight: 600 });
   const item = { display: 'block', width: '100%', textAlign: 'left', padding: '14px 12px', fontSize: '14px', borderBottom: '1px solid var(--border2)', textDecoration: 'none' };
   return React.createElement(React.Fragment, null,
     React.createElement("span", { style: { display: 'inline-flex' } },
@@ -4531,7 +4684,7 @@ function ListenButton({ links, streamer, onListen, onSetStreamer, spotifyApp, on
         React.createElement("div", { style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
           React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)', padding: '8px 12px', letterSpacing: '0.04em' } }, "LISTEN ON"),
           avail.map(k => React.createElement("a", {
-            key: k, ...linkProps(k), style: { ...item, color: STREAMER_BY_KEY[k].color },
+            key: k, ...linkProps(k), style: { ...item, color: ink(STREAMER_BY_KEY[k].color) },
             onClick: () => { held.current = false; setSheet(false); onListen(k); },
           }, STREAMER_BY_KEY[k].label + (k === avail[0] ? '  ·  opens first' : ''))),
           React.createElement("label", { style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '12px', fontSize: '13px', color: 'var(--text2)' } },
@@ -4582,7 +4735,7 @@ function LinkFixEditor({ onListen, name, links, fix, onSet }) {
       }),
       React.createElement("button", { onClick: add, disabled: !text.trim(), style: { ...small, color: 'var(--text)' } }, "Add")
     ),
-    err && React.createElement("div", { style: { color: '#ff6b6b', marginBottom: '6px' } }, err),
+    err && React.createElement("div", { style: { color: ink('#ff6b6b'), marginBottom: '6px' } }, err),
     React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '6px' } },
       React.createElement("a", { href: `https://open.spotify.com/search/${q}`, target: '_blank', rel: 'noopener', style: small, onClick: () => onListen('spotify') }, "Find on Spotify \u2197"),
       React.createElement("a", { href: `https://bandcamp.com/search?q=${q}&item_type=b`, target: '_blank', rel: 'noopener', style: small, onClick: () => onListen('bandcamp') }, "Find on Bandcamp \u2197"),
@@ -4734,7 +4887,7 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
         ...ARTIST_OTHER_LINKS.filter(({ key }) => mbLinks[key]).map(({ key, label, color }) =>
           React.createElement("a", {
             key, href: mbLinks[key], target: '_blank', rel: 'noopener',
-            style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: `1px solid ${color}44`, color, background: `${color}11`, textDecoration: 'none' }
+            style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: `1px solid ${color}44`, color: ink(color), background: `${color}11`, textDecoration: 'none' }
           }, label + ' ↗')
         ),
         isOwner && onSetLinkFix && React.createElement("button", {
@@ -4755,7 +4908,7 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
         ...ARTIST_BACKEND_LINKS.filter(({ key }) => mbLinks[key]).map(({ key, label, color }) =>
           React.createElement("a", {
             key, href: mbLinks[key], target: '_blank', rel: 'noopener',
-            style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: `1px solid ${color}44`, color, background: `${color}11`, textDecoration: 'none' }
+            style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: `1px solid ${color}44`, color: ink(color), background: `${color}11`, textDecoration: 'none' }
           }, label + ' ↗')
         ),
         React.createElement("a", {
@@ -4763,7 +4916,7 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
           target: '_blank', rel: 'noopener',
           // v19.42: `mw` = a same-name MusicBrainz artist nothing ties to this act.
           title: !mbLinks.musicbrainz && mbLinks.mw ? 'Possible match: the lookup found this artist on MusicBrainz but nothing confirms it is this act' : undefined,
-          style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid #ba478f44', color: '#ba478f', background: '#ba478f11', textDecoration: 'none' }
+          style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid #ba478f44', color: ink('#ba478f'), background: '#ba478f11', textDecoration: 'none' }
         }, !mbLinks.musicbrainz && mbLinks.mw ? "MusicBrainz? ↗" : "MusicBrainz ↗"),
         (() => {
           // A possible match exists: don't invite a duplicate "Add to MusicBrainz".
@@ -4772,7 +4925,7 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
           return t && React.createElement("a", {
             href: t.href, target: '_blank', rel: 'noopener',
             title: t.label === 'Tag on MusicBrainz' ? 'Add or vote on genre tags (needs a MusicBrainz login)' : 'Not matched on MusicBrainz yet; opens a prefilled new-artist form',
-            style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px dashed #ba478f66', color: '#ba478f', background: 'transparent', textDecoration: 'none' }
+            style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px dashed #ba478f66', color: ink('#ba478f'), background: 'transparent', textDecoration: 'none' }
           }, t.label + ' ↗');
         })(),
         (() => {
@@ -4785,18 +4938,18 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
           return href && React.createElement("a", {
             href, target: '_blank', rel: 'noopener',
             title: 'Opens the MusicBrainz edit form with ' + missing.map(l => l.key.replace('_', ' ')).join(', ') + ' filled in; check them before submitting',
-            style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px dashed #ba478f66', color: '#ba478f', background: 'transparent', textDecoration: 'none' }
+            style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px dashed #ba478f66', color: ink('#ba478f'), background: 'transparent', textDecoration: 'none' }
           }, `Add ${missing.length} link${missing.length === 1 ? '' : 's'} on MusicBrainz ↗`);
         })(),
         mbId && Object.keys(MB_TAG_CHOICES).length > 0 && React.createElement("button", {
           onClick: () => setMbPickerOpen(o => !o),
           title: 'Vote genre tags onto this artist on MusicBrainz, picked from the app\u2019s genres',
-          style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid #ba478f66', color: mbPickerOpen ? '#fff' : '#ba478f', background: mbPickerOpen ? '#ba478f' : 'transparent', cursor: 'pointer' }
+          style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid #ba478f66', color: mbPickerOpen ? '#fff' : ink('#ba478f'), background: mbPickerOpen ? '#ba478f' : 'transparent', cursor: 'pointer' }
         }, mbPickerOpen ? 'Tag genres ▴' : 'Tag genres ▾'),
         React.createElement("a", {
           href: mbLinks.lastfm || `https://www.last.fm/search/artists?q=${encodeURIComponent(artistName)}`,
           target: '_blank', rel: 'noopener',
-          style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid #d5100744', color: '#d51007', background: '#d5100711', textDecoration: 'none' }
+          style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid #d5100744', color: ink('#d51007'), background: '#d5100711', textDecoration: 'none' }
         }, "Last.fm ↗")
       ),
       fixOpen && isOwner && onSetLinkFix && React.createElement(LinkFixEditor, { onListen: listened, name: artistName, links: mbLinks, fix: linkFix, onSet: onSetLinkFix }),
@@ -5031,16 +5184,16 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
 
   const genreChip = (color, active) => ({
     fontSize: '10px', padding: '4px 10px', borderRadius: '20px', cursor: 'pointer',
-    border: `1px solid ${active ? color : 'var(--border)'}`,
-    color: active ? 'var(--bg)' : color,
-    background: active ? color : 'transparent',
+    border: `1px solid ${active ? ink(color) : 'var(--border)'}`,
+    color: active ? 'var(--bg)' : ink(color),
+    background: active ? ink(color) : 'transparent',
     whiteSpace: 'nowrap', letterSpacing: '0.04em',
   });
 
   const sgChip = (color, active) => ({
     fontSize: '9px', padding: '3px 8px', borderRadius: '20px', cursor: 'pointer',
     border: `1px solid ${active ? color : 'var(--border2)'}`,
-    color: active ? color : 'var(--text3)',
+    color: active ? ink(color) : 'var(--text3)',
     background: active ? color + '22' : 'transparent',
     whiteSpace: 'nowrap', letterSpacing: '0.04em',
   });
@@ -5113,7 +5266,7 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
 
     React.createElement(SectionHead, null, "REGION"),
     headerRegion && headerRegion !== 'all' && React.createElement("div", {
-      style: { fontSize: '10px', color: '#f59e0b', marginBottom: '6px',
+      style: { fontSize: '10px', color: ink('#f59e0b'), marginBottom: '6px',
                padding: '4px 8px', borderRadius: 'var(--radius)',
                background: '#f59e0b11', border: '1px solid #f59e0b33' }
     }, `Header region (${(HEADER_REGIONS.find(r => r.id === headerRegion) || {}).fullName || headerRegion}) is active — these selections will be ignored until the header is reset to BAY.`),
@@ -5146,7 +5299,7 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
           type: 'date',
           value: (local.dateRange && local.dateRange.from) || todayStr(),
           min: todayStr(),
-          style: { background: 'var(--bg3)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', color: 'var(--text)', fontSize: '16px', padding: '6px 8px', fontFamily: 'var(--mono)', colorScheme: 'dark', outline: 'none', width: '100%' },
+          style: { background: 'var(--bg3)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', color: 'var(--text)', fontSize: '16px', padding: '6px 8px', fontFamily: 'var(--mono)', colorScheme: 'var(--scheme)', outline: 'none', width: '100%' },
           onChange: e => setLocal(p => ({ ...p, dateRange: { ...(p.dateRange || {}), from: e.target.value } }))
         })
       ),
@@ -5156,7 +5309,7 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
           type: 'date',
           value: (local.dateRange && local.dateRange.to) || '',
           min: (local.dateRange && local.dateRange.from) || todayStr(),
-          style: { background: 'var(--bg3)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', color: 'var(--text)', fontSize: '16px', padding: '6px 8px', fontFamily: 'var(--mono)', colorScheme: 'dark', outline: 'none', width: '100%' },
+          style: { background: 'var(--bg3)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', color: 'var(--text)', fontSize: '16px', padding: '6px 8px', fontFamily: 'var(--mono)', colorScheme: 'var(--scheme)', outline: 'none', width: '100%' },
           onChange: e => setLocal(p => ({ ...p, dateRange: { ...(p.dateRange || {}), to: e.target.value } }))
         })
       )
@@ -5200,7 +5353,7 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
       type: 'date',
       value: (local.recencyWindow && local.recencyWindow.since) || todayStr(),
       max: todayStr(),
-      style: { display: 'block', marginBottom: '8px', background: 'var(--bg3)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', color: 'var(--text)', fontSize: '16px', padding: '6px 10px', fontFamily: 'var(--mono)', colorScheme: 'dark', outline: 'none', width: '100%', boxSizing: 'border-box' },
+      style: { display: 'block', marginBottom: '8px', background: 'var(--bg3)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', color: 'var(--text)', fontSize: '16px', padding: '6px 10px', fontFamily: 'var(--mono)', colorScheme: 'var(--scheme)', outline: 'none', width: '100%', boxSizing: 'border-box' },
       onChange: e => setLocal(p => ({ ...p, recencyWindow: { since: e.target.value } }))
     }),
     local.recencyWindow && React.createElement("button", {
@@ -5486,6 +5639,7 @@ const MAP_LIB = {
   cssSri: 'sha384-uTttxo/aOKbdE5RlD/SPzSDoDmNvGlUYPjONi2MN/b7c9HPSvW07OIuyP7uL6jxK',
 };
 const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
+const MAP_STYLE_LIGHT_URL = 'https://tiles.openfreemap.org/styles/positron';
 const MAP_HOME = { center: [-122.33, 37.79], zoom: 9.4 };
 const MAP_PREFS_KEY = 'bay-map-v1';        // {on, win}
 const MAP_VIEW_KEY  = 'bay-map-view-v1';   // {c: [lng, lat], z}
@@ -5680,26 +5834,26 @@ function loadMapLib() {
 
 const MAP_CSS = `
 .map-pin { display: flex; align-items: center; justify-content: center; border-radius: 50%;
-  background: #18181fee; color: #d8d8e0; border: 1.5px solid #6a6a7a; font: 700 10px/1 var(--mono);
+  background: var(--pin); color: var(--pin-text); border: 1.5px solid var(--pin-line); font: 700 10px/1 var(--mono);
   cursor: pointer; padding: 0; box-shadow: 0 1px 4px #000a; }
 /* No position here: MapLibre's .maplibregl-marker must stay position:absolute. */
 .map-pin.followed { border-color: var(--accent); }
 .map-pin.starred { background: var(--accent); color: var(--bg); border-color: var(--accent); }
 .map-pin.muted { opacity: 0.4; }
-.map-pin.sel { outline: 2px solid #fff; outline-offset: 1px; }
-.map-pin.cluster { background: #262633ee; border: 3px double #8a8a9c; }
+.map-pin.sel { outline: 2px solid var(--pin-sel); outline-offset: 1px; }
+.map-pin.cluster { background: var(--pin-group); border: 3px double var(--pin-group-line); }
 .map-pin.cluster.followed { border-color: var(--accent); }
 .map-pin.cluster.starred { background: var(--accent); border-color: var(--bg); }
 .map-pin.approx:not(.starred) { border-style: dashed; }
 .map-pin .b { position: absolute; font-size: 9px; line-height: 1; }
 .map-pin .b.new { top: -3px; right: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); border: 1.5px solid var(--bg); }
-.map-pin .b.heart { bottom: -6px; right: -5px; color: var(--accent); text-shadow: 0 0 2px #000, 0 0 2px #000; }
+.map-pin .b.heart { bottom: -6px; right: -5px; color: var(--accent); text-shadow: 0 0 2px var(--pin-halo), 0 0 2px var(--pin-halo); }
 .map-pin.starred .b.new { background: #fff; }
 .map-me { width: 16px; height: 16px; border-radius: 50%; background: #3b8cff; border: 2.5px solid #fff;
   box-shadow: 0 0 0 6px #3b8cff40, 0 1px 4px #000a; pointer-events: none; }
 .maplibregl-ctrl-attrib { font-size: 9px; }
 .maplibregl-ctrl-group { background: var(--bg2) !important; }
-.maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
+.maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: var(--map-icon); }
 `;
 
 function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueClick }) {
@@ -5719,6 +5873,9 @@ function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueC
   const [note, setNote] = useState(null);
   const meMarkerRef = useRef(null);
   const eventsRef = useRef(events); eventsRef.current = events;
+  const [, shownTheme] = useTheme();
+  const styleUrl = shownTheme === 'light' ? MAP_STYLE_LIGHT_URL : MAP_STYLE_URL;
+  const styleRef = useRef(styleUrl);          // the style the live map was last given
   useEffect(() => { const id = setInterval(() => setClock(Date.now()), 60000); return () => clearInterval(id); }, []);
   useEffect(() => { if (!note) return; const id = setTimeout(() => setNote(null), 9000); return () => clearTimeout(id); }, [note]);
   const nowD = new Date(clock);
@@ -5741,9 +5898,10 @@ function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueC
       if (cancelled || !boxRef.current) return;
       const saved = lsGet(MAP_VIEW_KEY, null);
       const ok = saved && Array.isArray(saved.c) && isFinite(saved.z);
+      styleRef.current = document.documentElement.getAttribute('data-theme') === 'light' ? MAP_STYLE_LIGHT_URL : MAP_STYLE_URL;
       try {
         map = new ml.Map({
-          container: boxRef.current, style: MAP_STYLE_URL,
+          container: boxRef.current, style: styleRef.current,
           center: ok ? saved.c : MAP_HOME.center, zoom: ok ? saved.z : MAP_HOME.zoom,
           attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false,
         });
@@ -5765,6 +5923,15 @@ function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueC
       mapRef.current = null; setReady(false); setZoomQ(null);
     };
   }, [attempt]);
+
+  // Theme changed with the map open: swap the base map. Pins are page elements,
+  // so they and the current view stay put.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map || styleRef.current === styleUrl) return;
+    styleRef.current = styleUrl;
+    map.setStyle(styleUrl);
+  }, [ready, styleUrl]);
 
   // Selection follows the pin's key (a venue, or a cluster at this zoom); drop it
   // once filters or zooming remove that pin.
@@ -5873,12 +6040,12 @@ function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueC
   const chip = active => ({
     fontSize: '10px', padding: '4px 9px', borderRadius: '20px', letterSpacing: '0.05em', whiteSpace: 'nowrap',
     border: `1px solid ${active ? 'var(--accent)' : 'var(--border)'}`,
-    background: active ? 'var(--accent)' : 'rgba(10,10,15,0.85)', color: active ? 'var(--bg)' : 'var(--text2)',
+    background: active ? 'var(--accent)' : 'var(--veil)', color: active ? 'var(--bg)' : 'var(--text2)',
   });
 
   return React.createElement("div", { style: { flex: 1, position: 'relative', minHeight: 0, overflow: 'hidden' } },
     React.createElement("style", null, MAP_CSS),
-    React.createElement("div", { ref: boxRef, className: 'bay-map', style: { position: 'absolute', inset: 0, background: '#0e0e13' } }),
+    React.createElement("div", { ref: boxRef, className: 'bay-map', style: { position: 'absolute', inset: 0, background: 'var(--map-bg)' } }),
     React.createElement("div", { style: { position: 'absolute', top: '8px', left: '8px', zIndex: 3, maxWidth: 'calc(100% - 60px)', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '6px' } },
       React.createElement("div", { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
         MAP_WINDOWS.map(w => React.createElement("button", {
@@ -5887,13 +6054,13 @@ function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueC
           onClick: () => { if (w.id === 'tonight') { goTonightNearMe(); return; } setSel(null); onWinChange(w.id); },
         }, w.id === 'tonight' && locating ? `${w.label} …` : `${w.label} ${counts[w.id]}`))
       ),
-      note && !sheetEvents && React.createElement("div", { role: 'status', onClick: () => setNote(null), style: { fontSize: '10px', color: 'var(--text2)', background: 'rgba(10,10,15,0.9)', padding: '4px 8px', borderRadius: 'var(--radius)', border: '1px solid var(--border)', maxWidth: '300px', lineHeight: 1.4 } }, note),
+      note && !sheetEvents && React.createElement("div", { role: 'status', onClick: () => setNote(null), style: { fontSize: '10px', color: 'var(--text2)', background: 'var(--veil)', padding: '4px 8px', borderRadius: 'var(--radius)', border: '1px solid var(--border)', maxWidth: '300px', lineHeight: 1.4 } }, note),
       unplaced.length > 0 && !sheetEvents && React.createElement("button", {
         style: { ...chip(false), fontSize: '9px' },
         onClick: () => setSel('__unplaced'),
         title: 'Venues with no coordinates in the venue registry'
       }, `${unplaced.length} not on map ▸`),
-      ready && points.length === 0 && !sheetEvents && React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', background: 'rgba(10,10,15,0.85)', padding: '4px 8px', borderRadius: 'var(--radius)' } },
+      ready && points.length === 0 && !sheetEvents && React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', background: 'var(--veil)', padding: '4px 8px', borderRadius: 'var(--radius)' } },
         win === 'tonight' ? 'Nothing left on the map tonight with these filters. Try 7 days.'
           : win === 'today' ? 'No shows on the map today with these filters. Try 7 days.' : 'No shows on the map with these filters.')
     ),
@@ -7581,6 +7748,7 @@ function App() {
         onClick: () => setShowUsers(true)
       }, '👥'),
       driveSyncMsg && React.createElement("span", { style: { color: 'var(--accent)', fontSize: '10px' } }, driveSyncMsg),
+      React.createElement(ThemeButton, null),
       React.createElement("button", {
         title: "Check for app update",
         style: { fontSize: '10px', border: '1px solid var(--border2)', borderRadius: 'var(--radius)', padding: '1px 6px', letterSpacing: '0.04em',
