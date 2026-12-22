@@ -33,13 +33,12 @@ test('a subgenre chip that only repeats the genre is dropped', () => {
 });
 
 test('header: Mine only with something in it, clear filters only when filtering', () => {
-  const base = { signedIn: true, myChangeCount: 0, myChangesView: false, secondaryCount: 0, searchQuery: '', headerRegion: 'all' };
+  const base = { signedIn: true, myChangeCount: 0, myChangesView: false, secondaryCount: 0, headerRegion: 'all' };
   assert.deepEqual(plain(C.headerChips(base)), { mine: false, clear: false });
   assert.equal(C.headerChips({ ...base, myChangeCount: 1 }).mine, true);
   assert.equal(C.headerChips({ ...base, myChangeCount: 1, signedIn: false }).mine, false);
   assert.equal(C.headerChips({ ...base, myChangesView: true }).mine, true, 'open view keeps its button');
   assert.equal(C.headerChips({ ...base, secondaryCount: 2 }).clear, true);
-  assert.equal(C.headerChips({ ...base, searchQuery: 'x' }).clear, true);
   assert.equal(C.headerChips({ ...base, headerRegion: 'SF' }).clear, true);
 });
 

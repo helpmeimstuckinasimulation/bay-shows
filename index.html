@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0a0a0f">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <!-- No apple-mobile-web-app-status-bar-style: see .edge-top below. -->
   <meta name="apple-mobile-web-app-title" content="Bay Shows">
   <meta name="description" content="Bay Area live music — daily-updated shows from riotlist + 19hz">
   <title>Bay Shows</title>
@@ -93,9 +93,14 @@
       --map-icon: none;
       --scheme:   light;
     }
-    /* The installed iPhone app always draws the clock and battery in white
-       (black-translucent, fixed at launch), so keep a dark strip behind them. */
+    /* iPhone icons added before v19.56 still draw a white clock over the page
+       (black-translucent, kept from when the icon was added), so keep a dark
+       strip behind it. Newer ones start below the clock: --safe-top is 0. */
     :root[data-theme="light"] body::before { content: ''; position: fixed; top: 0; left: 0; right: 0; height: var(--safe-top); background: #0a0a0f; z-index: 9999; pointer-events: none; }
+    /* iOS 26+ blurs the top edge of an installed app unless a fixed, full-width,
+       solid box sits there (it looks 4px down); it then colors the clock's area to
+       match. Same color as the header behind it, so it can't be seen. */
+    .edge-top { position: fixed; top: 0; left: 0; right: 0; height: 8px; background: var(--bg); z-index: 11; }
     html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--mono); font-size: 13px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
     #root { height: 100%; }
     a { color: inherit; text-decoration: none; }
@@ -111,7 +116,7 @@
 // The choice is per device (localStorage, not Drive), like the browser's own.
 const THEME_KEY = 'bay-theme-v1';
 const THEMES = ['system', 'light', 'dark'];
-const DEFAULT_THEME = 'dark';                 // the only look before v19.55
+const DEFAULT_THEME = 'system';
 const THEME_BARS = { light: '#fbfbfd', dark: '#0a0a0f' };   // = --bg of each
 const themeMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
 let themeNow = DEFAULT_THEME;                 // the choice in use, even if storage is blocked
@@ -154,7 +159,21 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.55
+// BAY SHOWS PWA  v19.56
+//
+// Changes vs v19.55:
+//   - Theme default is Match system (was Dark). A choice already made stays.
+//   - Bottom bar is always one line: ◌/● with the time (the header already says
+//     cached/live), and the account name gives up its space first. A sync message
+//     or error takes the line over, cut short; tap it to read it all (BarMsg).
+//   - Header is two rows instead of three or four: the count line never wraps
+//     (count · build date; the rest is in its tooltip), and Mine, ♥, Filters and
+//     clear (✕) share the search row. On a phone, tapping the search box hides
+//     Mine and ♥ until you leave it (.hdr-long / .hdr-side).
+//   - iOS 26+ blurs the top of installed apps that draw under the clock. The
+//     black-translucent tag is gone, and a thin fixed bar in the page color gives
+//     iOS the color to use up there (.edge-top). iOS keeps the old tag for icons
+//     already on a Home Screen until they are removed and added again.
 //
 // Changes vs v19.54 (light theme):
 //   - ◐ in the bottom bar picks the theme: Match system, Light or Dark. Dark
@@ -487,7 +506,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.55';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.56';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -2456,11 +2475,12 @@ function genreChips(badges, sg, max) {
   return genres.concat(chips);
 }
 // Header chips: "Mine" only when there is something in it (or it is open);
-// "clear filters" only when something is filtered.
-function headerChips({ signedIn, myChangeCount, myChangesView, secondaryCount, searchQuery, headerRegion }) {
+// "clear filters" only when something is filtered. A search alone doesn't count:
+// the box has its own ×.
+function headerChips({ signedIn, myChangeCount, myChangesView, secondaryCount, headerRegion }) {
   return {
     mine: !!signedIn && (myChangeCount > 0 || !!myChangesView),
-    clear: secondaryCount > 0 || !!searchQuery || (headerRegion && headerRegion !== 'all') || !!myChangesView,
+    clear: secondaryCount > 0 || (headerRegion && headerRegion !== 'all') || !!myChangesView,
   };
 }
 // CLUTTER_END
@@ -3189,8 +3209,7 @@ function ThemeButton() {
   const item = { display: 'block', width: '100%', textAlign: 'left', padding: '14px 12px', fontSize: '14px', color: 'var(--text)', borderBottom: '1px solid var(--border2)' };
   return React.createElement(React.Fragment, null,
     React.createElement("button", {
-      title: 'Theme: match system, light or dark', 'aria-label': 'Theme',
-      style: { fontSize: '10px', border: '1px solid var(--border2)', borderRadius: 'var(--radius)', padding: '1px 6px', color: 'var(--text3)' },
+      title: 'Theme: match system, light or dark', 'aria-label': 'Theme', style: S.barBtn,
       onClick: () => setSheet(true)
     }, '◐'),
     sheet && ReactDOM.createPortal(
@@ -3217,7 +3236,7 @@ function ThemeButton() {
 const S = {
   app: { display: 'flex', flexDirection: 'column', height: '100vh', background: 'var(--bg)', overflow: 'hidden', alignItems: 'center' },
   appInner: { display: 'flex', flexDirection: 'column', width: '100%', maxWidth: '860px', height: '100%', overflow: 'hidden' },
-  header: { padding: '12px 16px 10px', borderBottom: '1px solid var(--border2)', paddingTop: 'calc(12px + var(--safe-top))', background: 'var(--bg)', flexShrink: 0, zIndex: 10 },
+  header: { padding: '10px 16px 8px', borderBottom: '1px solid var(--border2)', paddingTop: 'calc(10px + var(--safe-top))', background: 'var(--bg)', flexShrink: 0, zIndex: 10 },
   headerRow: { display: 'flex', alignItems: 'center', gap: '10px' },
   logo: { fontSize: '22px', lineHeight: 1, color: 'var(--accent)', flexShrink: 0 },
   title: { fontSize: '16px', fontWeight: 700, letterSpacing: '0.08em', color: 'var(--text)', flex: 1 },
@@ -3246,7 +3265,8 @@ const S = {
   emptyState: { padding: '48px 16px', textAlign: 'center', color: 'var(--text3)', fontSize: '12px', letterSpacing: '0.06em', lineHeight: 2 },
   loadingWrap: { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: '16px', color: 'var(--text3)', fontSize: '12px', letterSpacing: '0.08em' },
   loadingDot: { width: '6px', height: '6px', borderRadius: '50%', background: 'var(--accent)', animation: 'pulse 1s ease-in-out infinite' },
-  statusBar: { padding: '4px 16px', fontSize: '10px', color: 'var(--text3)', borderTop: '1px solid var(--border2)', flexShrink: 0, display: 'flex', gap: '8px', alignItems: 'center', paddingBottom: 'calc(4px + var(--safe-bottom))', background: 'var(--bg)' },
+  statusBar: { padding: '4px 16px', fontSize: '10px', color: 'var(--text3)', borderTop: '1px solid var(--border2)', flexShrink: 0, display: 'flex', gap: '8px', alignItems: 'center', whiteSpace: 'nowrap', paddingBottom: 'calc(4px + var(--safe-bottom))', background: 'var(--bg)' },
+  barBtn: { fontSize: '10px', border: '1px solid var(--border2)', borderRadius: 'var(--radius)', padding: '1px 6px', color: 'var(--text3)', flexShrink: 0, whiteSpace: 'nowrap' },
   modal: { position: 'fixed', inset: 0, background: 'var(--scrim)', zIndex: 100, display: 'flex', alignItems: 'flex-end', justifyContent: 'center', backdropFilter: 'blur(4px)' },
   modalInner: { background: 'var(--bg2)', borderRadius: '12px 12px 0 0', padding: '20px 16px', width: '100%', maxWidth: '600px', maxHeight: '80vh', overflowY: 'auto', paddingBottom: 'calc(20px + var(--safe-bottom))', border: '1px solid var(--border)', borderBottom: 'none' },
   modalTitle: { fontSize: '13px', fontWeight: 700, marginBottom: '0', letterSpacing: '0.06em' },
@@ -3258,7 +3278,7 @@ const S = {
   sectionToggle: { display: 'flex', gap: '0', borderRadius: 'var(--radius)', border: '1px solid var(--border)', overflow: 'hidden', flexShrink: 0 },
   sectionBtn: active => ({ fontSize: '10px', padding: '4px 10px', background: active ? 'var(--accent)' : 'transparent', color: active ? 'var(--bg)' : 'var(--text2)', letterSpacing: '0.06em', borderRight: '1px solid var(--border)' }),
   installBanner: { padding: '10px 16px', background: 'var(--bg3)', borderBottom: '1px solid var(--border)', fontSize: '11px', color: 'var(--text2)', display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 },
-  searchBar: { padding: '7px 16px', borderBottom: '1px solid var(--border2)', background: 'var(--bg)', flexShrink: 0 },
+  hdrBtn: { fontSize: '10px', color: 'var(--text2)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '6px 8px', letterSpacing: '0.04em', whiteSpace: 'nowrap', flexShrink: 0 },
   searchWrap: { position: 'relative', display: 'flex', alignItems: 'center' },
   searchInput: { width: '100%', background: 'var(--bg3)', border: '1px solid var(--border)', borderRadius: '20px', color: 'var(--text)', fontSize: '16px', padding: '5px 32px 5px 12px', outline: 'none', fontFamily: 'var(--mono)' },
   searchClear: { position: 'absolute', right: '10px', fontSize: '14px', color: 'var(--text3)', lineHeight: 1, padding: '2px 4px', cursor: 'pointer' },
@@ -3281,9 +3301,24 @@ const ANIM_STYLE = `
   .filter-scroll::-webkit-scrollbar { display: none; }
   ::placeholder { color: var(--text3); }
   .more-panel { animation: slideDown 0.15s ease; }
+  .hdr-row button:active { opacity: 0.7; }
+  @media (max-width: 599px) {
+    .hdr-long { display: none; }
+    .hdr-row:has(input:focus) .hdr-side { display: none; }
+  }
+  @media (max-width: 374px) { .hdr-logo { display: none; } }
   .page-tab { transition: all 0.12s; }
   .page-tab:hover { opacity: 0.85; }
 `;
+
+// A sync message or error in the bottom bar: one line, tap for the whole text.
+function BarMsg({ text, color }) {
+  const [open, setOpen] = useState(false);
+  return React.createElement("button", {
+    title: text, 'aria-expanded': open, onClick: () => setOpen(o => !o),
+    style: { flex: 1, minWidth: 0, textAlign: 'left', fontSize: '10px', color, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: open ? 'normal' : 'nowrap', overflowWrap: 'anywhere' }
+  }, text);
+}
 
 // ── CancelledCard ─────────────────────────────────────────────────
 function CancelledCard({ event }) {
@@ -7468,29 +7503,34 @@ function App() {
     prefs.regions && prefs.regions.length > 0,
     prefs.followingOnly,
   ].filter(Boolean).length;
-  const hdrChips = headerChips({ signedIn: !!driveUser, myChangeCount, myChangesView, secondaryCount: activeSecondaryCount, searchQuery, headerRegion });
+  const hdrChips = headerChips({ signedIn: !!driveUser, myChangeCount, myChangesView, secondaryCount: activeSecondaryCount, headerRegion });
 
-  const subtitleText = useMemo(() => {
-    if (loading) return 'loading…';
+  const [subtitleText, subtitleFull] = useMemo(() => {
+    if (loading) return ['loading…', ''];
     const noun = activePage === 'club' ? 'club nights'
       : activePage === 'other' ? 'other events'
       : activePage === 'events' ? 'events'
       : 'shows';
-    if (!cacheInfo) return `${filtered.length} ${noun}`;
+    if (!cacheInfo) return [`${filtered.length} ${noun}`, ''];
     const builtAt = cacheInfo.meta && cacheInfo.meta.built_at
       ? new Date(cacheInfo.meta.built_at).toLocaleDateString([], { month: 'short', day: 'numeric' }) : null;
+    // The build day leads the header's one line; region, cached/live and the
+    // rest are in the full version (tooltip). Cached/live is also in the bottom bar.
     const countStr = filtered.length === pageRegionTotal
       ? `${filtered.length} ${noun}`
       : `${filtered.length}/${pageRegionTotal} ${noun}`;
     const regionLabel = headerRegion !== 'all'
       ? (HEADER_REGIONS.find(r => r.id === headerRegion) || {}).fullName || headerRegion : null;
     const parts = [countStr];
-    if (regionLabel) parts.push(regionLabel);
-    parts.push(cacheInfo.fromCache ? 'cached' : 'live');
     if (cacheInfo.stale) parts.push('stale');
-    if (newOnly) parts.push('new since ' + new Date(newSince).toLocaleDateString([], { month: 'short', day: 'numeric' }));
-    if (builtAt) parts.push('updated ' + builtAt);
-    return parts.join(' · ');
+    if (builtAt) parts.push(builtAt);
+    const full = [countStr];
+    if (regionLabel) full.push(regionLabel);
+    full.push(cacheInfo.fromCache ? 'cached' : 'live');
+    if (cacheInfo.stale) full.push('stale');
+    if (newOnly) full.push('new since ' + new Date(newSince).toLocaleDateString([], { month: 'short', day: 'numeric' }));
+    if (builtAt) full.push('updated ' + builtAt);
+    return [parts.join(' · '), full.join(' · ')];
   }, [loading, cacheInfo, filtered.length, pageRegionTotal, activePage, headerRegion, newOnly, newSince]);
 
   // Determine whether to show et badges (only on 'other' and 'events' pages)
@@ -7498,6 +7538,7 @@ function App() {
 
   return React.createElement("div", { style: S.app },
     React.createElement("style", null, ANIM_STYLE),
+    !swUpdate && React.createElement("div", { className: 'edge-top', 'aria-hidden': true }),
     React.createElement("div", { style: S.appInner },
 
     swUpdate && React.createElement("div", {
@@ -7513,15 +7554,16 @@ function App() {
 
     React.createElement("div", { style: S.header },
       React.createElement("div", { style: S.headerRow },
-        React.createElement("div", { style: S.logo }, "♪"),
+        React.createElement("div", { className: 'hdr-logo', style: S.logo }, "♪"),
         React.createElement("div", { style: { flex: 1 } },
           React.createElement(PageSwitcher, {
             activePage, onPageChange: handlePageChange,
             activeRegion: headerRegion, onRegionChange: handleRegionChange,
           }),
-          React.createElement("div", { style: S.subtitle }, subtitleText,
+          React.createElement("div", { style: { ...S.subtitle, display: 'flex', whiteSpace: 'nowrap', marginTop: '2px', width: 0, minWidth: '100%' }, title: subtitleFull },
+            React.createElement("span", { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' } }, subtitleText),
             newOnly && React.createElement("span", {
-              style: { marginLeft: '6px', textDecoration: 'underline', cursor: 'pointer', color: 'var(--accent)', whiteSpace: 'nowrap' },
+              style: { flexShrink: 0, marginLeft: '6px', textDecoration: 'underline', cursor: 'pointer', color: 'var(--accent)', whiteSpace: 'nowrap' },
               onClick: markAllSeen
             }, "mark all seen"))
         ),
@@ -7573,53 +7615,51 @@ function App() {
               }))
         )
       ),
-      React.createElement("div", { style: { display: 'flex', gap: '8px', marginTop: '8px', alignItems: 'center' } },
-        React.createElement("div", { style: S.sectionToggle },
-          hdrChips.mine && React.createElement("button", {
-            key: 'mychanges',
-            style: { ...S.sectionBtn(myChangesView), borderRight: 'none' },
-            onClick: () => setMyChangesView(v => !v)
-          }, myChangeCount > 0 ? `Mine (${myChangeCount})` : 'Mine')
+      // Search, Mine, ♥, clear and Filters on one row (v19.56).
+      React.createElement("div", { className: 'hdr-row', style: { display: 'flex', gap: '6px', marginTop: '8px', alignItems: 'center' } },
+        React.createElement("div", { style: { ...S.searchWrap, flex: 1, minWidth: 0 } },
+          React.createElement("input", {
+            style: S.searchInput, type: 'text',
+            placeholder: '🔍 Search',
+            title: activePage === 'club'   ? 'Search DJs, clubs, promoters'
+              : activePage === 'other'  ? 'Search comedy, film, sports, karaoke'
+              : activePage === 'events' ? 'Search all events'
+              : 'Search artists, venues, genres, cities',
+            'aria-label': 'Search',
+            value: searchQuery,
+            onChange: e => setSearchQuery(e.target.value),
+            enterKeyHint: 'search', autoCapitalize: 'off', autoCorrect: 'off', spellCheck: false
+          }),
+          searchQuery && React.createElement("button", {
+            style: S.searchClear, onClick: () => setSearchQuery(''), 'aria-label': 'Clear search'
+          }, "×")
         ),
+        hdrChips.mine && React.createElement("button", {
+          className: 'hdr-side',
+          style: { ...S.hdrBtn, color: myChangesView ? 'var(--bg)' : 'var(--text2)', background: myChangesView ? 'var(--accent)' : 'transparent' },
+          title: 'Shows you added, edited or cancelled', 'aria-pressed': myChangesView,
+          onClick: () => setMyChangesView(v => !v)
+        }, myChangeCount > 0 ? `Mine ${myChangeCount}` : 'Mine'),
         React.createElement("button", {
-          style: { ...S.actionBtn, fontSize: '10px', whiteSpace: 'nowrap',
+          className: 'hdr-side',
+          style: { ...S.hdrBtn,
                    color: followIdx.artists.some(f => f.s === 'f') || followIdx.venues.some(f => f.s === 'f') ? 'var(--accent)' : 'var(--text3)' },
-          title: 'Artists and venues you follow or have set to Not following',
+          title: 'Artists and venues you follow or have set to Not following', 'aria-label': 'Following',
           onClick: () => setShowFollows(true)
-        }, `♥ Following${(() => { const n = Object.values(follows).filter(r => r && r.s === 'f').length; return n ? ` (${n})` : ''; })()}`),
+        }, '♥', React.createElement("span", { className: 'hdr-long' }, ' Following'),
+          (() => { const n = Object.values(follows).filter(r => r && r.s === 'f').length; return n ? ` ${n}` : ''; })()),
         // v19.46: A–Z lives in ♥ Following ("Browse all artists and venues").
         hdrChips.clear && React.createElement("button", {
-          style: { ...S.actionBtn, fontSize: '9px', color: 'var(--accent)' },
+          style: { ...S.hdrBtn, color: 'var(--accent)' }, title: 'Clear filters', 'aria-label': 'Clear filters',
           onClick: () => { savePrefs({ ...PREFS_DEFAULTS, mutedMode: prefs.mutedMode }); setSearchQuery(''); setMyChangesView(false); setHeaderRegion('all'); }
-        }, "clear filters"),
+        }, '✕', React.createElement("span", { className: 'hdr-long' }, ' clear filters')),
         React.createElement("button", {
-          style: {
-            fontSize: '10px', padding: '3px 8px', borderRadius: '20px', cursor: 'pointer',
-            border: `1px solid ${showMoreFilters || activeSecondaryCount > 0 ? 'var(--accent)' : 'var(--border)'}`,
+          style: { ...S.hdrBtn, borderRadius: '20px',
+            borderColor: showMoreFilters || activeSecondaryCount > 0 ? 'var(--accent)' : 'var(--border)',
             color: showMoreFilters || activeSecondaryCount > 0 ? 'var(--bg)' : 'var(--text2)',
-            background: showMoreFilters || activeSecondaryCount > 0 ? 'var(--accent)' : 'transparent',
-            whiteSpace: 'nowrap', letterSpacing: '0.05em', marginLeft: 'auto',
-          },
+            background: showMoreFilters || activeSecondaryCount > 0 ? 'var(--accent)' : 'transparent' },
           onClick: () => setShowMoreFilters(v => !v)
-        }, `Filters${activeSecondaryCount > 0 ? ` (${activeSecondaryCount})` : ''} ${showMoreFilters ? '▴' : '▾'}`)
-      )
-    ),
-
-    React.createElement("div", { style: S.searchBar },
-      React.createElement("div", { style: S.searchWrap },
-        React.createElement("input", {
-          style: S.searchInput, type: 'text',
-          placeholder: activePage === 'club'   ? '🔍 Search DJs, clubs, promoters…'
-            : activePage === 'other'  ? '🔍 Search comedy, film, sports, karaoke…'
-            : activePage === 'events' ? '🔍 Search all events…'
-            : '🔍 Search artists, venues, genres, cities…',
-          value: searchQuery,
-          onChange: e => setSearchQuery(e.target.value),
-          enterKeyHint: 'search', autoCapitalize: 'off', autoCorrect: 'off', spellCheck: false
-        }),
-        searchQuery && React.createElement("button", {
-          style: S.searchClear, onClick: () => setSearchQuery(''), 'aria-label': 'Clear search'
-        }, "×")
+        }, `Filters${activeSecondaryCount > 0 ? ` ${activeSecondaryCount}` : ''} ${showMoreFilters ? '▴' : '▾'}`)
       ),
       searchElsewhere && Object.keys(searchElsewhere).length > 0 && React.createElement("div", { style: S.searchElsewhere },
         React.createElement("span", null, "Also in"),
@@ -7736,27 +7776,28 @@ function App() {
     ),
 
     React.createElement("div", { style: S.statusBar },
-      cacheInfo && React.createElement(React.Fragment, null,
-        React.createElement("span", null, cacheInfo.fromCache ? '◌ cached' : '● live'),
-        cacheInfo.ts && React.createElement("span", { style: { color: 'var(--text3)' } }, '· ', new Date(cacheInfo.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))
-      ),
-      error && React.createElement("span", { style: { color: 'var(--red)' } }, "⚠ ", error),
-      driveUser && !driveSyncMsg && React.createElement("span", { style: { color: 'var(--text3)', fontSize: '10px' } }, driveUser.email.split('@')[0]),
+      // Always one line (v19.56). A message takes the line over; otherwise the
+      // account name is what gives up its space.
+      (driveSyncMsg || error)
+        ? React.createElement(BarMsg, { key: driveSyncMsg || error, text: driveSyncMsg || '⚠ ' + error, color: driveSyncMsg ? 'var(--accent)' : 'var(--red)' })
+        : React.createElement(React.Fragment, null,
+            cacheInfo && React.createElement("span", { style: { flexShrink: 0 }, title: cacheInfo.fromCache ? 'Saved copy, loaded at this time' : 'Live, loaded at this time' },
+              cacheInfo.fromCache ? '◌' : '●',
+              cacheInfo.ts ? ' ' + new Date(cacheInfo.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''),
+            driveUser && React.createElement("span", { style: { flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }, title: driveUser.email }, driveUser.email.split('@')[0])
+          ),
       driveUser && lsGet(ADMIN_KEY, false) && React.createElement("button", {
-        title: 'Who uses the app', 'aria-label': 'Users',
-        style: { fontSize: '10px', border: '1px solid var(--border2)', borderRadius: 'var(--radius)', padding: '1px 6px', color: 'var(--text3)' },
+        title: 'Who uses the app', 'aria-label': 'Users', style: S.barBtn,
         onClick: () => setShowUsers(true)
       }, '👥'),
-      driveSyncMsg && React.createElement("span", { style: { color: 'var(--accent)', fontSize: '10px' } }, driveSyncMsg),
       React.createElement(ThemeButton, null),
       React.createElement("button", {
         title: "Check for app update",
-        style: { fontSize: '10px', border: '1px solid var(--border2)', borderRadius: 'var(--radius)', padding: '1px 6px', letterSpacing: '0.04em',
-                 background: swUpdate ? 'var(--accent)22' : 'transparent', color: swUpdate ? 'var(--accent)' : 'var(--text3)' },
+        style: { ...S.barBtn, letterSpacing: '0.04em', color: swUpdate ? 'var(--accent)' : 'var(--text3)' },
         onClick: doSwUpdate
       }, swUpdate ? '↑ update' : '↻ reload'),
-      React.createElement("span", { style: { marginLeft: 'auto', color: 'var(--text3)' } }, savedCount, " saved",
-        Object.keys(tickets).length > 0 ? ` · ${Object.keys(tickets).length} 🎫` : ''
+      !driveSyncMsg && !error && React.createElement("span", { style: { marginLeft: 'auto', flexShrink: 0 }, title: 'Starred shows · shows you have tickets for' }, `★ ${savedCount}`,
+        Object.keys(tickets).length > 0 ? ` · 🎫 ${Object.keys(tickets).length}` : ''
       )
     ),
 

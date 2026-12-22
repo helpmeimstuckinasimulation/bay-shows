@@ -151,7 +151,7 @@ weeks, 6 months, a year) includes a tap that went to Spotify, unless the person 
 played the artist, follows it, or saved its songs. Artists left out only for this are
 listed under *show* at the end of the list.
 
-Themes (PWA v19.55): ◐ in the bottom bar picks *Match system*, *Light* or *Dark* (default).
+Themes (PWA v19.55): ◐ in the bottom bar picks *Match system* (default), *Light* or *Dark*.
 Per device, not synced. Colors are CSS variables at the top of `index.html`, with light values
 under `:root[data-theme="light"]`; a fixed color used as text goes through `ink()`.
 
