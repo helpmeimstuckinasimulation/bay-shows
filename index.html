@@ -167,7 +167,12 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.65
+// BAY SHOWS PWA  v19.66
+//
+// Changes vs v19.65: a genre set with "Set genre" on an artist page re-labels that
+//   artist's show cards at once (applyGenreFixesToEvents, LINKFIX block), the same
+//   way the next build will: the show takes the hand-set genre, its subgenres go
+//   first. Before, cards waited for the next build. genrefix.test.js.
 //
 // Changes vs v19.64: adding a show closes the form at once too, through the same queue.
 //   - The app picks the show's id, and the shared sheet refuses a second row with that
@@ -563,7 +568,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.65';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.66';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1465,6 +1470,41 @@ function applyLinkFixes(artistLinks, fixes) {
   const out = { ...(artistLinks || {}) };
   for (const k of keys) out[k] = applyLinkFix(out[k], fixes[k]);
   return out;
+}
+// v19.66: a genre set by hand re-labels the artist's shows right away, the
+// way the build does at its next run (applyAppLinkFixes_ + inferGenres +
+// overrideSubgenres_): the show's genres = the hand-set genres of its acts
+// (every act with one, bill order), and those acts' subgenres go first. The
+// show's other subgenres stay only if its genre didn't change (they belonged
+// to the old genre). Running it again on a feed the build already updated
+// changes nothing, so cards don't flip when the next build lands.
+function genreFixIndex(fixes) {
+  const out = {};
+  for (const k of Object.keys(fixes || {})) if (genreFixActive(fixes[k])) out[k] = fixes[k];
+  return out;
+}
+function applyGenreFixToEvent(e, idx) {
+  const acts = Array.isArray(e.a) ? e.a : (e.a ? [e.a] : []);
+  const tops = [], subs = [];
+  for (const a of acts) {
+    const r = idx[linkFixKey(a)];
+    if (!r) continue;
+    if (!tops.includes(r.g)) tops.push(r.g);
+    for (const x of r.s || []) if (!subs.includes(x)) subs.push(x);
+  }
+  if (!tops.length) return e;
+  const oldG = (Array.isArray(e.g) ? e.g : (e.g ? [e.g] : [])).filter(Boolean);
+  const oldSg = (Array.isArray(e.sg) ? e.sg : String(e.sg || '').split(',')).map(x => String(x || '').trim()).filter(Boolean);
+  const sameGenre = tops.every(t => oldG.includes(t));
+  const seen = new Set(subs.map(x => x.toLowerCase()));
+  const sg = subs.concat(sameGenre ? oldSg.filter(x => !seen.has(x.toLowerCase())) : []);
+  if (oldG.length === tops.length && sameGenre && JSON.stringify(oldSg) === JSON.stringify(sg)) return e;
+  return { ...e, g: tops, sg, _genreFixed: true };
+}
+function applyGenreFixesToEvents(events, fixes) {
+  const idx = genreFixIndex(fixes);
+  if (!Object.keys(idx).length) return events;
+  return events.map(e => applyGenreFixToEvent(e, idx));
 }
 // LINKFIX_END
 // STREAMERS_BEGIN: listening links on the artist page (v19.45; tested by apps-script/test/streamers.test.js)
@@ -7334,7 +7374,8 @@ function App() {
     const cancelMeta = Object.fromEntries(ov.cancels.map(c => [c.event_id, c]));
     const editMap    = Object.fromEntries(ov.edits.map(ed => [ed.event_id, ed]));
 
-    const serverMerged = events.map(e => {
+    // v19.48/19.66: hand-set artist genres first; a show's own edit still wins.
+    const serverMerged = applyGenreFixesToEvents(events, linkFixes).map(e => {
       let out = { ...e };
       if (cancelSet.has(e.id)) {
         out._cancelled    = true;
@@ -7360,7 +7401,7 @@ function App() {
     }));
 
     return [...localAdds, ...serverMerged].map(e => ({ ...e, _isDJ: classifyDJ(e, djOverrides) }));
-  }, [events, overridesTick, djOverrides, cacheInfo]);
+  }, [events, overridesTick, djOverrides, cacheInfo, linkFixes]);
 
   // v19.11: what follows / not following say about each show (keyed by the
   // event object, so panels that get allEvents share it).
