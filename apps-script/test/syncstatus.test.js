@@ -59,6 +59,7 @@ test('Drive errors', () => {
   assert.equal(p.kind, 'drive');
   assert.match(p.msg, /write_500/);
   assert.equal(syncProblemFor(new TypeError('Failed to fetch'), { session: 's' }).kind, 'offline');
+  assert.match(syncProblemFor(new Error('edit_send_failed'), { session: 's' }).msg, /show edits/);
 });
 
 test('icon title', () => {

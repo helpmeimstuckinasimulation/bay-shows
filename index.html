@@ -167,7 +167,12 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.63
+// BAY SHOWS PWA  v19.64
+//
+// Changes vs v19.63: saving an edit or marking a show cancelled closes the form at
+//   once instead of waiting for the shared sheet. The change waits in a saved queue
+//   (EDITQ block, sync kind 'edits') and is sent in the background; one that can't be
+//   sent is retried and shows on the Drive icon. Before, it was dropped silently.
 //
 // Changes vs v19.62: in the iPhone Home Screen app, links to other websites open in
 //   Safari itself instead of the in-app browser sheet. Sites with their own iPhone
@@ -551,7 +556,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.63';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.64';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1058,7 +1063,7 @@ function syncListenClicksWithDrive(token) {
 // hidden) with its time; a sync that succeeds clears the kinds changed before it
 // started; a sync that can't run says why, and the header icon shows it.
 const SYNC_PENDING_KEY = 'bay-sync-pending-v1';   // {stars|follows|hidden: last local change ms}
-const SYNC_KINDS = ['stars', 'follows', 'hidden', 'links', 'clicks', 'marks'];   // v19.42: links = hand-set artist links (owner); v19.53: clicks = taps on listen links
+const SYNC_KINDS = ['stars', 'follows', 'hidden', 'links', 'clicks', 'marks', 'edits'];   // v19.42: links = hand-set artist links (owner); v19.53: clicks = taps on listen links; v19.64: edits = show edits waiting for the shared sheet
 const SYNC_RETRY_MS = 5 * 60 * 1000;   // v19.40: also the pull interval while the app is open
 // A focus pull is due when the last one started at least gapMs ago.
 const syncPullDue = (lastPullMs, nowMs, gapMs) => !(nowMs - lastPullMs < gapMs);
@@ -1083,6 +1088,7 @@ function syncProblemFor(err, auth) {
   if (msg === 'reauth_required' || msg === 'no_session' || (!err && !(auth && auth.session))) return { kind: 'signin', msg: 'Signed out on this device' };
   if (/^drive_[a-z]+_(401|403)$/.test(msg)) return { kind: 'signin', msg: 'Drive access was refused' };
   if (/^drive_/.test(msg)) return { kind: 'drive', msg: 'Drive error (' + msg.slice(6) + ')' };
+  if (/^edit_/.test(msg)) return { kind: 'offline', msg: "Couldn't send your show edits" };
   if (!err || /^refresh_/.test(msg)) return { kind: 'offline', msg: "Couldn't reach the sign-in server" };
   return { kind: 'offline', msg: "Couldn't reach Drive" };
 }
@@ -2366,14 +2372,53 @@ function isPending(submittedAt, builtAt) {
 }
 
 // ── submitToServer ────────────────────────────────────────────────
-async function submitToServer(tok, payload) {
+async function submitToServer(tok, payload, signal) {
   await fetch(COMMUNITY_ENDPOINT, {
     method:  'POST',
     mode:    'no-cors',
     headers: { 'Content-Type': 'text/plain' },
     body:    JSON.stringify({ token: tok, ...payload }),
+    ...(signal ? { signal } : {}),
   });
 }
+
+// EDITQ_BEGIN: show edits and cancellations waiting to go to the shared sheet
+// (tested by apps-script/test/editq.test.js). Apps Script takes several seconds
+// to answer, so the form doesn't wait for it. The queue is in localStorage: it
+// survives the app being closed, and goes out oldest first, because the build lets
+// the later sheet row win. A request that got through but whose answer was lost is
+// sent again; the repeated row changes nothing. The answer can't be read (no-cors),
+// so "sent" means the request completed, not that the sheet accepted it.
+const EDIT_QUEUE_KEY = 'bay-edit-queue-v1';   // [{id, u: email, p: {type, event}}]
+let _editSendTimeoutMs = 45000;
+const loadEditQueue = () => { const q = lsGet(EDIT_QUEUE_KEY, []); return Array.isArray(q) ? q.filter(x => x && x.id && x.p) : []; };
+function queueEdit(email, payload, nowMs) {
+  lsSet(EDIT_QUEUE_KEY, [...loadEditQueue(), { id: `${nowMs}-${Math.random().toString(36).slice(2, 8)}`, u: email, p: payload }]);
+}
+async function sendQueuedEdit(token, payload) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), _editSendTimeoutMs);
+  try { await submitToServer(token, payload, ac.signal); }
+  catch (_) { throw new Error('edit_send_failed'); }
+  finally { clearTimeout(timer); }
+}
+let _editSendChain = Promise.resolve();
+// Sends what `email` queued, one at a time. Stops at the first failure and keeps
+// the rest; another account's edits wait for that account.
+function flushEditQueue(token, email) {
+  const run = async () => {
+    let next;
+    while ((next = loadEditQueue().find(x => x.u === email))) {
+      await sendQueuedEdit(token, next.p);
+      // Re-read: another edit may have been queued meanwhile.
+      lsSet(EDIT_QUEUE_KEY, loadEditQueue().filter(x => x.id !== next.id));
+    }
+  };
+  const p = _editSendChain.then(run, run);
+  _editSendChain = p.catch(() => {});
+  return p;
+}
+// EDITQ_END
 
 // ── Tag ID normalisation & fuzzy tag lookup (v19.1) ────────────────────────
 function stripAlnum(s) {
@@ -3549,7 +3594,6 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onToggleDJ, onClose })
 
   const [form, setForm] = useState({ ...orig });
   const [confirmCancel, setConfirmCancel] = useState(false);
-  const [submitMsg, setSubmitMsg] = useState('');
   const [localDJType, setLocalDJType] = useState(event._isDJ ? 'dj' : 'live');
 
   const set = k => e => setForm(f => ({ ...f, [k]: e.target.value }));
@@ -3565,7 +3609,8 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onToggleDJ, onClose })
     onToggleDJ && onToggleDJ(event.id, val);
   };
 
-  const handleSave = async () => {
+  // The change is on the card at once and is sent in the background (EDITQ).
+  const handleSave = () => {
     const changed = {};
     if (form.a.trim()    !== orig.a)        changed.a      = form.a.trim().split(',').map(s => s.trim()).filter(Boolean);
     if (form.v.trim()    !== orig.v)        changed.v      = form.v.trim();
@@ -3580,17 +3625,11 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onToggleDJ, onClose })
     if (form.n.trim()      !== orig.n)      changed.n       = form.n.trim();
 
     // Nothing in the form changed (the DJ / Live choice saves on its own).
-    if (!Object.keys(changed).length) { setSubmitMsg('✓ Saved'); setTimeout(onClose, 800); return; }
-    await onSubmitEdit(event.id, changed);
-    setSubmitMsg('✓ Edit submitted — pending next rebuild');
-    setTimeout(onClose, 1500);
+    if (Object.keys(changed).length) onSubmitEdit(event.id, changed);
+    onClose();
   };
 
-  const handleCancel = async () => {
-    await onSubmitCancel(event.id);
-    setSubmitMsg('✓ Cancellation submitted — pending next rebuild');
-    setTimeout(onClose, 1500);
-  };
+  const handleCancel = () => { onSubmitCancel(event.id); onClose(); };
 
   const field = (label, key, placeholder) =>
     React.createElement("div", { style: S.inputGroup },
@@ -3694,34 +3733,30 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onToggleDJ, onClose })
         React.createElement("textarea", { style: { ...S.input, height: '52px', resize: 'vertical' }, value: form.n, onChange: set('n') })
       ),
 
-      submitMsg && React.createElement("div", { style: { fontSize: '11px', color: 'var(--green)', margin: '6px 0', textAlign: 'center' } }, submitMsg),
+      React.createElement("button", { style: S.btnPrimary, onClick: handleSave }, "Save Changes"),
+      React.createElement("button", { style: S.btnSecondary, onClick: onClose }, "Cancel"),
 
-      !submitMsg && React.createElement(React.Fragment, null,
-        React.createElement("button", { style: S.btnPrimary, onClick: handleSave }, "Save Changes"),
-        React.createElement("button", { style: S.btnSecondary, onClick: onClose }, "Cancel"),
-
-        React.createElement("div", { style: { borderTop: '1px solid var(--border2)', marginTop: '16px', paddingTop: '12px' } },
-          !confirmCancel
-            ? React.createElement("button", {
-                style: { ...S.btnSecondary, color: 'var(--red)', borderColor: 'var(--red)44', marginTop: 0 },
-                onClick: () => setConfirmCancel(true)
-              }, "Mark as Cancelled")
-            : React.createElement("div", null,
-                React.createElement("div", { style: { fontSize: '11px', color: 'var(--red)', marginBottom: '8px', textAlign: 'center' } },
-                  "Are you sure? This marks the show as cancelled for all users."
-                ),
-                React.createElement("div", { style: { display: 'flex', gap: '8px' } },
-                  React.createElement("button", {
-                    style: { ...S.btnPrimary, flex: 1, marginTop: 0, background: 'var(--red)', color: '#fff' },
-                    onClick: handleCancel
-                  }, "Yes, Mark Cancelled"),
-                  React.createElement("button", {
-                    style: { ...S.btnSecondary, flex: 1, marginTop: 0 },
-                    onClick: () => setConfirmCancel(false)
-                  }, "Never mind")
-                )
+      React.createElement("div", { style: { borderTop: '1px solid var(--border2)', marginTop: '16px', paddingTop: '12px' } },
+        !confirmCancel
+          ? React.createElement("button", {
+              style: { ...S.btnSecondary, color: 'var(--red)', borderColor: 'var(--red)44', marginTop: 0 },
+              onClick: () => setConfirmCancel(true)
+            }, "Mark as Cancelled")
+          : React.createElement("div", null,
+              React.createElement("div", { style: { fontSize: '11px', color: 'var(--red)', marginBottom: '8px', textAlign: 'center' } },
+                "Are you sure? This marks the show as cancelled for all users."
+              ),
+              React.createElement("div", { style: { display: 'flex', gap: '8px' } },
+                React.createElement("button", {
+                  style: { ...S.btnPrimary, flex: 1, marginTop: 0, background: 'var(--red)', color: '#fff' },
+                  onClick: handleCancel
+                }, "Yes, Mark Cancelled"),
+                React.createElement("button", {
+                  style: { ...S.btnSecondary, flex: 1, marginTop: 0 },
+                  onClick: () => setConfirmCancel(false)
+                }, "Never mind")
               )
-        )
+            )
       )
     )
   );
@@ -6992,6 +7027,14 @@ function App() {
     const d = debounce(() => { syncMarks().catch(() => {}); }, 600);
     _debouncedMarksSync.current = () => { notePending('marks'); d(); };
   }
+  // v19.64: show edits and cancellations on their way to the shared sheet (EDITQ block).
+  const syncEdits = useCallback(tok => trackedSync('edits', tok, token =>
+    flushEditQueue(token, (lsGet(GDRIVE_USER_KEY, null) || {}).email)), [trackedSync]);
+  const sendEdit = useCallback((email, payload) => {
+    queueEdit(email, payload, Date.now());
+    notePending('edits');
+    syncEdits().catch(() => {});
+  }, [syncEdits]);
   const noteListen = useCallback((name, streamer, links) => {
     lsSet(CLICKS_KEY, addListenClick(lsGet(CLICKS_KEY, {}), name, streamer, links, lsGet(LISTEN_KEY, null), Date.now()));
     _debouncedClickSync.current();
@@ -7003,7 +7046,7 @@ function App() {
     _debouncedLinkSync.current();
   }, []);
   const shownArtistLinks = useMemo(() => applyLinkFixes(artistLinks, linkFixes), [artistLinks, linkFixes]);
-  const syncProblem = syncProblems.stars || syncProblems.follows || syncProblems.hidden || syncProblems.links || syncProblems.clicks || syncProblems.marks || null;
+  const syncProblem = syncProblems.stars || syncProblems.follows || syncProblems.hidden || syncProblems.links || syncProblems.clicks || syncProblems.marks || syncProblems.edits || null;
   const clearFollows = useCallback(keys => {
     const next = clearFollowKeys(lsGet(FOLLOWS_KEY, {}), keys, Date.now());
     lsSet(FOLLOWS_KEY, next); setFollows(next);
@@ -7036,13 +7079,14 @@ function App() {
       try { await syncLinks(token); } catch {}
       try { await syncClicks(token); } catch {}
       try { await syncMarks(token); } catch {}
+      syncEdits(token).catch(() => {});
       const n = Object.keys(r.stars).length;
       setDriveSyncMsg(r.firstBackup ? `Signed in · ${n} shows backed up`
         : r.restored > 0 ? `Synced — ${r.restored} saved show${r.restored > 1 ? 's' : ''} restored`
         : 'Synced with Drive');
     } catch (e) { setDriveSyncMsg('Sync error: ' + e.message); }
     finally { setDriveSyncing(false); setTimeout(() => setDriveSyncMsg(''), 6000); }
-  }, [prefs, syncStars, syncFollows, syncHidden, syncLinks, syncClicks, syncMarks]);
+  }, [prefs, syncStars, syncFollows, syncHidden, syncLinks, syncClicks, syncMarks, syncEdits]);
 
   // v19.59: the owner flag (ADMIN_KEY) only comes from /refresh. Right after a
   // sign-in there is a fresh token, so /refresh wouldn't run for up to an hour
@@ -7072,6 +7116,7 @@ function App() {
       syncLinks(tok).catch(() => {});
       syncClicks(tok).catch(() => {});
       syncMarks(tok).catch(() => {});
+      syncEdits(tok).catch(() => {});
       fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: `Bearer ${tok}` } })
         .then(r => r.json())
         .then(u => { if (u.email) { setDriveUser({ email: u.email }); lsSet(GDRIVE_USER_KEY, { email: u.email }); } })
@@ -7176,12 +7221,13 @@ function App() {
         syncLinks().catch(() => {});
         syncClicks().catch(() => {});
         syncMarks().catch(() => {});
+        syncEdits().catch(() => {});
       }
       hiddenAt = null;
     };
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
-  }, [syncStars, syncFollows, syncHidden, syncLinks, syncClicks, syncMarks]);
+  }, [syncStars, syncFollows, syncHidden, syncLinks, syncClicks, syncMarks, syncEdits]);
   // v19.38: changes that haven't reached Drive retry when the network comes
   // back and on any return to the app.
   // v19.40: while the app is open and visible it also pulls everything from
@@ -7189,7 +7235,7 @@ function App() {
   // last pull (a desktop window next to another one gets focus without ever
   // being hidden), so a window left open picks up the phone's changes.
   useEffect(() => {
-    const run = { stars: syncStars, follows: syncFollows, hidden: syncHidden, links: syncLinks, clicks: syncClicks, marks: syncMarks };
+    const run = { stars: syncStars, follows: syncFollows, hidden: syncHidden, links: syncLinks, clicks: syncClicks, marks: syncMarks, edits: syncEdits };
     let lastPull = Date.now();   // the mount sync just ran
     const syncKinds = kinds => { for (const k of kinds) run[k]().catch(() => {}); };
     const pullAll = () => { lastPull = Date.now(); syncKinds(SYNC_KINDS); };
@@ -7217,7 +7263,7 @@ function App() {
       document.removeEventListener('visibilitychange', onVis);
       clearInterval(iv);
     };
-  }, [syncStars, syncFollows, syncHidden, syncLinks, syncClicks, syncMarks]);
+  }, [syncStars, syncFollows, syncHidden, syncLinks, syncClicks, syncMarks, syncEdits]);
   const savePrefs = p => {
     setPrefs(p); lsSet(PREFS_KEY, p); syncPrefsToDrive(p);
     if (p.regions && p.regions.length > 0) setHeaderRegion('all');
@@ -7686,7 +7732,7 @@ function App() {
     return () => clearTimeout(t);
   }, [driveUser && driveUser.email, calSub && calSub.on, calSub && calSub.sig, calPayloadSig]);
 
-  const submitEdit = useCallback(async (event_id, fields) => {
+  const submitEdit = useCallback((event_id, fields) => {
     const now = Date.now();
     const ov = loadOverrides();
     const idx = ov.edits.findIndex(ed => ed.event_id === event_id);
@@ -7694,12 +7740,10 @@ function App() {
     if (idx >= 0) ov.edits[idx] = joinEdits(ov.edits[idx], entry); else ov.edits.push(entry);
     saveOverrides(ov); setOverridesTick(t => t + 1);
     _debouncedMarksSync.current();
-    if (driveUser && COMMUNITY_ENDPOINT) {
-      try { const tok = await getOrRefreshToken(); if (tok) await submitToServer(tok, { type: 'edit', event: { event_id, ...editForSheet(fields) } }); } catch {}
-    }
-  }, [driveUser]);
+    if (driveUser && COMMUNITY_ENDPOINT) sendEdit(driveUser.email, { type: 'edit', event: { event_id, ...editForSheet(fields) } });
+  }, [driveUser, sendEdit]);
 
-  const submitCancel = useCallback(async (event_id) => {
+  const submitCancel = useCallback((event_id) => {
     const now = Date.now();
     const ov = loadOverrides();
     if (!ov.cancels.find(c => c.event_id === event_id)) {
@@ -7707,10 +7751,8 @@ function App() {
       saveOverrides(ov); setOverridesTick(t => t + 1);
       _debouncedMarksSync.current();
     }
-    if (driveUser && COMMUNITY_ENDPOINT) {
-      try { const tok = await getOrRefreshToken(); if (tok) await submitToServer(tok, { type: 'cancel', event: { event_id } }); } catch {}
-    }
-  }, [driveUser]);
+    if (driveUser && COMMUNITY_ENDPOINT) sendEdit(driveUser.email, { type: 'cancel', event: { event_id } });
+  }, [driveUser, sendEdit]);
 
   const doSwUpdate = useCallback(() => {
     const reg = window._swReg;
