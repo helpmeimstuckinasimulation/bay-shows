@@ -17,7 +17,7 @@ const block = name => {
 const ctx = {};
 vm.createContext(ctx);
 vm.runInContext(['FOLLOW', 'DIRECTORY', 'LISTEN'].map(block).join('\n') + `
-;globalThis.__l = { setFollow, directoryRows, similarSuggestions, similarWhy, listenSuggestions, listenFollows };`, ctx);
+;globalThis.__l = { setFollow, directoryRows, similarSuggestions, similarWhy, listenSuggestions, listenFollows, listenPageSuggestions, listenScope };`, ctx);
 const L = ctx.__l;
 const plain = o => JSON.parse(JSON.stringify(o));
 
@@ -82,6 +82,18 @@ test('not following covers other spacings, and the name the person plays it by',
   assert.deepEqual(run({ 'Hell Bound Pound': one }, { follows: muted('Hellbound Pound') }), []);
   const id = 's'.repeat(22), hist = { sp: { at: 1, short: [], medium: [], long: [], following: [], saved: [] }, lb: { all: [['Too $hort', 1, M('a')]], recent: [] } };
   assert.deepEqual(run({ 'Too Short': one }, { hist, follows: muted('Too $hort'), links: { 'Too Short': { spotify: 'https://open.spotify.com/artist/' + id, musicbrainz: 'https://musicbrainz.org/artist/' + M('a') } } }), []);
+});
+
+test('one tab: its artists, counts and dates; "no shows yet" means none on any tab', () => {
+  const club = e => e.et === 'dj', at = (a, d, et) => ({ ...ev(a, d), et });
+  const events = [at('Both', '2026-12-24', 'dj'), at('Both', '2026-12-30', 'live'), at('Clubber', '2026-12-25', 'dj'), at('Bander', '2026-12-26', 'live')];
+  const rows = pageOk => L.directoryRows(events, 'a', { today: '2026-12-21', pageOk });
+  const hist = lb([['Both', 50], ['Clubber', 60], ['Bander', 70], ['Nowhere', 80]]), all = rows(null);
+  const lists = r => { const x = plain(L.listenPageSuggestions(hist, r, all, () => ({}), {}, {})); return [x.soon.map(a => [a.name, a.n, a.next]), names(x.later)]; };
+  assert.deepEqual(lists(rows(e => !club(e))), [[['Bander', 1, '2026-12-26'], ['Both', 1, '2026-12-30']], ['Nowhere']]);
+  assert.deepEqual(lists(rows(club)), [[['Clubber', 1, '2026-12-25'], ['Both', 1, '2026-12-24']], ['Nowhere']]);
+  assert.deepEqual(lists(all)[0].map(a => a[0]), ['Bander', 'Clubber', 'Both']);
+  assert.deepEqual(['shows', 'club', 'other', 'events', undefined].map(p => L.listenScope(p)), ['shows', 'club', 'events', 'events', 'events']);
 });
 
 test('listens that began here do not make an artist a reason', () => {
