@@ -238,3 +238,28 @@ test('a successful tag is listed for Apps Script at GET /mb/recent (secret only)
   const ids = (await r.json()).artists.map(a => a.id);
   assert.deepEqual(ids, [MBID, other]);
 });
+
+test('GET /itunes passes one artist search through to Apple (secret only)', async () => {
+  const { worker, env } = await setup();
+  const secret = rnd();
+  env.FEED_PUSH_SECRET = secret;
+  const real = globalThis.fetch, seen = [];
+  globalThis.fetch = async (u) => { seen.push(String(u)); return new Response('{"results":[{"artistId":7}]}', { status: 200 }); };
+  try {
+    const get = (q, auth) => worker.fetch(new Request(BASE + '/itunes' + q, { headers: auth ? { Authorization: 'Bearer ' + auth } : {} }), env, {});
+    assert.equal((await get('?term=Sunblind')).status, 401);
+    assert.equal((await get('?term=Sunblind', rnd())).status, 401);
+    assert.equal((await get('', secret)).status, 400);
+    assert.equal((await get('?term=' + 'a'.repeat(201), secret)).status, 400);
+    const r = await get('?term=Too%20%24hort&entity=song', secret);
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { results: [{ artistId: 7 }] });
+    assert.equal(seen.length, 1);
+    const u = new URL(seen[0]);
+    assert.equal(u.origin + u.pathname, 'https://itunes.apple.com/search');
+    assert.equal(u.searchParams.get('term'), 'Too $hort');
+    assert.equal(u.searchParams.get('entity'), 'musicArtist', 'caller cannot change the query');
+    globalThis.fetch = async () => new Response('Forbidden', { status: 403 });
+    assert.equal((await get('?term=x', secret)).status, 403, "Apple's refusal passes through");
+  } finally { globalThis.fetch = real; }
+});

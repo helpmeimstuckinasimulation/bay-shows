@@ -1,6 +1,14 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.66 (Apple Music lookups through the Worker):
+ *   - iTunes Search answered Apps Script's shared Google servers with 403 after
+ *     a few searches (log 2026-12-21: "403 from iTunes Search (rate limit)"),
+ *     so only 16 Apple links were added on the first day. With FEED_PUSH_SECRET
+ *     set, appleSearchArtist_ now asks the Worker's GET /itunes (same secret),
+ *     which runs the same fixed query from Cloudflare. A Worker 401/404/503
+ *     stops the run with its own log line.
+ *
  * CHANGES IN v2.65 (same-time duplicates, from the shadow trial):
  *   - A venue-source listing (TM, SG, Eventbrite, DICE, Eventim, venue sites) now
  *     merges into a 19hz one-off at the same venue with exactly the same start
@@ -399,7 +407,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.65';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.66';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';

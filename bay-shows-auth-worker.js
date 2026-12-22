@@ -21,6 +21,8 @@
  *   POST /mb        — the app (Bearer session): MusicBrainz connection status / start /
  *                     the caller's own tags on an artist / tag (upvote, withdraw) / disconnect
  *   GET  /mb/callback — MusicBrainz OAuth redirect; stores the MB refresh token per Google account
+ *   GET  /itunes    — Apps Script (Bearer FEED_PUSH_SECRET): one iTunes Search artist query,
+ *                     passed through (Apple answers Google's Apps Script servers with 403)
  *   GET  /mb/recent — Apps Script (Bearer FEED_PUSH_SECRET): artists tagged from the app lately,
  *                     so the next lookup backfill re-reads their tags right away
  *   POST /admin     — the app (Bearer session of an ADMIN_EMAILS account): list of signed-in
@@ -1270,6 +1272,29 @@ async function handleMbRecent(request, env) {
   return json({ artists: Array.isArray(list) ? list : [] }, 200);
 }
 
+// GET /itunes?term=<name> — the build's Apple Music lookup (Apps Script v2.66).
+// Apple's iTunes Search API answers Apps Script's shared Google servers with
+// 403, so the build asks through here. Fixed query (US music artists, max 10);
+// only the term comes from the caller. Apple's status and body pass through, so
+// a 403/429 here still stops the build's run.
+const ITUNES_SEARCH = 'https://itunes.apple.com/search';
+async function handleItunes(request, env) {
+  const expected = String(env.FEED_PUSH_SECRET || '').trim();
+  if (!expected) return json({ error: 'not_configured' }, 503);
+  const m = (request.headers.get('Authorization') || '').trim().match(/^Bearer\s+(\S{16,256})$/);
+  if (!m || !(await secretMatches(m[1], expected))) return json({ error: 'unauthorized' }, 401);
+  const term = (new URL(request.url).searchParams.get('term') || '').trim();
+  if (!term || term.length > 200) return json({ error: 'bad_term' }, 400);
+  const q = new URLSearchParams({ entity: 'musicArtist', media: 'music', country: 'US', limit: '10', term });
+  let r;
+  try { r = await fetch(ITUNES_SEARCH + '?' + q.toString(), { headers: { Accept: 'application/json' } }); }
+  catch (e) { return json({ error: 'upstream_failed' }, 502); }
+  const body = await r.text();
+  return new Response(body.length <= 200000 ? body : '{"results":[]}', {
+    status: r.status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+  });
+}
+
 // MB sends the user here after consent. The state names the Google account
 // that asked (stored by action 'start'), so a stray code can't attach an MB
 // account to someone else.
@@ -1467,6 +1492,10 @@ export default {
     if (pathname === '/auth')     return handleAuth(request, env);
     if (pathname === '/callback') return handleCallback(request, env);
     if (pathname === '/mb/callback') return handleMbCallback(request, env);
+    if (pathname === '/itunes') {
+      if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405);
+      return handleItunes(request, env);
+    }
     if (pathname === '/mb/recent') {
       if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405);
       return handleMbRecent(request, env);
