@@ -1,6 +1,12 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.73 (similar artists, soonest shows first):
+ *   - The ListenBrainz lookups went alphabetically, so at first the app only had
+ *     similar artists starting with a digit, A or B. Artists not asked about yet
+ *     still go first, now ordered by their next show, and a run gets 120 s
+ *     instead of 60 until each has been asked about once. Similar.js.
+ *
  * CHANGES IN v2.72 (two kinds of "hardcore"):
  *   - 19hz's bare "hardcore" tag means rave hardcore, but the taxonomy files the
  *     word under Punk/HC, so raves were labeled and filtered as punk shows. It now
@@ -447,7 +453,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.72';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.73';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
