@@ -117,6 +117,7 @@
     ::-webkit-scrollbar { width: 4px; height: 4px; }
     ::-webkit-scrollbar-track { background: var(--bg); }
     ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+    .text-select:has(:focus-visible) { outline: 1px solid var(--accent); outline-offset: 2px; }
   </style>
   <script>
 // THEME_BEGIN
@@ -167,7 +168,10 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.73
+// BAY SHOWS PWA  v19.74
+//
+// Changes vs v19.73: the Shows / Club menu in Suggestions is a small text link.
+//   The real menu lies invisibly on top at 16px, so iPhones don't zoom in on tap.
 //
 // Changes vs v19.72: the top of Suggestions takes a third of the height it did.
 //   Only the title and tabs stay put; the menu, sort and notes scroll with the
@@ -611,7 +615,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.73';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.74';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -4811,6 +4815,7 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
 
   // The account lines fold away once a history is loaded and nothing is wrong.
   const mustShow = !email || !has || !!(msgs.all || msgs.lb || msgs.spotify);
+  const scopeNames = { shows: 'Shows', club: 'Club', events: 'Shows + Club' };
   const openTab = v => { setTab(v); toTop(); };
 
   const note = { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.5 };
@@ -4904,8 +4909,10 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
             busy || `Updated ${usageAgo(Math.min(...[hist.lb, hist.sp].filter(Boolean).map(x => x.at)), Date.now())}`,
             !busy && src && React.createElement("button", { style: link, onClick: () => load(src, true).catch(() => {}) }, 'refresh'))),
         view !== 'later' && React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '12px', justifyContent: 'space-between', marginBottom: '6px' } },
-          React.createElement("select", { style: { ...S.input, width: 'auto', fontSize: '16px', padding: '2px 4px' }, value: scope, onChange: e => setScope(e.target.value), 'aria-label': 'Which tab' },
-            ['shows', 'club', 'events'].map(p => React.createElement("option", { key: p, value: p }, { shows: 'Shows', club: 'Club', events: 'Shows + Club' }[p]))),
+          React.createElement("div", { className: 'text-select', style: { position: 'relative' } },
+            React.createElement("span", { style: link, 'aria-hidden': true }, `tab: ${scopeNames[scope]} ▾`),
+            React.createElement("select", { style: { position: 'absolute', inset: '-4px 0', width: '100%', opacity: 0, fontSize: '16px', cursor: 'pointer' }, value: scope, onChange: e => setScope(e.target.value), 'aria-label': 'Which tab' },
+              Object.keys(scopeNames).map(p => React.createElement("option", { key: p, value: p }, scopeNames[p])))),
           list.length > 1 && React.createElement("button", { style: link, onClick: () => setSort(sort === 'most' ? 'next' : 'most') },
             sort === 'most' ? 'sort: best match' : 'sort: soonest')),
         view === 'similar' && alike.length > 0 && React.createElement("div", { style: { ...note, marginBottom: '6px' } }, 'Artists ListenBrainz users play alongside yours.'),
