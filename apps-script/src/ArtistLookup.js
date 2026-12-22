@@ -746,6 +746,33 @@ function mbPinFromAppFixes_(mbCache, fixes, today) {
   return out;
 }
 
+// v2.69: Last.fm match with a MusicBrainz id -> the MB artist's entry (tags,
+// url-rels), Last.fm's tags only if MB has none, plus the Last.fm link.
+// MusicBrainz down -> transient (retried); id unknown to MB -> no match.
+function lastfmViaMb_(lfm) {
+  var r = mbFetchJson_(MB_LOOKUP_BASE + lfm.mbid + '?fmt=json&inc=url-rels+tags');
+  if (!r.ok) return r.notFound ? null : { transient: true };
+  var links = {};
+  ((r.data && r.data.relations) || []).forEach(function(rel) {
+    if (rel['target-type'] !== 'url' || !rel.url || !rel.url.resource) return;
+    var k = MB_LINK_TYPES[rel.type] || mbLinkKeyFromUrl(rel.url.resource);
+    if (k && !links[k]) links[k] = rel.url.resource;
+  });
+  Object.keys(lfm.links || {}).forEach(function(k) { if (!links[k]) links[k] = lfm.links[k]; });
+  links.musicbrainz = 'https://musicbrainz.org/artist/' + lfm.mbid;
+  var mbTags = mbTagsFromArtist_(r.data);
+  return { tags: mbTags.length ? mbTags : (lfm.tags || []), links: links, score: null, mbid: lfm.mbid,
+           mbName: String((r.data && r.data.name) || ''), conf: 'lastfm-mbid', _src: mbTags.length ? undefined : 'lastfm' };
+}
+// v2.69: entries looked up before the refined rule whose tags came from
+// Last.fm (marked _src, or Last.fm's 8,7,6... tag counts) get one fresh lookup.
+function lastfmRecheck_(e) {
+  if (!e || e.manual || e.pin || e.lfm2) return false;
+  if (e._src === 'lastfm') return true;
+  var t = e.tags || [];
+  return t.length > 0 && t.every(function(x, i) { return x && x.count === 8 - i; });
+}
+
 // v2.57: a lookup match that nothing confirms. The 2026-12-20 audit found ~91
 // artists whose only links were MusicBrainz / Discogs / Last.fm, with no tags
 // and no Spotify: mostly 19hz DJs given an unrelated same-name US act ("Stiff",

@@ -51,7 +51,8 @@ test('lookup plumbing is owner-only; everyone gets Listen + Website/Instagram', 
   const everyone = panel.slice(panel.indexOf('React.createElement(ListenButton'), panel.indexOf('fixOpen && isOwner && onSetLinkFix && React.createElement("div"'));
   for (const word of ['MusicBrainz', 'Last.fm', 'Tag genres', 'discogs']) assert.ok(!everyone.includes(word), `${word} in the row everyone sees`);
   const owner = panel.slice(panel.indexOf('fixOpen && isOwner && onSetLinkFix && React.createElement("div"'));
-  for (const word of ['MusicBrainz ↗', 'Last.fm ↗', 'Tag genres', 'ARTIST_BACKEND_LINKS']) assert.ok(owner.includes(word), `${word} missing from the owner box`);
+  for (const word of ['MusicBrainz ↗', 'Tag genres', 'ARTIST_BACKEND_LINKS']) assert.ok(owner.includes(word), `${word} missing from the owner box`);
+  assert.ok(!owner.includes('Last.fm ↗'), 'v19.62: no Last.fm button');
   assert.ok(html.includes('streamer: prefs.streamer || DEFAULT_STREAMER, onSetStreamer: k => savePrefs({ ...prefs, streamer: k })'));
   assert.ok(/if \(!isOwner \|\| !fixOpen \|\| !mbId/.test(panel), 'MB url-rels fetch only for the owner with the box open');
 });

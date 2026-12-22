@@ -530,3 +530,38 @@ test('v2.59: a DJ opener on a band bill does not make it House', () => {
   assert.deepEqual(plain(s.inferGenres([], 'Somewhere', ['DJ Huffy and D Unico'], {}, {}, {}, null)), ['House']);
   assert.deepEqual(plain(s.inferGenres([], 'Somewhere', ['dj Foodcourt', 'dj Sasquatch Borracho'], {}, {}, {}, null)), ['House']);
 });
+
+// v2.69: Last.fm counts only with a MusicBrainz id.
+const LFM_MBID = '0000000a-0000-0000-0000-000000000000';
+test('Last.fm-only match: kept via its MusicBrainz id, dropped without one', () => {
+  const s = setup({ LASTFM_API_KEY: 'k' });
+  let lfmMbid = LFM_MBID, mbTags = [{ name: 'dirty south', count: 4 }];
+  fakeFetch(s, (url) => {
+    if (url.includes('ws/2/artist/?')) return { code: 200, body: { artists: [] } };
+    if (url.includes('audioscrobbler')) return { code: 200, body: { artist: { name: 'Master P', mbid: lfmMbid, url: 'https://www.last.fm/music/Master+P', tags: { tag: [{ name: 'rap' }, { name: 'hip-hop' }] } } } };
+    if (url.includes('ws/2/artist/' + LFM_MBID)) return { code: 200, body: { id: LFM_MBID, name: 'Master P', tags: mbTags, relations: [{ 'target-type': 'url', type: 'official homepage', url: { resource: 'https://masterp.com/' } }] } };
+  });
+  let r = s.mbLookup('Master P');
+  assert.equal(r.mbid, LFM_MBID);
+  assert.equal(r.conf, 'lastfm-mbid');
+  assert.deepEqual(plain(r.tags).map(t => t.name), ['dirty south'], 'MB tags first');
+  assert.equal(r.links.homepage, 'https://masterp.com/');
+  assert.equal(r.links.lastfm, 'https://www.last.fm/music/Master+P');
+  assert.equal(r.links.musicbrainz, 'https://musicbrainz.org/artist/' + LFM_MBID);
+  mbTags = [];
+  r = s.mbLookup('Master P');
+  assert.deepEqual(plain(r.tags).map(t => t.name), ['rap', 'hip-hop'], 'MB untagged: Last.fm tags');
+  assert.equal(r._src, 'lastfm');
+  lfmMbid = '';
+  assert.equal(s.mbLookup('Master P'), null, 'no MusicBrainz id: no Last.fm genre');
+});
+
+test('lastfmRecheck_: old Last.fm-tagged entries get one fresh lookup', () => {
+  const s = setup();
+  assert.equal(s.lastfmRecheck_({ _src: 'lastfm', tags: [{ name: 'electronic', count: 8 }] }), true);
+  assert.equal(s.lastfmRecheck_({ tags: [{ name: 'rap', count: 8 }, { name: 'hip-hop', count: 7 }] }), true, 'Last.fm count pattern');
+  assert.equal(s.lastfmRecheck_({ tags: [{ name: 'rock', count: 3 }] }), false, 'MB tags');
+  assert.equal(s.lastfmRecheck_({ _src: 'lastfm', lfm2: 1 }), false);
+  assert.equal(s.lastfmRecheck_({ _src: 'lastfm', pin: 'x' }), false);
+  assert.equal(s.mbCacheEntryFromResult_(null, '2026-12-22').lfm2, 1);
+});
