@@ -167,7 +167,15 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.58
+// BAY SHOWS PWA  v19.59
+//
+// Changes vs v19.58:
+//   - The owner flag (Fix links, Set genre, 👥, push alerts) only came from
+//     /refresh, which first runs when the hour-long token expires, so a fresh
+//     sign-in (new Home Screen icon) hid them for up to an hour. Signed in with
+//     no flag yet now asks /refresh once right away.
+//   - Artist links retry (5 s, 20 s, 60 s) when the first ?part=links fetch
+//     fails and nothing is cached (fresh install).
 //
 // Changes vs v19.57:
 //   - The bottom bar is back on iPhone icons added since v19.56. There iOS counts
@@ -523,7 +531,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.58';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.59';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -2839,7 +2847,8 @@ async function loadArtistLinks(onUpdate, force = false) {
     const payload = parsed.prefixes ? parsed : { artistLinks: parsed.artistLinks || {} };
     lsSet(LINKS_CACHE_KEY, { payload, ts: Date.now() });
     onUpdate(expandArtistLinks(payload));
-  } catch {}
+    return true;
+  } catch { return !!(c && c.payload); }
 }
 
 // ── Date helpers ──────────────────────────────────────────────────
@@ -6864,6 +6873,17 @@ function App() {
     finally { setDriveSyncing(false); setTimeout(() => setDriveSyncMsg(''), 6000); }
   }, [prefs, syncStars, syncFollows, syncHidden, syncLinks, syncClicks]);
 
+  // v19.59: the owner flag (ADMIN_KEY) only comes from /refresh. Right after a
+  // sign-in there is a fresh token, so /refresh wouldn't run for up to an hour
+  // and owner tools stayed hidden. Ask once when signed in with no flag yet.
+  const [, setAdminTick] = useState(0);
+  useEffect(() => {
+    if (!driveUser || lsGet(ADMIN_KEY, null) !== null) return;
+    const a = lsGet(GDRIVE_AUTH_KEY, null);
+    if (!a || !a.session) return;
+    refreshViaWorker().then(() => setAdminTick(n => n + 1)).catch(() => {});
+  }, [driveUser]);
+
   useEffect(() => {
     const savedUser = lsGet(GDRIVE_USER_KEY, null);
     if (savedUser && savedUser.email) setDriveUser(savedUser);
@@ -7077,7 +7097,12 @@ function App() {
   useEffect(() => {
     if (!events.length || linksRequestedRef.current) return;
     linksRequestedRef.current = true;
-    const run = () => loadArtistLinks(links => setArtistLinks(links));
+    // v19.59: a failed first fetch (fresh install, flaky network) used to leave
+    // every artist page without links until the next refresh; retry 3 times.
+    const waits = [5000, 20000, 60000];
+    const run = () => loadArtistLinks(links => setArtistLinks(links)).then(ok => {
+      if (!ok && waits.length) setTimeout(run, waits.shift());
+    });
     if (window.requestIdleCallback) window.requestIdleCallback(run, { timeout: 3000 });
     else setTimeout(run, 1000);
   }, [events]);
