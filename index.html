@@ -167,7 +167,7 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.69
+// BAY SHOWS PWA  v19.70
 //
 // Changes vs v19.68: show only events with artists you follow or that are suggested.
 //   - ♥ Following and Filters have "ONLY SHOWS WITH": ♥ Artists, ♥ Venues, Suggested
@@ -588,7 +588,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.69';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.70';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1998,12 +1998,12 @@ function listenResultFromHash(hash) {
   return m ? m[1] : null;
 }
 // LISTEN_END
-// PICKS_BEGIN: show only followed / suggested artists (v19.69; tested by apps-script/test/picks.test.js)
+// PICKS_BEGIN: show only followed / suggested artists (v19.70; tested by apps-script/test/picks.test.js)
 // prefs.picks lists what a show needs at least one of; empty = no filter.
 const PICKS = [['fa', '♥ Artists', 'artists you follow'], ['fv', '♥ Venues', 'venues you follow'], ['sg', 'Suggested', 'suggested artists']];
 const picksOf = prefs => { const p = prefs && prefs.picks; return Array.isArray(p) ? PICKS.map(x => x[0]).filter(k => p.includes(k)) : []; };
 const togglePick = (picks, k) => (picks.includes(k) ? picks.filter(x => x !== k) : picks.concat(k));
-// "Following only" (before v19.69) meant artists and venues. A device still on
+// "Following only" (before v19.70) meant artists and venues. A device still on
 // an older version can write it back to Drive, so this runs on every read.
 const migratePicks = prefs => (prefs && prefs.followingOnly
   ? { ...prefs, followingOnly: false, picks: [...new Set(['fa', 'fv', ...picksOf(prefs)])] } : prefs);
@@ -7390,7 +7390,7 @@ function App() {
   }, [allEvents, followIdx]);
   const fmOf = useCallback(e => followMatches.get(e) || null, [followMatches]);
 
-  // v19.69: the followed / suggested filter (PICKS block). Suggestions are only
+  // v19.70: the followed / suggested filter (PICKS block). Suggestions are only
   // worked out, and their data only fetched, while Suggested is on.
   const picks = useMemo(() => picksOf(prefs), [prefs.picks]);
   const wantSuggested = picks.includes('sg');

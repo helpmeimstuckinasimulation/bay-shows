@@ -1,6 +1,6 @@
 'use strict';
 // "Only shows with" filter: followed artists, followed venues, suggested artists
-// (index.html PICKS block, v19.69).
+// (index.html PICKS block, v19.70).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
