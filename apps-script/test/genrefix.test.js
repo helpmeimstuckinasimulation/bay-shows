@@ -1,7 +1,7 @@
 'use strict';
 // "Set genre" on the artist page (PWA v19.48, LINKFIX block g/s; Apps Script
-// v2.63 applyAppLinkFixes_ / overrideSubgenres_). Works for any artist: the
-// in-app "Tag genres" picker needs a MusicBrainz id, this doesn't.
+// v2.63 applyAppLinkFixes_ / overrideSubgenres_). Works for any artist, with or
+// without a MusicBrainz match. The picker's own logic: genrepick.test.js.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -42,6 +42,12 @@ test('app: set, change and reset a genre on the Fix links record', () => {
   st = L.setLinkFix(st, 'Stiff', { l: { bandcamp: 'https://s.bandcamp.com/' } }, 400);
   st = L.setLinkFix(st, 'Stiff', { g: '' }, 500);
   assert.deepEqual(plain(st.stiff), { t: 500, n: 'Stiff', l: { bandcamp: 'https://s.bandcamp.com/' } });
+  // v19.82: the MusicBrainz genres picked ride along, and go with the genre.
+  let mb = L.setLinkFix({}, 'Stiff', { g: 'Electronic', s: ['Techno'], m: ['techno', 'techno', 7, 'acid techno'] }, 600);
+  assert.deepEqual(plain(mb.stiff.m), ['techno', 'acid techno']);
+  assert.ok(!L.sameLinkFixes(mb, L.setLinkFix({}, 'Stiff', { g: 'Electronic', s: ['Techno'], m: ['techno'] }, 600)), 'a changed MB genre syncs');
+  mb = L.setLinkFix(mb, 'Stiff', { g: '' }, 700);
+  assert.deepEqual(plain(mb.stiff), { t: 700, n: 'Stiff', l: {} });
   // Junk genre values are dropped; subgenres without a genre are dropped.
   const j = plain(L.mergeLinkFixes({ a: { t: 1, g: 42, s: ['x'] }, b: { t: 1, g: ' ', s: ['x'] }, c: { t: 1, s: ['Techno'] }, d: { t: 1, g: 'Metal', s: 'Thrash' } }, null));
   assert.deepEqual(j, { a: { t: 1, n: '', l: {} }, b: { t: 1, n: '', l: {} }, c: { t: 1, n: '', l: {} }, d: { t: 1, n: '', l: {}, g: 'Metal' } });
@@ -83,11 +89,11 @@ test('app: artist page shows the hand-set genre over the feed, with its subgenre
 });
 
 test('app: Set genre is owner-only, next to Fix links, and uses the feed taxonomy', () => {
-  assert.ok(html.includes('function GenreFixEditor({ name, fix, onSet })'));
+  assert.ok(html.includes('function GenreFixEditor({ name, fix, auto, mbid, mbInfo, maybe, onSet })'));
   assert.ok(html.includes('genreOpen && isOwner && onSetLinkFix && React.createElement(GenreFixEditor'));
   assert.ok(html.includes("(genreOpen ? 'Set genre ▴' : 'Set genre ▾')"));
   assert.ok(html.includes('GENRE_KEYS.map(t =>'));
-  assert.ok(html.includes("SUBGENRES_BY_TOP[cur]"));
+  assert.ok(html.includes('genreOptions(GENRE_KEYS, SUBGENRES_BY_TOP, MB_TAG_CHOICES, MB_TOP_CHOICES)'));
   assert.ok(html.includes('genreChips(genreBadges, Array.isArray(mbLinks.gs) ? mbLinks.gs : src.sg, 0)'));
 });
 

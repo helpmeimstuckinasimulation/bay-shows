@@ -12,7 +12,7 @@ function load() {
   assert.ok(m, 'index.html is missing the MBTAG_BEGIN/END block');
   const ctx = { URLSearchParams, URL };
   vm.createContext(ctx);
-  vm.runInContext(m[0] + '\n;globalThis.__m = { mbTagLink, mbCreateLinks, mbSortName, mbSuggestTags, mbMissingLinks, mbAddLinksUrl, mbUrlKey, setMbTagChoices, MB_TAG_CHOICES, mbPickerTops, mbPickerSubs, mbTagDiff, mbConnectResultFromHash };', ctx);
+  vm.runInContext(m[0] + '\n;globalThis.__m = { mbTagLink, mbCreateLinks, mbSortName, mbMissingLinks, mbAddLinksUrl, mbUrlKey, setMbTagChoices, MB_TAG_CHOICES, MB_TOP_CHOICES, mbConnectResultFromHash };', ctx);
   return Object.assign(ctx.__m.mbTagLink, ctx.__m);
 }
 
@@ -60,14 +60,6 @@ test('sort names follow the MusicBrainz guideline', () => {
   for (const n in person) assert.equal(mbSortName(n, true), person[n]);
 });
 
-test('picker starts from hand-set subgenres with one clear MB genre', () => {
-  const { mbSuggestTags } = load();
-  const c = { Hardcore: ['crust punk', 'hardcore punk'], Punk: ['pop punk', 'punk'], 'Shoegaze/Dream Pop': ['dream pop', 'shoegaze'], 'Hip-Hop': ['boom bap'] };
-  assert.equal(mbSuggestTags(['Hardcore', 'Punk', 'Shoegaze/Dream Pop', 'Hip-Hop', 'Nope'], c).join('|'), 'hardcore punk|punk');
-  assert.equal(mbSuggestTags(null, c).length, 0);
-  assert.equal(mbSuggestTags(['Punk'], undefined).length, 0);
-});
-
 const LINKS = {
   spotify: 'https://open.spotify.com/artist/4Z8W4fKeB5YxbusRsdQVPb',
   bandcamp: 'https://godstomper.bandcamp.com/',
@@ -112,29 +104,14 @@ test('create form also seeds our links', () => {
 });
 
 test('picker choices from the feed: validated, per subgenre', () => {
-  const { setMbTagChoices, MB_TAG_CHOICES } = load();
+  const { setMbTagChoices, MB_TAG_CHOICES, MB_TOP_CHOICES } = load();
   setMbTagChoices({ 'Shoegaze/Dream Pop': ['dream pop', 'shoegaze'], Techno: ['techno', '<b>x</b>', 7], 'Club/Global': [], Bad: 'x' });
   assert.equal(JSON.stringify(MB_TAG_CHOICES), JSON.stringify({ 'Shoegaze/Dream Pop': ['dream pop', 'shoegaze'], Techno: ['techno'] }));
   setMbTagChoices(undefined);
   assert.equal(Object.keys(MB_TAG_CHOICES).length, 0);
-  setMbTagChoices(['x']);
+  setMbTagChoices(['x'], { Electronic: ['electronic', '<i>'], Rock: 'rock' });
+  assert.equal(JSON.stringify(MB_TOP_CHOICES), '{"Electronic":["electronic"]}', 'genres with no subgenre');
   assert.equal(Object.keys(MB_TAG_CHOICES).length, 0);
-});
-
-test('picker tops/subs: only pills that have MB genres, in app order', () => {
-  const { mbPickerTops, mbPickerSubs } = load();
-  const choices = { 'Shoegaze/Dream Pop': ['shoegaze'], Techno: ['techno'], House: ['house'] };
-  const subsByTop = { Electronic: ['Bass', 'Club/Global', 'House', 'Techno'], 'Indie/Alt': ['Indie Pop', 'Shoegaze/Dream Pop'], Comedy: ['Comedy'] };
-  assert.equal(mbPickerTops(choices, ['Electronic', 'Indie/Alt', 'Comedy'], subsByTop).join('|'), 'Electronic|Indie/Alt');
-  assert.equal(mbPickerSubs('Electronic', choices, subsByTop).join('|'), 'House|Techno');
-  assert.equal(mbPickerSubs('Nope', choices, subsByTop).length, 0);
-});
-
-test('tag diff: upvote new, withdraw removed, case/dupes ignored', () => {
-  const { mbTagDiff } = load();
-  const d = mbTagDiff(['Grindcore', 'rock'], ['grindcore', 'powerviolence', 'powerviolence']);
-  assert.equal(JSON.stringify(d), JSON.stringify({ up: ['powerviolence'], withdraw: ['rock'] }));
-  assert.equal(JSON.stringify(mbTagDiff([], [])), JSON.stringify({ up: [], withdraw: [] }));
 });
 
 test('connect result from the redirect fragment', () => {

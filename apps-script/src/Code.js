@@ -1,6 +1,10 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.82 (one genre control in the app):
+ *   - Feed taxonomy.mbTop {genre: [MusicBrainz genre]}: sheet tags with a genre
+ *     but no subgenre (electronic, latin), so the app's Set genre offers them too.
+ *
  * CHANGES IN v2.81 (venue default genre):
  *   - A show whose genre is only its venue's default carries gv:1, and every
  *     show carries that default as vg (sent once per venue in feed v2). The
@@ -495,7 +499,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.81';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.82';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1618,8 +1622,11 @@ function buildBayShowsRun_() {
   // v2.56: MusicBrainz genres the app offers per subgenre pill (taxonomy.mb).
   if (taxonomyLists && tagMapping) {
     try {
-      var mbChoices = mbTagChoices_(tagMapping.tagToSub, loadMbGenres_());
+      var mbGenreList = loadMbGenres_();
+      var mbChoices = mbTagChoices_(tagMapping.tagToSub, mbGenreList);
       if (Object.keys(mbChoices).length) taxonomyLists.mb = mbChoices;
+      var mbTops = mbTopChoices_(tagMapping.topOnly, mbGenreList);
+      if (Object.keys(mbTops).length) taxonomyLists.mbTop = mbTops;
     } catch (e) { Logger.log('mbTagChoices_ failed (no MB tag picker this build): ' + e); }
   }
   const regionList = feedRegionList_(future);

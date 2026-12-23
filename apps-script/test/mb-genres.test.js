@@ -37,6 +37,11 @@ test('choices: only MB genres, grouped by subgenre, sorted', () => {
   assert.deepEqual(ch['Grindcore/Powerviolence'], ['grindcore', 'powerviolence']);
 });
 
+test('genres with no subgenre are offered per top genre (v2.82)', () => {
+  const s = loadScript();
+  assert.deepEqual(plain(s.mbTopChoices_({ rock: 'Rock', electronica: 'Electronic', jazz: 'Jazz/Soul' }, MB_GENRES)), { Rock: ['rock'], 'Jazz/Soul': ['jazz'] });
+});
+
 test('round trip: every offered tag maps back to its own subgenre and top genre', () => {
   const s = loadScript();
   const tm = tagMapping();
