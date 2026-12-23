@@ -267,12 +267,14 @@ test('GET /itunes passes one artist search through to Apple (secret only)', asyn
 test('urlrels: reads the artist\'s MB links with our User-Agent, no MB sign-in needed', async () => {
   const { worker, env } = await setup({ configured: false });
   const mf = mockFetch({ ['GET /ws/2/artist/' + MBID]: () => jsonResp({ relations: [
-    { type: 'bandcamp', url: { resource: 'https://x.bandcamp.com/' } }, { type: 'official homepage', url: { resource: 'http://x.com/' } }, { type: 'nope' } ] }) });
+    { type: 'bandcamp', url: { resource: 'https://x.bandcamp.com/' } }, { type: 'official homepage', url: { resource: 'http://x.com/' } }, { type: 'nope' } ],
+    tags: [{ name: 'punk', count: 2 }, { name: 'polka', count: 0 }, { count: 3 }] }) });
   try {
     const r = await post(worker, env, { action: 'urlrels', mbid: MBID.toUpperCase() });
     assert.equal(r.status, 200);
-    assert.deepEqual(await r.json(), { rels: [{ url: 'https://x.bandcamp.com/', type: 'bandcamp' }, { url: 'http://x.com/', type: 'official homepage' }] });
-    assert.match(mf.calls[0].url, /inc=url-rels/);
+    assert.deepEqual(await r.json(), { rels: [{ url: 'https://x.bandcamp.com/', type: 'bandcamp' }, { url: 'http://x.com/', type: 'official homepage' }],
+      tags: [{ name: 'punk', count: 2 }] }, 'tags with a positive vote');
+    assert.match(mf.calls[0].url, /inc=url-rels\+tags&/);
     assert.match(mf.calls[0].headers.get('User-Agent'), /^BayShows\//);
     assert.equal((await post(worker, env, { action: 'urlrels', mbid: 'x' })).status, 400);
   } finally { mf.restore(); }

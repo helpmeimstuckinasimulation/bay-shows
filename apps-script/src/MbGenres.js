@@ -59,7 +59,7 @@ function loadMbGenres_() {
 function loadTagMapping_() {
   var folder = DriveApp.getFolderById(FOLDER_ID);
   var iter = folder.getFilesByName(TAXONOMY_SHEET_NAME);
-  var out = { tagToSub: {}, subToTop: {} };
+  var out = { tagToSub: {}, subToTop: {}, topOnly: {} };
   if (!iter.hasNext()) return out;
   var ss = SpreadsheetApp.openById(iter.next().getId());
   var tm = ss.getSheetByName('Tag Mapping');
@@ -68,6 +68,7 @@ function loadTagMapping_() {
     for (var i = 1; i < rows.length; i++) {
       var tag = String(rows[i][0] || '').trim().toLowerCase(), sub = String(rows[i][1] || '').trim(), top = String(rows[i][2] || '').trim();
       if (tag && sub) out.tagToSub[tag] = sub;
+      else if (tag && top) out.topOnly[tag] = top;   // 'electronic', 'latin': a genre, no subgenre
       if (sub && top && !out.subToTop[sub]) out.subToTop[sub] = top;
     }
   }
@@ -105,6 +106,10 @@ function mbTagChoices_(tagToSub, mbGenres) {
   Object.keys(out).forEach(function(s) { out[s].sort(); });
   return out;
 }
+
+// {top genre: [MB genre names]} for sheet tags filed under a genre but no
+// subgenre (v2.82). Sent as taxonomy.mbTop beside taxonomy.mb.
+function mbTopChoices_(topOnly, mbGenres) { return mbTagChoices_(topOnly, mbGenres); }
 
 // ── Tags the user just added from the app ───────────────────────────────────
 // The Worker lists artists tagged through POST /mb (GET /mb/recent, same secret
