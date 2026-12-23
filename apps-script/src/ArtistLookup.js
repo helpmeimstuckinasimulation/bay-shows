@@ -643,6 +643,24 @@ function billGenresFromArtists_(artists, mbCache, overrides, tx, venueGenre) {
   return out;
 }
 
+// v2.80: an act's own subgenres under its genre `top`, for its artist page. First
+// the one its shows would get (mbDerivedSubgenre), then any other with at least a
+// third of the strongest one's votes. Max 3, so a stray tag doesn't add a chip.
+function artistOwnSubgenres_(tags, top) {
+  var first = tags && tags.length && top ? mbDerivedSubgenre(tags, top) : null;
+  if (!first) return [];
+  var map = SUBGENRE_ACTIVE_ || TAG_TO_SUBGENRE, votes = {};
+  tags.forEach(function(tag) {
+    var sg = subgenreFromTag_(tagName(tag), map);
+    if (!sg || ((SUB_TO_TOP_ACTIVE_ || {})[sg] || top) !== top) return;
+    votes[sg] = (votes[sg] || 0) + (tagCount(tag) || 0);
+  });
+  var most = Math.max.apply(null, Object.keys(votes).map(function(k) { return votes[k]; }));
+  var rest = Object.keys(votes).filter(function(k) { return k !== first && votes[k] > 0 && votes[k] * 3 >= most; })
+    .sort(function(a, b) { return votes[b] - votes[a]; });
+  return [first].concat(rest).slice(0, 3);
+}
+
 // v2.54: the act whose tags give a show's subgenre chip: the first act whose own
 // genre is one of the show's genres (was: first act with any tags, so an
 // opener's tags labeled the whole bill).

@@ -185,3 +185,28 @@ test('build: artistLinks carry the genre and subgenres; a genre alone does not c
   assert.deepEqual(v2.artistLinks.stiff.gs, ['Techno'], 'gs survives the v2 links part');
   assert.equal(v2.artistLinks['plain act'].gs, undefined);
 });
+
+test('build: an opener carries its own subgenres, not the headliner\'s (v2.80)', () => {
+  const s = loadScript({ now: '2026-12-23T12:00:00Z' });
+  const tag = (name, count) => ({ name, count });
+  const cache = {
+    'poison the well': { tags: [tag('metalcore', 5)] },
+    'touche amore': { tags: [tag('post-hardcore', 9), tag('emo', 3), tag('melodic hardcore', 2)] },
+    'vague opener': { tags: [tag('punk-ish', 1)] },
+    'vague headliner': { tags: [tag('punk-ish', 1)] },
+  };
+  const tx = { 'post-hardcore': 'Punk/HC', emo: 'Punk/HC', 'melodic hardcore': 'Punk/HC', metalcore: 'Metal', 'punk-ish': 'Punk/HC' };
+  s.setActiveSubgenreMaps_({
+    tagToSub: { 'post-hardcore': 'Post-Hardcore/Emo', 'post hardcore': 'Post-Hardcore/Emo', emo: 'Post-Hardcore/Emo', 'melodic hardcore': 'Hardcore', metalcore: 'Metalcore/Deathcore' },
+    subToTop: { 'Post-Hardcore/Emo': 'Punk/HC', Hardcore: 'Punk/HC', Punk: 'Punk/HC', 'Metalcore/Deathcore': 'Metal' },
+  });
+  const events = [{ a: ['Poison The Well', 'Touche Amore', 'Vague Opener'] }, { a: ['Vague Headliner'] }];
+  const map = plain(s.buildArtistLinksMap(cache, events, { artists: {}, venues: {} }, tx));
+  assert.deepEqual(map['touche amore'], { g: 'Punk/HC', gs: ['Post-Hardcore/Emo'] }, 'a weak second subgenre is left out');
+  assert.deepEqual(map['poison the well'].gs, ['Metalcore/Deathcore']);
+  assert.deepEqual(plain(s.artistOwnSubgenres_([tag('emo', 3), tag('melodic hardcore', 2)], 'Punk/HC')), ['Post-Hardcore/Emo', 'Hardcore']);
+  assert.deepEqual(plain(s.artistOwnSubgenres_([tag('metalcore', 3)], 'Punk/HC')), [], 'only under its own genre');
+  const none = plain(s.buildArtistLinksMap({ x: { tags: [tag('zzz', 1)] }, y: { tags: [tag('zzz', 1)] } }, [{ a: ['Y', 'X'] }], { artists: {}, venues: {} }, { zzz: 'Metal' }));
+  assert.deepEqual(none, { y: { g: 'Metal' }, x: { g: 'Metal', gs: [] } }, 'opener with none: genre only; headliner keeps the show\'s');
+  assert.deepEqual(plain(s.buildArtistLinksV2_(none, 't')).artistLinks.x.gs, []);
+});

@@ -1,6 +1,11 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.80 (artist page subgenres):
+ *   - artistLinks `gs` now carries each act's own subgenres (artistOwnSubgenres_),
+ *     not only hand-set ones. The artist page showed its first show's, so an
+ *     opener got the headliner's (Touche Amore under Poison The Well).
+ *
  * CHANGES IN v2.79 (Pop genre, old genre names):
  *   - Pop is a top-level genre (bay_shows_taxonomy sheet); this adds its color.
  *   - Venue defaults and name keywords still used pre-v2 genre names (Techno,
@@ -485,7 +490,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.79';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.80';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -2173,6 +2178,8 @@ function buildArtistLinksMap(mbCache,events,overrides,taxonomy){
   var activeKeys={};
   (events||[]).forEach(function(ev){(ev.a||[]).forEach(function(a){if(a&&String(a).trim())activeKeys[artistCacheKey(a)]=a;});});
   var ovArtists=(overrides&&overrides.artists)||{},map={},withLinks=0,weakCount=0;
+  var headliners={};
+  (events||[]).forEach(function(ev){var h=(ev.a||[]).filter(function(a){return a&&String(a).trim();})[0];if(h)headliners[artistCacheKey(h)]=true;});
   Object.keys(activeKeys).forEach(function(key){
     var entry=mbCache[key]||{};
     var ov=ovArtists[key];
@@ -2187,6 +2194,13 @@ function buildArtistLinksMap(mbCache,events,overrides,taxonomy){
     if(hasLinks)withLinks++;
     if(g)links.g=g;
     if(ov&&ov.genre&&ov.genre===g&&ov.subs&&ov.subs.length)links.gs=ov.subs.slice();
+    // v2.80: otherwise the act's own subgenres. Without `gs` the app shows its
+    // first show's, which are the headliner's; an act that only opens and has
+    // none gets [] (genre chip only).
+    else if(g&&!(ov&&ov.genre)){
+      var own=artistOwnSubgenres_(ov&&ov.tags&&ov.tags.length?ov.tags.map(function(t){return{name:t,count:1};}):entry.tags,g);
+      if(own.length||!headliners[key])links.gs=own;
+    }
     map[key]=links;
   });
   Logger.log('buildArtistLinksMap: '+withLinks+' artists with links, '+weakCount+' unconfirmed matches held back, '+Object.keys(map).length+' entries');
