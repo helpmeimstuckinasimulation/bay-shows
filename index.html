@@ -168,7 +168,11 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.80
+// BAY SHOWS PWA  v19.81
+//
+// Changes vs v19.80: the venue page shows the venue's default genre by its name
+//   (feed `vg`), and no genre on a show that only has that default (feed `gv`).
+//   Show cards and genre filters still use it. venuegenre.test.js.
 //
 // Changes vs v19.79: "Add N links on MusicBrainz" offered links MusicBrainz
 //   already had (Darin: Sophia Shen, 5 of 5). The check of the artist's links
@@ -653,7 +657,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.80';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.81';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1583,8 +1587,10 @@ function applyGenreFixToEvent(e, idx) {
   const sameGenre = tops.every(t => oldG.includes(t));
   const seen = new Set(subs.map(x => x.toLowerCase()));
   const sg = subs.concat(sameGenre ? oldSg.filter(x => !seen.has(x.toLowerCase())) : []);
-  if (oldG.length === tops.length && sameGenre && JSON.stringify(oldSg) === JSON.stringify(sg)) return e;
-  return { ...e, g: tops, sg, _genreFixed: true };
+  if (!e.gv && oldG.length === tops.length && sameGenre && JSON.stringify(oldSg) === JSON.stringify(sg)) return e;
+  const out = { ...e, g: tops, sg, _genreFixed: true };
+  delete out.gv;   // no longer just the venue's default
+  return out;
 }
 function applyGenreFixesToEvents(events, fixes) {
   const idx = genreFixIndex(fixes);
@@ -2942,6 +2948,24 @@ function genreChips(badges, sg, max) {
   const genres = (badges || []).filter(b => !covered.has(b.key)).map(b => ({ label: b.label, color: b.color, sub: false }));
   return genres.concat(chips);
 }
+// VENUEGENRE_BEGIN (v19.81; apps-script/test/venuegenre.test.js)
+function genreBadgesOf(g) {
+  return (Array.isArray(g) ? g : [g])
+    .filter(x => x && typeof x === 'string' && x.trim())
+    .map(x => resolveGenre(x))
+    .filter((k, i, a) => k !== 'other' && GENRE_KEYS_SET.has(k) && a.indexOf(k) === i)
+    .map(k => ({ key: k, ...GENRES[k] }));
+}
+// The venue page's own chip: the venue's default genre.
+function venueGenreBadge(venueEvents) {
+  const e = (venueEvents || []).find(x => x.vg);
+  return e ? genreBadgesOf(e.vg)[0] || null : null;
+}
+// A show's chips there: nothing for a genre that is only the venue's default.
+function venueShowChips(e) {
+  return genreChips(e.gv ? [] : genreBadgesOf(e.g), e.sg, 3);
+}
+// VENUEGENRE_END
 // Header chips: "Mine" only when there is something in it (or it is open);
 // "clear filters" only when something is filtered. A search alone doesn't count:
 // the box has its own ×.
@@ -5655,6 +5679,7 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
 function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onArtistClick, onBack, onClose }) {
   const venueEvents = events.filter(e => e.v === venueName).sort((a, b) => a.d < b.d ? -1 : 1);
   const sample = venueEvents[0] || {};
+  const venueGenre = venueGenreBadge(venueEvents);
 
   useEffect(() => {
     const h = e => { if (e.key === 'Escape') onClose(); };
@@ -5684,7 +5709,8 @@ function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSet
               style: { color: 'var(--text3)', fontSize: '16px', lineHeight: 1, padding: '0 8px 0 0', flexShrink: 0, borderRight: '1px solid var(--border2)' },
               onClick: onBack, title: 'Go back'
             }, "←"),
-            React.createElement("div", { style: S.modalTitle }, venueName)
+            React.createElement("div", { style: S.modalTitle }, venueName),
+            venueGenre && React.createElement("span", { style: S.tag(venueGenre.color), title: 'Usual genre here' }, venueGenre.label)
           ),
           (sample.addr || mapsHref) && React.createElement("a", {
             href: mapsHref || '#',
@@ -5741,13 +5767,7 @@ function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSet
                     }, artist)
                   )
                 ),
-            ...(() => {
-              const genreBadges = (Array.isArray(e.g) ? e.g : [e.g])
-                .filter(gRaw => gRaw && typeof gRaw === 'string' && gRaw.trim() && (() => { const k = resolveGenre(gRaw); return k !== 'other' && GENRE_KEYS_SET.has(k); })())
-                .map(gRaw => ({ key: resolveGenre(gRaw), ...GENRES[resolveGenre(gRaw)] }))
-                .filter((item, idx, arr) => arr.findIndex(x => x.key === item.key) === idx);
-              return genreChips(genreBadges, e.sg, 3).map((g, gi) => React.createElement("span", { key: `g${gi}`, style: { ...S.tag(g.color), fontSize: '9px' } }, g.label));
-            })()
+            ...venueShowChips(e).map((g, gi) => React.createElement("span", { key: `g${gi}`, style: { ...S.tag(g.color), fontSize: '9px' } }, g.label))
           )
         );
       })
@@ -7732,6 +7752,9 @@ function App() {
         );
         if (nonEmpty.lk && !nonEmpty.links) nonEmpty.links = { ...(out.links || {}), ticket: nonEmpty.lk };
         if (nonEmpty.et) nonEmpty.etSet = true;
+        // v19.81: the edit's own genre isn't the venue's default; a new venue has its own.
+        if (nonEmpty.g) delete out.gv;
+        if (nonEmpty.v && nonEmpty.v !== e.v) delete out.vg;
         out = { ...out, ...nonEmpty, _edited: true, _editPending: isPending(ed.submittedAt, builtAt) };
       }
       if (out._cancelPending && builtAt && !isPending(null, builtAt)) out._cancelPending = false;

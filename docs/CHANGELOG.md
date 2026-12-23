@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 23, 2026
 
+- **19.81** Venue pages show the venue's usual genre next to its name, instead of repeating it on shows whose own genre isn't known.
 - **Listings** Artist pages show the artist's own subgenres. Opening acts used to get the headliner's.
 - **Listings** Pop is now its own genre, and Latin has a Brazilian subgenre. Classic soul moved to Jazz / Soul, and fewer shows are labeled "Other".
 - **19.80** Behind the scenes: a fix to the artist page's MusicBrainz link check.
