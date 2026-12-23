@@ -168,7 +168,11 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.75
+// BAY SHOWS PWA  v19.76
+//
+// Changes vs v19.75: the bottom bar loses "↻ reload" (now "Reload app" in the version
+//   sheet, or "Update to X" when there is one) and the ●/◌ before the time. The
+//   version button turns yellow when an update is ready.
 //
 // Changes vs v19.74: the version is in the bottom bar. Tapping it checks it against
 //   the live one (sw.js on the site) and links to the user guide and change log:
@@ -620,7 +624,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.75';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.76';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -3654,7 +3658,7 @@ const versionStatus = (mine, live) => live === null ? 'Checking the live version
 // VERSION_END
 
 // The version in the bottom bar. Its sheet has the live version, guide and change log.
-function VersionButton({ onUpdate }) {
+function VersionButton({ onUpdate, ready }) {
   const [sheet, setSheet] = useState(false);
   const [live, setLive] = useState(null);
   useEffect(() => {
@@ -3670,9 +3674,10 @@ function VersionButton({ onUpdate }) {
   const link = (href, label) => React.createElement("a", { href, target: '_blank', rel: 'noopener', style: item }, label);
   return React.createElement(React.Fragment, null,
     React.createElement("button", {
-      title: 'Version, user guide and change log', 'aria-label': `Version ${APP_RELEASE}, user guide and change log`, style: S.barBtn,
+      title: 'Version, user guide and change log', 'aria-label': `Version ${APP_RELEASE}, user guide and change log${ready ? ', update ready' : ''}`,
+      style: ready ? { ...S.barBtn, color: 'var(--accent)', borderColor: 'var(--accent)' } : S.barBtn,
       onClick: () => setSheet(true)
-    }, `v${APP_RELEASE}`),
+    }, `${ready ? '↑ ' : ''}v${APP_RELEASE}`),
     sheet && ReactDOM.createPortal(
       React.createElement("div", {
         style: { position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.45)' },
@@ -3682,7 +3687,9 @@ function VersionButton({ onUpdate }) {
           React.createElement("div", { style: { padding: '8px 12px 12px', borderBottom: '1px solid var(--border2)' } },
             React.createElement("div", { style: { fontSize: '14px', fontWeight: 700, color: 'var(--text)' } }, `Bay Shows ${APP_RELEASE}`),
             React.createElement("div", { role: 'status', style: { fontSize: '11px', color: 'var(--text2)', marginTop: '4px' } }, versionStatus(APP_RELEASE, live))),
-          live && versionNewer(live, APP_RELEASE) && React.createElement("button", { style: { ...item, color: 'var(--accent)', fontWeight: 700 }, onClick: onUpdate }, `↑  Update to ${live}`),
+          live && versionNewer(live, APP_RELEASE)
+            ? React.createElement("button", { style: { ...item, color: 'var(--accent)', fontWeight: 700 }, onClick: onUpdate }, `↑  Update to ${live}`)
+            : React.createElement("button", { style: item, onClick: onUpdate }, '↻  Reload app'),
           link(USER_GUIDE_URL, 'User guide'),
           link(CHANGELOG_URL, 'Change log'),
           link('/bay-shows/privacy.html', 'Privacy'),
@@ -8245,9 +8252,8 @@ function App() {
       (driveSyncMsg || error)
         ? React.createElement(BarMsg, { key: driveSyncMsg || error, text: driveSyncMsg || '⚠ ' + error, color: driveSyncMsg ? 'var(--accent)' : 'var(--red)' })
         : React.createElement(React.Fragment, null,
-            cacheInfo && React.createElement("span", { style: { flexShrink: 0 }, title: cacheInfo.fromCache ? 'Saved copy, loaded at this time' : 'Live, loaded at this time' },
-              cacheInfo.fromCache ? '◌' : '●',
-              cacheInfo.ts ? ' ' + new Date(cacheInfo.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''),
+            cacheInfo && cacheInfo.ts && React.createElement("span", { style: { flexShrink: 0 }, title: cacheInfo.fromCache ? 'Saved copy, loaded at this time' : 'Live, loaded at this time' },
+              new Date(cacheInfo.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })),
             driveUser && React.createElement("span", { style: { flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }, title: driveUser.email }, driveUser.email.split('@')[0])
           ),
       driveUser && lsGet(ADMIN_KEY, false) && React.createElement("button", {
@@ -8255,12 +8261,7 @@ function App() {
         onClick: () => setShowUsers(true)
       }, '👥'),
       React.createElement(ThemeButton, null),
-      React.createElement(VersionButton, { onUpdate: doSwUpdate }),
-      React.createElement("button", {
-        title: "Check for app update",
-        style: { ...S.barBtn, letterSpacing: '0.04em', color: swUpdate ? 'var(--accent)' : 'var(--text3)' },
-        onClick: doSwUpdate
-      }, swUpdate ? '↑ update' : '↻ reload'),
+      React.createElement(VersionButton, { onUpdate: doSwUpdate, ready: swUpdate }),
       !driveSyncMsg && !error && React.createElement("span", { style: { flexShrink: 0 }, title: 'Starred shows · shows you have tickets for' }, `★ ${savedCount}`,
         Object.keys(tickets).length > 0 ? ` · 🎫 ${Object.keys(tickets).length}` : ''
       )

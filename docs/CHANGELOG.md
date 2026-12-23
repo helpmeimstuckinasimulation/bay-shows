@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 23, 2026
 
+- **19.76** The reload button moved into the version menu, and the circle beside the time at the bottom is gone.
 - **19.75** The version number is now at the bottom of the app. Tap it to see whether you have the live version, and for links to the new user guide and this change log.
 - **Listings** More artists get an Apple Music link, and get it sooner.
 

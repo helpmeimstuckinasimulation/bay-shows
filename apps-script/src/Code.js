@@ -1,6 +1,10 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.77 (change log Doc):
+ *   - PublicDocs.js: v2.76 updated the guide but not the change log, most likely
+ *     because that Doc ends in a bullet. /exec?docs=sync now says what failed.
+ *
  * CHANGES IN v2.76 (public user guide and change log):
  *   - PublicDocs.js copies docs/USER_GUIDE.md and docs/CHANGELOG.md from main into
  *     two link-shared Google Docs, after each build and on /exec?docs=sync.
@@ -471,7 +475,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.76';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.77';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';

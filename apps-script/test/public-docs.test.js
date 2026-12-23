@@ -53,7 +53,7 @@ function fakes() {
       const d = docs[id] = docs[id] || { kids: [el('p', '')], saves: 0 };
       const add = (e) => { d.kids.push(e); return e; };
       return { saveAndClose() { d.saves++; }, getBody: () => ({
-        clear() { d.kids = [el('p', '')]; }, getNumChildren: () => d.kids.length, getChild: (i) => d.kids[i],
+        clear() { assert.equal(d.kids[d.kids.length - 1].kind, 'p', 'ends in a paragraph'); d.kids = [el('p', '')]; }, getNumChildren: () => d.kids.length, getChild: (i) => d.kids[i],
         removeChild(e) { d.kids.splice(d.kids.indexOf(e), 1); },
         appendParagraph: (t) => add(el('p', t)), appendListItem: (t) => add(el('li', t)),
       }) };
@@ -93,10 +93,20 @@ test('unchanged files are left alone; a failed or odd download never empties a D
   const all = () => Object.values(f.docs);
   assert.deepEqual(all().map((d) => d.saves), [1, 1]);
   f.files['CHANGELOG.md'] = 'Not found';
-  assert.equal(f.s.syncPublicDocs_().failed, true);
+  assert.equal(f.s.syncPublicDocs_().failed, 'Error: HTTP 200, 9 characters');
   f.fail();
-  assert.equal(f.s.syncPublicDocs_().failed, true);
+  assert.equal(f.s.syncPublicDocs_().failed.includes('HTTP 500'), true);
   assert.deepEqual(all().map((d) => d.saves), [1, 1]);
+});
+
+test('a Doc that ends in a bullet can be written again', () => {
+  const f = fakes();
+  f.s.syncPublicDocs_();
+  f.files['CHANGELOG.md'] = log + '\n- One more.';
+  const out = f.s.syncPublicDocs_();
+  assert.equal(out.failed, undefined);
+  const kids = f.docs[f.s.PUBLIC_DOCS_[1].id].kids;
+  assert.equal(kids[kids.length - 1].text, 'One more.');
 });
 
 test('the public URL copies main only, once a minute', () => {

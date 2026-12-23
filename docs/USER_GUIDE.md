@@ -1,6 +1,6 @@
 # Bay Shows user guide
 
-Covers version 19.75. Newest changes: see the [change log](CHANGELOG.md).
+Covers version 19.76. Newest changes: see the [change log](CHANGELOG.md).
 
 Bay Shows lists live shows, club nights and other events around the Bay Area, gathered several times a day from venue sites, ticket sellers and local listings. It's free and has no ads. Open it at [helpmeimstuckinasimulation.github.io/bay-shows](https://helpmeimstuckinasimulation.github.io/bay-shows/).
 
@@ -66,8 +66,9 @@ Tap ⌖ for a map of the shows in your list, and ☰ to go back. Pins show the n
 ## Settings, version and updates
 
 - **◐** at the bottom switches between light, dark and matching your device.
-- **The version number** at the bottom is the version you're using. Tap it to check that against the live version, and for links to this guide and the change log.
-- **↻ reload** checks for an update. When one is ready, a bar at the top says so; tap it.
+- **The version number** at the bottom is the version you're using. Tap it to check that against the live version, reload or update the app, or open this guide and the change log.
+- **Updates:** when one is ready, a bar at the top says so; tap it.
+- **The time** at the bottom is when the list was last loaded.
 
 ## If something looks wrong
 
