@@ -54,8 +54,9 @@ Each build PUTs them there (Bearer `FEED_PUSH_SECRET`), and the Worker serves th
 from KV behind a 60 s per-data-center cache, about 0.1-0.3 s against `/exec`'s
 ~2.5 s. The app falls back to `/exec` when the edge copy 404s, errors, takes over
 5 s, is more than 26 h old, or is older than the feed already cached. A failed
-push shows up as source `edge` in the build health email. Loading is stale-while-revalidate: a cached feed renders at once and,
-if older than 6 hours, is refreshed in the background.
+push shows up as source `edge` in the build health email. A cached feed renders at once. On open, on return and
+while a build is due, the app sends `HEAD /feed` and downloads the list only if `X-Built-At` is newer (v19.77). The feed's
+`_meta.build_hours` says when builds run; the bottom bar shows the next one.
 
 Genre, subgenre and region display lists (`GENRES`, `SUBGENRES_BY_TOP`,
 `REGIONS`, `HEADER_REGIONS`) come from the feed's `taxonomy` (built from the

@@ -168,7 +168,17 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.76
+// BAY SHOWS PWA  v19.77
+//
+// Changes vs v19.76: listings load by themselves when a build finishes.
+//   - The bottom bar shows when the next update is due instead of when this copy
+//     was loaded, and the header's ↻ is gone. The version sheet has the last one.
+//   - On open, on return and while a build is due, the app asks the Worker's edge
+//     copy for its build time (HEAD, no body) and downloads the list only if it is
+//     newer. Before, an open app never refreshed, and a copy under 6 hours old was
+//     shown even when a build had run since. The list stays where you scrolled to.
+//   - The build hours come with the feed (_meta.build_hours, Apps Script v2.78).
+//     REFRESH block, refresh.test.js.
 //
 // Changes vs v19.75: the bottom bar loses "↻ reload" (now "Reload app" in the version
 //   sheet, or "Update to X" when there is one) and the ●/◌ before the time. The
@@ -624,7 +634,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.76';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.77';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -648,7 +658,7 @@ const FOLLOWS_KEY = 'bay-follows-v1';      // v19.11: {'a:<name>'|'v:<name>': {s
 const FOLLOW_KEEP_DAYS = 400;              // cleared follow records older than this are dropped
 const STAR_UNSTAR_KEEP_DAYS = 400;
 const STAR_SYNC_ON_RETURN_MS = 60 * 1000;   // hidden at least this long -> star sync on return  // unstar records for shows older than this are dropped
-const TTL_MS       = 6 * 60 * 60 * 1000;   // after this the cached feed is refreshed in the background
+const TTL_MS       = 6 * 60 * 60 * 1000;   // after this the cached artist links are refreshed (listings: REFRESH block)
 const FEED_URL     = WEB_APP_URL + '?v=2';
 const LINKS_URL    = WEB_APP_URL + '?part=links';
 // v19.6: edge copy on the Worker (same host as WORKER_BASE below).
@@ -3199,6 +3209,75 @@ async function fetchEdgeFirst(edgeUrl, originUrl, notBefore) {
 }
 // EDGE_FETCH_END
 
+// REFRESH_BEGIN: when builds run, and when to look for a new one (v19.77; tested by apps-script/test/refresh.test.js)
+// Apps Script starts a build within about 15 minutes either side of :40 of each
+// build hour (Schedule.js), Pacific time, and it takes 2 to 5 minutes.
+const BUILD_HOURS_FALLBACK = [4, 8, 11, 14, 17, 20];   // for a feed without _meta.build_hours
+const BUILD_SLOT_MS   = 40 * 60 * 1000;
+const BUILD_EARLY_MS  = 15 * 60 * 1000;   // a build this long before its slot is that slot's build
+const BUILD_SHOWN_MS  = 5 * 60 * 1000;    // the time shown is this much after the slot
+const BUILD_LATE_MS   = 40 * 60 * 1000;   // after this a missing build was skipped or failed: show the next one
+const CHECK_DUE_MS    = 2 * 60 * 1000;    // between checks while a build is due
+const CHECK_LATE_MS   = 15 * 60 * 1000;   // and once it's late, or the edge copy can't be read
+const CHECK_RETURN_MS = 60 * 1000;        // on return to the app, at most this often
+const PT_HOUR = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', hourCycle: 'h23' });
+// Hours from the feed; an empty list means builds aren't scheduled.
+const buildHoursOf = meta => (meta && Array.isArray(meta.build_hours) ? meta.build_hours : BUILD_HOURS_FALLBACK);
+// The slots either side of `now`: {last, next} in ms, null when there are none.
+function buildSlots(now, hours) {
+  const H = 60 * 60 * 1000, base = Math.floor(now / H) * H;
+  let last = null, next = null;
+  for (let i = -26; i <= 26; i++) {
+    const t = base + i * H;
+    if (!hours.includes(Number(PT_HOUR.format(t)) % 24)) continue;
+    const slot = t + BUILD_SLOT_MS;
+    if (slot <= now) last = slot;
+    else if (next === null) next = slot;
+  }
+  return { last, next };
+}
+// {next: ms to show or null, due: the build should be here any minute, late: it's overdue}
+function updateState(builtAt, now, hours) {
+  const built = Date.parse(builtAt) || 0;
+  let { last, next } = buildSlots(now, hours);
+  if (next !== null && built >= next - BUILD_EARLY_MS) next = buildSlots(next, hours).next;   // it ran early
+  const missing = last !== null && built < last - BUILD_EARLY_MS;
+  const due = missing && now - last < BUILD_LATE_MS;
+  return { next: next === null ? null : next + BUILD_SHOWN_MS, due, late: missing && !due };
+}
+const updateClock = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const updateLabel = st => (st.due ? 'update due now' : st.next === null ? '' : `next update ~${updateClock(st.next)}`);
+// While the app is open: is it time to ask again?
+const checkDue = (st, sinceCheck, failed) => (st.due || st.late) && sinceCheck >= (st.late || failed ? CHECK_LATE_MS : CHECK_DUE_MS);
+// REFRESH_END
+
+// Build time of the edge copy, without downloading it. null = couldn't tell.
+async function edgeBuiltAt() {
+  const ctl = window.AbortController ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), EDGE_TIMEOUT_MS) : null;
+  try {
+    const r = await fetch(EDGE_FEED_URL, { method: 'HEAD', ...(ctl ? { signal: ctl.signal } : null) });
+    return r.ok ? Date.parse(r.headers.get('X-Built-At')) || null : null;
+  } catch { return null; }
+  finally { if (timer) clearTimeout(timer); }
+}
+// Its own component, so the clock doesn't re-render the list.
+function useMinute() {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const tick = () => { if (document.visibilityState === 'visible') setNow(Date.now()); };
+    const iv = setInterval(tick, 30 * 1000);
+    document.addEventListener('visibilitychange', tick);
+    return () => { clearInterval(iv); document.removeEventListener('visibilitychange', tick); };
+  }, []);
+  return now;
+}
+function NextUpdate({ meta }) {
+  const now = useMinute();
+  return React.createElement("span", { style: { flexShrink: 0 }, title: meta && meta.built_at ? `Listings updated ${new Date(meta.built_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : undefined },
+    updateLabel(updateState(meta && meta.built_at, now, buildHoursOf(meta))).replace('next update', window.innerWidth < 350 ? 'next' : 'next update'));
+}
+
 async function fetchFeed() {
   if (!WEB_APP_URL) throw new Error('WEB_APP_URL not configured in index.html');
   const c = lsGet(CACHE_KEY);
@@ -3658,7 +3737,7 @@ const versionStatus = (mine, live) => live === null ? 'Checking the live version
 // VERSION_END
 
 // The version in the bottom bar. Its sheet has the live version, guide and change log.
-function VersionButton({ onUpdate, ready }) {
+function VersionButton({ onUpdate, ready, meta }) {
   const [sheet, setSheet] = useState(false);
   const [live, setLive] = useState(null);
   useEffect(() => {
@@ -3686,7 +3765,8 @@ function VersionButton({ onUpdate, ready }) {
         React.createElement("div", { role: 'dialog', 'aria-label': 'About Bay Shows', style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
           React.createElement("div", { style: { padding: '8px 12px 12px', borderBottom: '1px solid var(--border2)' } },
             React.createElement("div", { style: { fontSize: '14px', fontWeight: 700, color: 'var(--text)' } }, `Bay Shows ${APP_RELEASE}`),
-            React.createElement("div", { role: 'status', style: { fontSize: '11px', color: 'var(--text2)', marginTop: '4px' } }, versionStatus(APP_RELEASE, live))),
+            React.createElement("div", { role: 'status', style: { fontSize: '11px', color: 'var(--text2)', marginTop: '4px' } }, versionStatus(APP_RELEASE, live)),
+            meta && meta.built_at && React.createElement("div", { style: { fontSize: '11px', color: 'var(--text2)', marginTop: '4px' } }, 'Listings updated ', new Date(meta.built_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }), '. New ones load by themselves.')),
           live && versionNewer(live, APP_RELEASE)
             ? React.createElement("button", { style: { ...item, color: 'var(--accent)', fontWeight: 700 }, onClick: onUpdate }, `↑  Update to ${live}`)
             : React.createElement("button", { style: item, onClick: onUpdate }, '↻  Reload app'),
@@ -3710,7 +3790,6 @@ const S = {
   logo: { fontSize: '22px', lineHeight: 1, color: 'var(--accent)', flexShrink: 0 },
   title: { fontSize: '16px', fontWeight: 700, letterSpacing: '0.08em', color: 'var(--text)', flex: 1 },
   subtitle: { fontSize: '10px', color: 'var(--text3)', letterSpacing: '0.06em' },
-  refreshBtn: { fontSize: '11px', color: 'var(--text2)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '4px 8px', flexShrink: 0 },
   scroll: { flex: 1, overflowY: 'auto', paddingBottom: 'calc(16px + var(--safe-bottom))' },
   dayGroup: { padding: '0' },
   dayHeader: { padding: '8px 16px 5px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.12em', color: 'var(--text3)', textTransform: 'uppercase', position: 'sticky', top: 0, background: 'var(--bg)', zIndex: 5, borderBottom: '1px solid var(--border2)' },
@@ -6916,6 +6995,19 @@ function ShareModal({ events: savedEvents, onClose, calProps }) {
   );
 }
 
+// The first few cards in view and where they sit, to hold the list still while
+// new shows load. Nothing at the top of the list, where new shows should appear.
+function scrollAnchors(el) {
+  if (!el || !el.scrollTop) return null;
+  const box = el.getBoundingClientRect(), out = [];
+  for (const node of el.querySelectorAll('.card-hover')) {
+    const r = node.getBoundingClientRect();
+    if (r.top > box.bottom || out.length === 5) break;
+    if (r.bottom > box.top) out.push({ node, top: r.top });
+  }
+  return out;
+}
+
 // ── Main App ──────────────────────────────────────────────────────
 function App() {
   const [events, setEvents] = useState([]);
@@ -6939,6 +7031,8 @@ function App() {
   const [newSince, setNewSince] = useState(() => seenAt(lsGet(SEEN_KEY, null)));
   const [newOnly, setNewOnly] = useState(false);
   const feedBuiltRef = useRef(null);
+  const feedShownAtRef = useRef(0);          // when that feed went on screen
+  const holdScrollRef = useRef(null);
   const [tickets, setTickets] = useState(() => lsGet(TICKETS_KEY, {}));
   const [hidden, setHidden] = useState(() => lsGet(HIDDEN_KEY, {}));
   const [djOverrides, setDjOverrides] = useState(() => lsGet(DJ_OVERRIDE_KEY, {}));
@@ -6975,7 +7069,6 @@ function App() {
       window.history.replaceState(null, '', window.location.pathname + (rest ? '?' + rest : '') + window.location.hash);
     } catch (_) {}
   }, []);
-  const [refreshing, setRefreshing] = useState(false);
   const [swUpdate, setSwUpdate] = useState(false);
   const [driveUser, setDriveUser] = useState(null);
   const [driveSyncing, setDriveSyncing] = useState(false);
@@ -7312,7 +7405,8 @@ function App() {
       viewedMs += Date.now() - visibleSince;
       visibleSince = null;
       hiddenAt = Date.now();
-      if (viewedMs >= NEW_MIN_VIEW_MS) advanceSeen();
+      // A list that loaded by itself just before you left hasn't been looked at.
+      if (viewedMs >= NEW_MIN_VIEW_MS && Date.now() - feedShownAtRef.current >= NEW_MIN_VIEW_MS) advanceSeen();
     };
     const onShow = () => {
       if (visibleSince !== null) return;
@@ -7398,14 +7492,17 @@ function App() {
     if (p.regions && p.regions.length > 0) setHeaderRegion('all');
   };
 
-  // Stale-while-revalidate (v19.5): a cached feed of any age renders at once;
-  // if it's older than TTL_MS (or on a manual refresh) the network fetch runs
-  // in the background and swaps the new data in. The ~2.5 s Apps Script wait
-  // only blocks the screen on a first visit with nothing cached.
+  // A cached feed of any age renders at once (v19.5); checkListings then swaps
+  // in a newer one if there is one (v19.77). The network only blocks the screen
+  // on a first visit with nothing cached.
+  const metaRef = useRef(null);
   const applyFeed = useCallback((data, fromCache, stale = false) => {
+    metaRef.current = data.meta;
     applyFeedLists(data.taxonomy, data.regions);
     // The marker can only advance to a feed that actually rendered events.
     if (data.events.length && data.meta && data.meta.built_at) feedBuiltRef.current = data.meta.built_at;
+    feedShownAtRef.current = Date.now();
+    holdScrollRef.current = scrollAnchors(scrollRef.current);
     setEvents(data.events);
     if (data.inlineLinks) setArtistLinks(data.inlineLinks);
     setCacheInfo({ fromCache, ts: data.ts, meta: data.meta, stale });
@@ -7414,32 +7511,54 @@ function App() {
     if (moved !== fl) { lsSet(FOLLOWS_KEY, moved); setFollows(moved); _debouncedFollowSync.current && _debouncedFollowSync.current(); }
   }, []);
 
-  const load = useCallback(async (force = false) => {
+  // New shows that load above what you're reading must not push it down the
+  // screen (Safari doesn't adjust for that; where the browser did, this is 0).
+  React.useLayoutEffect(() => {
+    const el = scrollRef.current, held = holdScrollRef.current;
+    holdScrollRef.current = null;
+    const a = el && held && held.find(h => h.node.isConnected);
+    if (a) el.scrollTop += a.node.getBoundingClientRect().top - a.top;
+  }, [events]);
+
+  // Downloads the feed. With a list already on screen a failure stays quiet (the
+  // next check tries again) unless that list is over a day old.
+  const checkRef = useRef({ at: 0, busy: false, failed: false });
+  const load = useCallback(async () => {
+    const c = checkRef.current;
+    if (c.busy) return;
+    c.busy = true;
     setError(null);
-    let shown = false;
-    const cached = readCachedFeed();
-    if (cached && cached.events.length) {
-      const expired = Date.now() - cached.ts >= TTL_MS;
-      if (!force || !eventsShownRef.current) applyFeed(cached, true);
-      shown = true;
-      eventsShownRef.current = true;
-      setLoading(false);
-      if (!force && !expired) return;
-    }
-    setRefreshing(true);
+    if (!eventsShownRef.current) setLoading(true);
     try {
       const fresh = await fetchFeed();
+      c.failed = false;
+      if (eventsShownRef.current && fresh.meta && fresh.meta.built_at === feedBuiltRef.current) return;
+      const first = !eventsShownRef.current;
       applyFeed(fresh, false);
       eventsShownRef.current = true;
-      if (force && !fresh.inlineLinks) loadArtistLinks(links => setArtistLinks(links), true);
+      if (!first && !fresh.inlineLinks) loadArtistLinks(links => setArtistLinks(links), true);
     } catch (err) {
-      setError(err.message);
-      if (shown) setCacheInfo(ci => ci ? { ...ci, stale: true } : ci);
-    } finally { setLoading(false); setRefreshing(false); }
+      c.failed = true;
+      const old = Date.now() - (Date.parse(feedBuiltRef.current) || 0) > 24 * 60 * 60 * 1000;
+      if (!eventsShownRef.current || old) setError(err.message);
+      if (old) setCacheInfo(ci => ci ? { ...ci, stale: true } : ci);
+    } finally { c.busy = false; c.at = Date.now(); setLoading(false); }
   }, [applyFeed]);
 
-  // Artist links after the list has rendered (idle time), and again after a
-  // manual refresh. Skipped when a legacy feed already carried them.
+  // Asks for the edge copy's build time and downloads the feed if it's newer. If
+  // the edge copy can't be read, downloads only when a build should have run.
+  const checkListings = useCallback(async () => {
+    const c = checkRef.current;
+    if (c.busy || document.visibilityState === 'hidden' || navigator.onLine === false) return;
+    c.busy = true;
+    const live = await edgeBuiltAt();
+    c.busy = false; c.at = Date.now(); c.failed = live === null;
+    const st = updateState(feedBuiltRef.current, Date.now(), buildHoursOf(metaRef.current));
+    if (live === null ? st.due || st.late : live > (Date.parse(feedBuiltRef.current) || 0)) await load();
+  }, [load]);
+
+  // Artist links after the list has rendered (idle time), and again with each
+  // new feed. Skipped when a legacy feed already carried them.
   const linksRequestedRef = useRef(false);
   useEffect(() => {
     if (!events.length || linksRequestedRef.current) return;
@@ -7454,7 +7573,34 @@ function App() {
     else setTimeout(run, 1000);
   }, [events]);
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    const cached = readCachedFeed();
+    if (cached && cached.events.length) {
+      applyFeed(cached, true);
+      eventsShownRef.current = true;
+      setLoading(false);
+      checkListings();
+    } else load();
+    const again = () => {
+      if (Date.now() - checkRef.current.at < CHECK_RETURN_MS) return;
+      if (eventsShownRef.current) checkListings();
+      else if (document.visibilityState === 'visible') load();
+    };
+    const tick = () => {
+      const c = checkRef.current;
+      if (eventsShownRef.current && checkDue(updateState(feedBuiltRef.current, Date.now(), buildHoursOf(metaRef.current)), Date.now() - c.at, c.failed)) checkListings();
+    };
+    const iv = setInterval(tick, 30 * 1000);
+    document.addEventListener('visibilitychange', again);
+    window.addEventListener('focus', again);
+    window.addEventListener('online', again);
+    return () => {
+      clearInterval(iv);
+      document.removeEventListener('visibilitychange', again);
+      window.removeEventListener('focus', again);
+      window.removeEventListener('online', again);
+    };
+  }, []);
 
   useEffect(() => {
     (function readAuthHash() {
@@ -7979,7 +8125,7 @@ function App() {
     const builtAt = cacheInfo.meta && cacheInfo.meta.built_at
       ? new Date(cacheInfo.meta.built_at).toLocaleDateString([], { month: 'short', day: 'numeric' }) : null;
     // The build day leads the header's one line; region, cached/live and the
-    // rest are in the full version (tooltip). Cached/live is also in the bottom bar.
+    // rest are in the full version (tooltip).
     const countStr = filtered.length === pageRegionTotal
       ? `${filtered.length} ${noun}`
       : `${filtered.length}/${pageRegionTotal} ${noun}`;
@@ -8054,7 +8200,6 @@ function App() {
             onClick: () => setShowShare(true)
           }, "↑"),
           React.createElement("button", { style: S.actionBtn, onClick: () => setShowAdd(true) }, "+"),
-          React.createElement("button", { style: { ...S.refreshBtn, opacity: refreshing ? 0.5 : 1 }, onClick: () => load(true), disabled: refreshing }, refreshing ? '↻…' : '↻'),
           driveUser
             ? React.createElement("button", {
                 title: syncIconTitle(driveUser.email, syncProblem, syncPendingCount(syncPending)),
@@ -8180,7 +8325,7 @@ function App() {
       !loading && error && events.length === 0 && React.createElement("div", { style: S.emptyState },
         React.createElement("div", { style: { color: 'var(--red)', marginBottom: '8px' } }, "⚠ ", error),
         React.createElement("div", null, "Could not load events."),
-        React.createElement("button", { style: { ...S.actionBtn, marginTop: '12px' }, onClick: () => load(true) }, "Retry")
+        React.createElement("button", { style: { ...S.actionBtn, marginTop: '12px' }, onClick: () => load() }, "Retry")
       ),
       !loading && events.length > 0 && wantSuggested && !myChangesView && !similarList && React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', padding: '8px 16px' }, role: 'status' },
         similarFailed ? 'Similar artists could not be loaded, so some suggestions are missing. ' : 'Loading similar artists…',
@@ -8252,8 +8397,7 @@ function App() {
       (driveSyncMsg || error)
         ? React.createElement(BarMsg, { key: driveSyncMsg || error, text: driveSyncMsg || '⚠ ' + error, color: driveSyncMsg ? 'var(--accent)' : 'var(--red)' })
         : React.createElement(React.Fragment, null,
-            cacheInfo && cacheInfo.ts && React.createElement("span", { style: { flexShrink: 0 }, title: cacheInfo.fromCache ? 'Saved copy, loaded at this time' : 'Live, loaded at this time' },
-              new Date(cacheInfo.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })),
+            cacheInfo && React.createElement(NextUpdate, { meta: cacheInfo.meta }),
             driveUser && React.createElement("span", { style: { flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }, title: driveUser.email }, driveUser.email.split('@')[0])
           ),
       driveUser && lsGet(ADMIN_KEY, false) && React.createElement("button", {
@@ -8261,7 +8405,7 @@ function App() {
         onClick: () => setShowUsers(true)
       }, '👥'),
       React.createElement(ThemeButton, null),
-      React.createElement(VersionButton, { onUpdate: doSwUpdate, ready: swUpdate }),
+      React.createElement(VersionButton, { onUpdate: doSwUpdate, ready: swUpdate, meta: cacheInfo && cacheInfo.meta }),
       !driveSyncMsg && !error && React.createElement("span", { style: { flexShrink: 0 }, title: 'Starred shows · shows you have tickets for' }, `★ ${savedCount}`,
         Object.keys(tickets).length > 0 ? ` · 🎫 ${Object.keys(tickets).length}` : ''
       )

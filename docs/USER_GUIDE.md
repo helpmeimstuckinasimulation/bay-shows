@@ -1,6 +1,6 @@
 # Bay Shows user guide
 
-Covers version 19.76. Newest changes: see the [change log](CHANGELOG.md).
+Covers version 19.77. Newest changes: see the [change log](CHANGELOG.md).
 
 Bay Shows lists live shows, club nights and other events around the Bay Area, gathered several times a day from venue sites, ticket sellers and local listings. It's free and has no ads. Open it at [helpmeimstuckinasimulation.github.io/bay-shows](https://helpmeimstuckinasimulation.github.io/bay-shows/).
 
@@ -68,11 +68,11 @@ Tap ⌖ for a map of the shows in your list, and ☰ to go back. Pins show the n
 - **◐** at the bottom switches between light, dark and matching your device.
 - **The version number** at the bottom is the version you're using. Tap it to check that against the live version, reload or update the app, or open this guide and the change log.
 - **Updates:** when one is ready, a bar at the top says so; tap it.
-- **The time** at the bottom is when the list was last loaded.
+- **Next update** at the bottom is about when new listings are due, six times a day. They load by themselves, so there's nothing to refresh. To see when the list was last updated, tap the version number.
 
 ## If something looks wrong
 
-- **The list looks old:** tap ↻ at the top right.
+- **The list looks old:** tap the version number at the bottom to see when it was last updated, then "Reload app".
 - **Stars or follows differ between devices:** make sure you're signed in to the same Google account on each. A red ! on the Drive icon means that device isn't syncing; tap it.
 - **A show has disappeared:** check for active filters, or turn on "Show hidden & muted" in Filters.
 - **Before you buy or travel:** check the venue or ticket page. Listings come from other sites and can be wrong or out of date.
