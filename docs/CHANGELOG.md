@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 23, 2026
 
+- **Listings** Pop is now its own genre, and Latin has a Brazilian subgenre. Classic soul moved to Jazz / Soul, and fewer shows are labeled "Other".
 - **19.80** Behind the scenes: a fix to the artist page's MusicBrainz link check.
 - **19.79** Behind the scenes: small tidy-ups to the artist page's editing tools.
 - **19.78** Behind the scenes: missing artists are quicker to add to MusicBrainz, the open music database the app uses for artist links and genres.
