@@ -12,7 +12,7 @@ function load() {
   assert.ok(m, 'index.html is missing the MBTAG_BEGIN/END block');
   const ctx = { URLSearchParams, URL };
   vm.createContext(ctx);
-  vm.runInContext(m[0] + '\n;globalThis.__m = { mbTagLink, mbMissingLinks, mbAddLinksUrl, mbUrlKey, setMbTagChoices, MB_TAG_CHOICES, mbPickerTops, mbPickerSubs, mbTagDiff, mbConnectResultFromHash };', ctx);
+  vm.runInContext(m[0] + '\n;globalThis.__m = { mbTagLink, mbCreateLinks, mbSortName, mbSuggestTags, mbMissingLinks, mbAddLinksUrl, mbUrlKey, setMbTagChoices, MB_TAG_CHOICES, mbPickerTops, mbPickerSubs, mbTagDiff, mbConnectResultFromHash };', ctx);
   return Object.assign(ctx.__m.mbTagLink, ctx.__m);
 }
 
@@ -27,20 +27,45 @@ test('known MBID links to the tag page', () => {
   }
 });
 
-test('no MBID opens the seeded create form', () => {
+test('no usable MBID: no tag page; the create form is seeded as band or person', () => {
   const f = load();
   for (const u of [undefined, '', 'https://musicbrainz.org/search?query=x', `https://evil.com/artist/${ID}`,
                    `https://musicbrainz.org.evil.com/artist/${ID}`, `https://musicbrainz.org/artist/${ID}/edit`]) {
-    const r = f(u, ' Sad & Lonely Boys ');
-    assert.equal(r.label, 'Add to MusicBrainz', String(u));
-    assert.equal(r.href, 'https://musicbrainz.org/artist/create?edit-artist.name=Sad+%26+Lonely+Boys');
+    assert.equal(f(u), null, String(u));
   }
+  const [band, person] = f.mbCreateLinks(' Sad & Lonely Boys ');
+  assert.equal(band.label, 'Add band to MusicBrainz');
+  assert.equal(band.href, 'https://musicbrainz.org/artist/create?edit-artist.name=Sad+%26+Lonely+Boys&edit-artist.sort_name=Sad+%26+Lonely+Boys&edit-artist.type_id=2');
+  assert.equal(person.label, 'Add person to MusicBrainz');
+  assert.equal(new URL(f.mbCreateLinks('Dave Koz')[1].href).searchParams.get('edit-artist.sort_name'), 'Koz, Dave');
+  assert.equal(new URL(person.href).searchParams.get('edit-artist.type_id'), '1');
 });
 
-test('no MBID and no name gives nothing', () => {
+test('no name gives nothing', () => {
   const f = load();
-  assert.equal(f(undefined, ''), null);
-  assert.equal(f(null, null), null);
+  assert.equal(f.mbCreateLinks('').length, 0);
+  assert.equal(f.mbCreateLinks(null).length, 0);
+});
+
+test('sort names follow the MusicBrainz guideline', () => {
+  const { mbSortName } = load();
+  const band = { 'The Beatles': 'Beatles, The', 'A Perfect Circle': 'Perfect Circle, A', 'An Epic at Best': 'Epic at Best, An',
+    'Los Lobos': 'Lobos, Los', 'Maroon 5': 'Maroon 5', 'Cypress Hill': 'Cypress Hill', 'St. Lunatics': 'Saint Lunatics',
+    'Blood  Compact': 'Blood Compact', 'Therapy': 'Therapy', 'A$AP Mob': 'A$AP Mob' };
+  for (const n in band) assert.equal(mbSortName(n, false), band[n]);
+  const person = { 'Eric Clapton': 'Clapton, Eric', 'DJ Shah': 'Shah, DJ', 'DJ Jazzy Jeff': 'Jazzy Jeff, DJ', 'Mozhgan': 'Mozhgan',
+    'Harry Connick, Jr.': 'Connick, Harry, Jr.', 'Harry Connick Jr.': 'Connick, Harry, Jr.', 'Bart Van den Bossche': 'Van den Bossche, Bart',
+    'Rebecca St. James': 'Saint James, Rebecca', 'Stevie Ray Vaughan': 'Vaughan, Stevie Ray', 'The Weeknd': 'Weeknd, The',
+    'La Do\u00f1a': 'Do\u00f1a, La', 'La Monte Young': 'Young, La Monte' };
+  for (const n in person) assert.equal(mbSortName(n, true), person[n]);
+});
+
+test('picker starts from hand-set subgenres with one clear MB genre', () => {
+  const { mbSuggestTags } = load();
+  const c = { Hardcore: ['crust punk', 'hardcore punk'], Punk: ['pop punk', 'punk'], 'Shoegaze/Dream Pop': ['dream pop', 'shoegaze'], 'Hip-Hop': ['boom bap'] };
+  assert.equal(mbSuggestTags(['Hardcore', 'Punk', 'Shoegaze/Dream Pop', 'Hip-Hop', 'Nope'], c).join('|'), 'hardcore punk|punk');
+  assert.equal(mbSuggestTags(null, c).length, 0);
+  assert.equal(mbSuggestTags(['Punk'], undefined).length, 0);
 });
 
 const LINKS = {
@@ -79,7 +104,7 @@ test('edit URL seeds url text + link type ids; null when nothing to add', () => 
 
 test('create form also seeds our links', () => {
   const f = load();
-  const u = new URL(f(undefined, 'Godstomper', { spotify: LINKS.spotify }).href);
+  const u = new URL(f.mbCreateLinks('Godstomper', { spotify: LINKS.spotify })[0].href);
   assert.equal(u.pathname, '/artist/create');
   assert.equal(u.searchParams.get('edit-artist.name'), 'Godstomper');
   assert.equal(u.searchParams.get('edit-artist.url.0.text'), LINKS.spotify);

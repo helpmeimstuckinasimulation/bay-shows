@@ -168,7 +168,16 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.77
+// BAY SHOWS PWA  v19.78
+//
+// Changes vs v19.77: adding an artist to MusicBrainz needs less typing.
+//   - "Add to MusicBrainz" is now "Add band" / "Add person": the two sort
+//     differently ("Beatles, The" / "Koz, Dave"), and MusicBrainz won't take the
+//     form without a sort name. Seeds sort name and type too (mbSortName).
+//   - MusicBrainz's form can't be given genres (they are votes on an existing
+//     artist), so "Tag genres" starts with the genre set in the app picked, when
+//     the artist has none of the user's tags yet. Nothing is sent until Save.
+//     MBTAG block, mbtag.test.js.
 //
 // Changes vs v19.76: listings load by themselves when a build finishes.
 //   - The bottom bar shows when the next update is due instead of when this copy
@@ -634,7 +643,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.77';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.78';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -2294,9 +2303,10 @@ function mbMissingLinks(links, existing) {
   return out;
 }
 // Artist-editor seeding (wiki: Development/Seeding/Artist_Editor), GET params.
-function mbSeedParams(name, links) {
+function mbSeedParams(name, links, extra) {
   const p = new URLSearchParams();
   if (name) p.set('edit-artist.name', name);
+  Object.keys(extra || {}).forEach(k => p.set('edit-artist.' + k, extra[k]));
   (links || []).forEach((l, i) => {
     p.set(`edit-artist.url.${i}.text`, l.url);
     p.set(`edit-artist.url.${i}.link_type_id`, String(l.type));
@@ -2309,17 +2319,45 @@ function mbAddLinksUrl(mbUrl, missing) {
   if (!id || !missing || !missing.length) return null;
   return `https://musicbrainz.org/artist/${id}/edit?${mbSeedParams('', missing)}`;
 }
-// Returns { href, label } for the artist page button. With a known MBID the
-// tag page (log in there and add/upvote genre tags; the weekly untagged
-// refresh pulls them back into the feed). Without one, the create-artist form
-// seeded with the name and our links (MB's form lists possible duplicates,
-// and every link is reviewed there before saving).
-function mbTagLink(mbUrl, name, links) {
+// Sort name for a new MB artist (musicbrainz.org/doc/Style/Artist/Sort_Name).
+// Bands: a leading article goes last. People: "Family, Given", suffix last;
+// DJ/MC goes last on its own, since what follows is usually a stage name. Only
+// a starting point: the form shows it for review before submitting.
+const MB_ARTICLE_RE = /^(the|an?|los|las|el|la|les|le)\s+(.+)$/i;
+const MB_SURNAME_PARTICLES = new Set(['van', 'von', 'der', 'den', 'de', 'del', 'della', 'di', 'da', 'dos', 'du', 'la', 'le', 'st.', 'saint']);
+function mbSortName(name, person) {
+  const n = String(name || '').trim().replace(/\s+/g, ' ');
+  const st = x => x.replace(/^St\.\s+/i, 'Saint ');
+  const art = n.match(MB_ARTICLE_RE);
+  if (!person) return art ? `${st(art[2])}, ${art[1]}` : st(n);
+  const title = n.match(/^(dj|mc)\s+(.+)$/i);
+  if (title) return `${title[2]}, ${title[1]}`;
+  // "The Weeknd", "El Guapo"; but "La Monte Young" is a given name.
+  if (art && (/^(the|an?)$/i.test(art[1]) || !art[2].includes(' '))) return `${art[2]}, ${art[1]}`;
+  const words = n.split(' ');
+  const suffix = words.length > 2 && /^(jr\.?|sr\.?|ii|iii|iv)$/i.test(words[words.length - 1]) ? words.pop() : '';
+  if (words.length < 2) return n;
+  words[words.length - 1] = words[words.length - 1].replace(/,$/, '');
+  let i = words.length - 1;
+  while (i > 1 && MB_SURNAME_PARTICLES.has(words[i - 1].toLowerCase())) i--;
+  return `${st(words.slice(i).join(' '))}, ${words.slice(0, i).join(' ')}${suffix ? ', ' + suffix : ''}`;
+}
+// With a known MBID: the tag page (log in there and add/upvote genre tags; the
+// weekly untagged refresh pulls them back into the feed). Otherwise null.
+function mbTagLink(mbUrl) {
   const id = mbArtistId(mbUrl);
-  if (id) return { href: `https://musicbrainz.org/artist/${id}/tags`, label: 'Tag on MusicBrainz' };
+  return id ? { href: `https://musicbrainz.org/artist/${id}/tags`, label: 'Tag on MusicBrainz' } : null;
+}
+// Without one: the create-artist form as a band or as a person, seeded with
+// name, sort name, type (MB artist_type ids: 1 Person, 2 Group) and our links.
+// MB's form lists possible duplicates, and everything is reviewed there.
+function mbCreateLinks(name, links) {
   const n = typeof name === 'string' ? name.trim() : '';
-  if (!n) return null;
-  return { href: `https://musicbrainz.org/artist/create?${mbSeedParams(n, mbMissingLinks(links, []))}`, label: 'Add to MusicBrainz' };
+  if (!n) return [];
+  return [['Add band to MusicBrainz', false, '2'], ['Add person to MusicBrainz', true, '1']].map(([label, person, type]) => ({
+    label, sort: mbSortName(n, person),
+    href: `https://musicbrainz.org/artist/create?${mbSeedParams(n, mbMissingLinks(links, []), { sort_name: mbSortName(n, person), type_id: type })}`,
+  }));
 }
 // Links already on the MB artist as {url, type} (ws/2 url-rels, CORS-enabled). null on failure.
 async function mbFetchUrlRels(id) {
@@ -2358,6 +2396,19 @@ function mbTagDiff(initial, selected) {
   const norm = a => Array.from(new Set((a || []).map(t => String(t).trim().toLowerCase()).filter(Boolean)));
   const i = norm(initial), s = norm(selected);
   return { up: s.filter(t => !i.includes(t)), withdraw: i.filter(t => !s.includes(t)) };
+}
+// The MB genre each hand-set app subgenre stands for, to start the picker with:
+// the choice with the same name, or the plain equivalent. A combined pill
+// ("Shoegaze/Dream Pop") has no single one and gives nothing.
+const MB_SUB_ALIAS = { 'hardcore': 'hardcore punk', 'hip-hop': 'hip hop', 'thrash': 'thrash metal' };
+function mbSuggestTags(subs, choices) {
+  const out = [];
+  (Array.isArray(subs) ? subs : []).forEach(sub => {
+    const k = String(sub).toLowerCase(), t = MB_SUB_ALIAS[k] || k;
+    const list = choices && choices[sub];
+    if (Array.isArray(list) && list.includes(t) && !out.includes(t)) out.push(t);
+  });
+  return out;
 }
 // "#mb=connected" etc. from the Worker's redirect after the MusicBrainz sign-in.
 function mbConnectResultFromHash(hash) {
@@ -5110,21 +5161,25 @@ const MB_ERRORS = {
   no_refresh_token: 'MusicBrainz didn’t grant lasting access. Connect again.',
 };
 
-function MbTagPicker({ mbid, defaultTop }) {
+function MbTagPicker({ mbid, defaultTop, setSubs }) {
   const [phase, setPhase] = useState('loading');   // loading | sign_in | off | connect | ready
   const [user, setUser] = useState('');
   const [initial, setInitial] = useState([]);
   const [selected, setSelected] = useState([]);
   const tops = mbPickerTops(MB_TAG_CHOICES, GENRE_KEYS, SUBGENRES_BY_TOP);
   const [top, setTop] = useState(() => (defaultTop && tops.includes(defaultTop)) ? defaultTop : (tops[0] || null));
-  const [sub, setSub] = useState(null);
+  // The first hand-set subgenre opens; one with a clear MB genre is also picked
+  // below, if the user has no tags on this artist yet.
+  const [sub, setSub] = useState(() => mbPickerSubs(top, MB_TAG_CHOICES, SUBGENRES_BY_TOP).find(x => (setSubs || []).includes(x)) || null);
+  const [suggested, setSuggested] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(() => (MB_CONNECT_RESULT && MB_CONNECT_RESULT !== 'connected') ? (MB_ERRORS[MB_CONNECT_RESULT] || 'MusicBrainz sign-in failed (' + MB_CONNECT_RESULT + ').') : '');
 
   const loadTags = async () => {
     const r = await mbRetryBusy(() => mbApi('usertags', { mbid }));
     const t = Array.isArray(r.tags) ? r.tags.map(x => String(x).toLowerCase()) : [];
-    setInitial(t); setSelected(t);
+    const sug = t.length ? [] : mbSuggestTags(setSubs, MB_TAG_CHOICES);
+    setInitial(t); setSelected(t.concat(sug)); setSuggested(sug.length > 0);
   };
   useEffect(() => {
     let live = true;
@@ -5172,7 +5227,7 @@ function MbTagPicker({ mbid, defaultTop }) {
     setBusy(true); setMsg('');
     try {
       await mbRetryBusy(() => mbApi('tag', { mbid, up: diff.up, withdraw: diff.withdraw }));
-      setInitial(selected);
+      setInitial(selected); setSuggested(false);
       setMsg('Saved to MusicBrainz. The app picks it up after the next artist lookup run (every 4 hours) and build.');
     } catch (e) {
       if (e.message === 'mb_connect') setPhase('connect');
@@ -5201,6 +5256,7 @@ function MbTagPicker({ mbid, defaultTop }) {
       selected.length ? selected.map(t => React.createElement("button", { key: t, style: pill('#ba478f', true), onClick: () => toggle(t), title: 'Remove' }, t + ' ×'))
         : React.createElement("span", { style: { fontSize: '10px', color: 'var(--text3)' } }, "None yet. Pick a genre below.")
     ),
+    suggested && React.createElement("div", { style: note }, "Picked from the genre you set in the app. Nothing is sent until you save."),
     React.createElement("div", { style: row },
       tops.map(t => React.createElement("button", { key: t, style: pill(GENRES[t].color, t === top), onClick: () => { setTop(t); setSub(null); } }, GENRES[t].label))
     ),
@@ -5503,13 +5559,15 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
         (() => {
           // A possible match exists: don't invite a duplicate "Add to MusicBrainz".
           if (!mbLinks.musicbrainz && mbLinks.mw) return null;
-          const t = mbTagLink(mbLinks.musicbrainz, artistName, mbLinks);
-          return t && React.createElement("a", {
-            href: t.href, target: '_blank', rel: 'noopener',
-            title: t.label === 'Tag on MusicBrainz' ? 'Add or vote on genre tags (needs a MusicBrainz login)' : 'Not matched on MusicBrainz yet; opens a prefilled new-artist form',
+          const tag = mbTagLink(mbLinks.musicbrainz);
+          return (tag ? [tag] : mbCreateLinks(artistName, mbLinks)).map(t => React.createElement("a", {
+            key: t.label, href: t.href, target: '_blank', rel: 'noopener',
+            title: tag ? 'Add or vote on genre tags (needs a MusicBrainz login)' : 'Not matched on MusicBrainz yet; opens the new-artist form filled in, sorted as \u201c' + t.sort + '\u201d',
             style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px dashed #ba478f66', color: ink('#ba478f'), background: 'transparent', textDecoration: 'none' }
-          }, t.label + ' ↗');
+          }, t.label + ' ↗'));
         })(),
+        !mbLinks.musicbrainz && !mbLinks.mw && React.createElement("div", { style: { flexBasis: '100%', fontSize: '10px', color: 'var(--text3)' } },
+          "Genres can only be added once the artist exists: submit, paste its MusicBrainz link below, then tap Tag genres."),
         (() => {
           // Links we found that the MB artist lacks; opens MB's edit form
           // prefilled with them (review + submit there). Hidden while the
@@ -5531,7 +5589,7 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
         // v19.62: no Last.fm button (Darin): Last.fm only feeds the build in the background.
       ),
       fixOpen && isOwner && onSetLinkFix && React.createElement(LinkFixEditor, { onListen: listened, name: artistName, links: mbLinks, fix: linkFix, onSet: onSetLinkFix }),
-      fixOpen && mbPickerOpen && mbId && React.createElement(MbTagPicker, { mbid: mbId, defaultTop: typeof mbLinks.g === 'string' ? resolveGenre(mbLinks.g) : null }),
+      fixOpen && mbPickerOpen && mbId && React.createElement(MbTagPicker, { mbid: mbId, defaultTop: typeof mbLinks.g === 'string' ? resolveGenre(mbLinks.g) : null, setSubs: genreFixActive(linkFix) ? linkFix.s : null }),
       artistEvents.length > 0 && React.createElement("div", null,
         React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', letterSpacing: '0.1em', marginBottom: '8px' } },
           `UPCOMING SHOWS (${artistEvents.length})`),

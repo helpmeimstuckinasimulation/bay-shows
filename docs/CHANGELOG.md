@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 23, 2026
 
+- **19.78** Behind the scenes: missing artists are quicker to add to MusicBrainz, the open music database the app uses for artist links and genres.
 - **19.77** New listings load by themselves as soon as they're ready. The bottom of the app shows when the next update is due, and the refresh button at the top is gone.
 - **19.76** The reload button moved into the version menu, and the circle beside the time at the bottom is gone.
 - **19.75** The version number is now at the bottom of the app. Tap it to see whether you have the live version, and for links to the new user guide and this change log.
