@@ -387,7 +387,7 @@ function spotifyEnrichEntry_(entry, name, today) {
   if (entry.spAt && entry.spAt > offsetDate(-SPOTIFY_RECHECK_DAYS)) return false;
   if (looksLikeEventTitle_(name)) return false;
   var r = spotifySearchArtist_(name);
-  if (r.status === 'stopped' || r.status === 'error') return r.status === 'error';
+  if (r.status === 'stopped' || r.status === 'later' || r.status === 'error') return r.status === 'error';
   entry.spAt = today;
   if (r.status === 'found') { entry.links = entry.links || {}; entry.links.spotify = r.url; }
   return true;
@@ -407,7 +407,12 @@ var APPLE_RECHECK_DAYS = 30;
 var APPLE_GAP_MS = 3200;
 var APPLE_MAX_PER_RUN = 25;
 var APPLE_MAX_PER_DAY = 250;
-var appleState_ = { stopped: false, stopReason: '', runCount: 0, lastAt: 0 };
+var appleState_ = { stopped: false, stopReason: '', runCount: 0, lastAt: 0, refusals: 0 };
+// v2.75: a 429 (shared cloud servers over Apple's limit) no longer ends the run
+// at once: wait 20 s, then 40 s, and stop on the third refusal. The wait comes
+// out of the backfill's existing time cap (no extra trigger runtime past it).
+var APPLE_MAX_REFUSALS = 3;
+var APPLE_BACKOFF_MS = 20000;
 
 function appleStop_(reason) {
   if (!appleState_.stopped) Logger.log('Apple Music lookups stopped for this run: ' + reason);
@@ -454,7 +459,15 @@ function appleSearchArtist_(name) {
   try { resp = UrlFetchApp.fetch(url, opts); }
   catch (e) { Logger.log('Apple Music search failed for "' + name + '": ' + e); return { status: 'error' }; }
   var code = resp.getResponseCode();
-  if (code === 403 || code === 429) { appleStop_(code + ' from iTunes Search (rate limit)' + (secret ? ' via Worker' : '')); return { status: 'stopped' }; }
+  if (code === 429 && appleState_.refusals + 1 < APPLE_MAX_REFUSALS) {
+    appleState_.refusals++;
+    var ra = Number((resp.getHeaders && (resp.getHeaders()['Retry-After'] || resp.getHeaders()['retry-after'])) || 0);
+    var wait = ra > 0 && ra <= 60 ? ra * 1000 : APPLE_BACKOFF_MS * appleState_.refusals;
+    appleState_.lastAt = Date.now() + wait - APPLE_GAP_MS;   // the next search waits it out
+    Logger.log('Apple Music: 429' + (secret ? ' via Worker' : '') + ', waiting ' + Math.round(wait / 1000) + ' s (refusal ' + appleState_.refusals + ')');
+    return { status: 'later' };
+  }
+  if (code === 403 || code === 429) { appleStop_(code + ' from iTunes Search (rate limit)' + (secret ? ' via Worker' : '') + (code === 429 ? ', ' + APPLE_MAX_REFUSALS + ' refusals' : '')); return { status: 'stopped' }; }
   if (secret && (code === 401 || code === 503 || code === 404)) { appleStop_(code + ' from the Worker /itunes (secret or deploy)'); return { status: 'stopped' }; }
   if (code !== 200) { Logger.log('Apple Music search "' + name + '" returned ' + code); return { status: 'error' }; }
   var results;
@@ -477,7 +490,7 @@ function appleEnrichEntry_(entry, name, today) {
   if (entry.amAt && entry.amAt > offsetDate(-APPLE_RECHECK_DAYS)) return false;
   if (looksLikeEventTitle_(name) || weakLookupLinks_(entry)) return false;
   var r = appleSearchArtist_(name);
-  if (r.status === 'stopped' || r.status === 'error') return r.status === 'error';
+  if (r.status === 'stopped' || r.status === 'later' || r.status === 'error') return r.status === 'error';
   entry.amAt = today;
   if (r.status === 'found' && r.url) { entry.links = entry.links || {}; entry.links.apple_music = r.url; }
   return true;

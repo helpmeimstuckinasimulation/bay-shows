@@ -1,6 +1,14 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.75 (Apple Music: wait out a 429 instead of stopping):
+ *   - The Worker route (v2.66) got "429 from iTunes Search (rate limit) via
+ *     Worker": Cloudflare's shared servers hit Apple's limit too, and only 13
+ *     links landed in two days. A 429 now waits (Retry-After up to 60 s, else
+ *     20 s then 40 s) and the run goes on; the third refusal stops it. Waits
+ *     come out of the backfill's 330 s cap, so trigger runtime per run doesn't
+ *     grow past it. 403 still stops at once.
+ *
  * CHANGES IN v2.74 (a bare "band" is not an act):
  *   - Yoshi's "DJ Quik with band" listed "Band" as an act, which was looked up as
  *     The Band (links, genre, similar artists). Yoshi's billings drop it, and a
@@ -459,7 +467,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.74';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.75';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
