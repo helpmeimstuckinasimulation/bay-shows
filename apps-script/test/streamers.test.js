@@ -89,7 +89,7 @@ test('Apple: one exact same-name artist or nothing', () => {
   assert.ok(calls[0].startsWith('https://itunes.apple.com/search?entity=musicArtist&media=music&country=US&limit=10&term='));
 });
 
-test('Apple: enrich skips linked, recent, event titles and unconfirmed guesses; 429 stops the run', () => {
+test('Apple: enrich skips linked, recent, event titles and unconfirmed guesses; three 429s stop the run', () => {
   const s = setup();
   let code = 200;
   const calls = fakeFetch(s, () => ({ code, body: { results: [art('Sunblind', 7)] } }));
@@ -105,10 +105,14 @@ test('Apple: enrich skips linked, recent, event titles and unconfirmed guesses; 
   code = 429;
   const e2 = { links: {} };
   assert.equal(s.appleEnrichEntry_(e2, 'Sunblind', '2026-12-20'), false);
-  assert.equal(e2.amAt, undefined, 'a refused search is retried next run');
-  assert.equal(s.appleState_.stopped, true);
+  assert.equal(e2.amAt, undefined, 'a refused search is retried later');
+  assert.equal(s.appleState_.stopped, false, 'v2.75: first 429 waits, does not stop');
   assert.equal(s.appleEnrichEntry_({ links: {} }, 'Other', '2026-12-20'), false);
-  assert.equal(calls.length, 2, 'no more calls after a 429');
+  assert.equal(s.appleState_.stopped, false);
+  assert.equal(s.appleEnrichEntry_({ links: {} }, 'Third', '2026-12-20'), false);
+  assert.equal(s.appleState_.stopped, true, 'third 429 stops the run');
+  assert.equal(s.appleEnrichEntry_({ links: {} }, 'Fourth', '2026-12-20'), false);
+  assert.equal(calls.length, 4, 'no more calls after the third 429');
 });
 
 test('Apple: per-run cap, daily cap and the off switch', () => {
@@ -147,4 +151,20 @@ test('Apple: a Worker 401 stops the run with its own reason', () => {
   s.UrlFetchApp = { fetch() { return { getResponseCode: () => 401, getContentText: () => '{}', getHeaders: () => ({}) }; } };
   assert.equal(s.appleSearchArtist_('Sunblind').status, 'stopped');
   assert.match(s.appleState_.stopReason, /Worker \/itunes/);
+});
+
+test('Apple: after a 429 the next search waits (Retry-After, else 20 s) and can succeed', () => {
+  const s = setup();
+  const slept = [];
+  s.Utilities.sleep = ms => slept.push(ms);
+  let n = 0;
+  s.UrlFetchApp = { fetch() {
+    n++;
+    const code = n === 1 ? 429 : 200;
+    const body = JSON.stringify({ results: [art('Sunblind', 7)] });
+    return { getResponseCode: () => code, getContentText: () => body, getHeaders: () => (n === 1 ? { 'Retry-After': '30' } : {}) };
+  } };
+  assert.equal(s.appleSearchArtist_('Sunblind').status, 'later');
+  assert.equal(s.appleSearchArtist_('Sunblind').status, 'found');
+  assert.ok(slept.some(ms => ms > 25000 && ms <= 30000), 'waited about Retry-After: ' + slept.join(','));
 });
