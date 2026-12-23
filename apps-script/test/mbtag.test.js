@@ -170,3 +170,9 @@ test('artist page: Fix links and Set genre open one at a time; no Tag on MusicBr
   assert.ok(html.includes('{ setFixOpen(false); setGenreOpen(o => !o); }'));
   assert.ok(html.includes('if (mbTagLink(mbLinks.musicbrainz)) return null;'));
 });
+
+test('Add links: checked through the Worker first; a failed check is labelled, not counted (v19.80)', () => {
+  const html = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'index.html'), 'utf8');
+  assert.ok(html.includes("mbApi('urlrels', { mbid: id })"));
+  assert.ok(html.includes("'Add links on MusicBrainz (unchecked) ↗'"));
+});
