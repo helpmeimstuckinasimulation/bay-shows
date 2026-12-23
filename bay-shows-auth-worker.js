@@ -1190,6 +1190,25 @@ async function handleMbPost(request, env) {
   let body;
   try { body = await request.json(); } catch { return json({ error: 'bad_json' }, 400); }
   const action = body && body.action;
+
+  // The artist's MusicBrainz links, read here with our User-Agent: a browser's
+  // own ws/2 request can be refused by MusicBrainz's browser check, and "Add
+  // links" then offered links MB already had. Needs no MusicBrainz sign-in.
+  if (action === 'urlrels') {
+    const id = String(body.mbid || '').toLowerCase();
+    if (!MB_ID_RE.test(id)) return json({ error: 'bad_mbid' }, 400);
+    let r;
+    try { r = await fetch(`${MB_BASE}/ws/2/artist/${id}?inc=url-rels&fmt=json`, { headers: { Accept: 'application/json', 'User-Agent': MB_UA } }); }
+    catch { return json({ error: 'mb_unavailable' }, 502); }
+    if (r.status === 503) return json({ error: 'mb_busy' }, 503);
+    if (!r.ok) return json({ error: 'mb_' + r.status }, 502);
+    let j;
+    try { j = await r.json(); } catch { return json({ error: 'mb_bad_json' }, 502); }
+    const rels = (j.relations || []).filter(x => x && x.url && typeof x.url.resource === 'string')
+      .slice(0, 200).map(x => ({ url: x.url.resource, type: String(x.type || '') }));
+    return json({ rels }, 200);
+  }
+
   if (!mbConfigured(env)) return json({ configured: false, connected: false }, 200);
 
   if (action === 'status') {

@@ -168,7 +168,17 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.78
+// BAY SHOWS PWA  v19.80
+//
+// Changes vs v19.79: "Add N links on MusicBrainz" offered links MusicBrainz
+//   already had (Darin: Sophia Shen, 5 of 5). The check of the artist's links
+//   now goes through the Worker (POST /mb urlrels, our User-Agent) before the
+//   browser's own request; if both fail the button says "(unchecked)".
+//
+// Changes vs v19.78: the owner's artist-page tools are tidier.
+//   - Fix links and Set genre open one at a time: opening one closes the other.
+//   - No "Tag on MusicBrainz" link for a matched artist; Tag genres does the
+//     same voting from the app. "Add band" / "Add person" stay for unmatched.
 //
 // Changes vs v19.77: adding an artist to MusicBrainz needs less typing.
 //   - "Add to MusicBrainz" is now "Add band" / "Add person": the two sort
@@ -643,7 +653,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.78';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.80';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -2360,7 +2370,13 @@ function mbCreateLinks(name, links) {
   }));
 }
 // Links already on the MB artist as {url, type} (ws/2 url-rels, CORS-enabled). null on failure.
+// v19.80: asked through the Worker first (it sends a proper User-Agent; MB can
+// refuse the browser's own request), then directly. null = both failed.
 async function mbFetchUrlRels(id) {
+  try {
+    const d = await mbRetryBusy(() => mbApi('urlrels', { mbid: id }));
+    if (d && Array.isArray(d.rels)) return d.rels.filter(x => x && typeof x.url === 'string').map(x => ({ url: x.url, type: x.type || '' }));
+  } catch (e) {}
   try {
     const r = await fetch(`https://musicbrainz.org/ws/2/artist/${id}?inc=url-rels&fmt=json`, { headers: { Accept: 'application/json' } });
     if (!r.ok) return null;
@@ -5528,12 +5544,12 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
           }, label + ' ↗')
         ),
         isOwner && onSetLinkFix && React.createElement("button", {
-          onClick: () => setFixOpen(o => !o),
+          onClick: () => { setGenreOpen(false); setFixOpen(o => !o); },  // v19.79: one box open at a time
           title: 'Add a link the lookup missed, or hide a wrong match (only you see this)',
           style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid var(--border2)', color: fixOpen ? 'var(--text)' : 'var(--text2)', background: 'transparent', cursor: 'pointer' }
         }, (fixOpen ? 'Fix links ▴' : 'Fix links ▾') + (linkFixActive(linkFix) ? ' ✓' : '')),
         isOwner && onSetLinkFix && React.createElement("button", {
-          onClick: () => setGenreOpen(o => !o),
+          onClick: () => { setFixOpen(false); setGenreOpen(o => !o); },
           title: 'Set this artist’s genre and subgenres (only you see this)',
           style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid var(--border2)', color: genreOpen ? 'var(--text)' : 'var(--text2)', background: 'transparent', cursor: 'pointer' }
         }, (genreOpen ? 'Set genre ▴' : 'Set genre ▾') + (genreFixActive(linkFix) ? ' ✓' : ''))
@@ -5559,10 +5575,12 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
         (() => {
           // A possible match exists: don't invite a duplicate "Add to MusicBrainz".
           if (!mbLinks.musicbrainz && mbLinks.mw) return null;
-          const tag = mbTagLink(mbLinks.musicbrainz);
-          return (tag ? [tag] : mbCreateLinks(artistName, mbLinks)).map(t => React.createElement("a", {
+          // v19.79: matched artists get no "Tag on MusicBrainz" link; Tag genres
+          // votes the same tags from the app.
+          if (mbTagLink(mbLinks.musicbrainz)) return null;
+          return mbCreateLinks(artistName, mbLinks).map(t => React.createElement("a", {
             key: t.label, href: t.href, target: '_blank', rel: 'noopener',
-            title: tag ? 'Add or vote on genre tags (needs a MusicBrainz login)' : 'Not matched on MusicBrainz yet; opens the new-artist form filled in, sorted as \u201c' + t.sort + '\u201d',
+            title: 'Not matched on MusicBrainz yet; opens the new-artist form filled in, sorted as \u201c' + t.sort + '\u201d',
             style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px dashed #ba478f66', color: ink('#ba478f'), background: 'transparent', textDecoration: 'none' }
           }, t.label + ' ↗'));
         })(),
@@ -5575,11 +5593,14 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
           if (mbExisting === undefined) return null;
           const missing = mbMissingLinks(mbLinks, mbExisting || []);
           const href = mbAddLinksUrl(mbLinks.musicbrainz, missing);
+          // v19.80: when the check failed, say so instead of a count that may
+          // include links MusicBrainz already has.
+          const unchecked = mbExisting === null;
           return href && React.createElement("a", {
             href, target: '_blank', rel: 'noopener',
-            title: 'Opens the MusicBrainz edit form with ' + missing.map(l => l.key.replace('_', ' ')).join(', ') + ' filled in; check them before submitting',
+            title: (unchecked ? 'Couldn\u2019t check which links MusicBrainz already has. ' : '') + 'Opens the MusicBrainz edit form with ' + missing.map(l => l.key.replace('_', ' ')).join(', ') + ' filled in; check them before submitting',
             style: { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px dashed #ba478f66', color: ink('#ba478f'), background: 'transparent', textDecoration: 'none' }
-          }, `Add ${missing.length} link${missing.length === 1 ? '' : 's'} on MusicBrainz ↗`);
+          }, unchecked ? 'Add links on MusicBrainz (unchecked) ↗' : `Add ${missing.length} link${missing.length === 1 ? '' : 's'} on MusicBrainz ↗`);
         })(),
         mbId && Object.keys(MB_TAG_CHOICES).length > 0 && React.createElement("button", {
           onClick: () => setMbPickerOpen(o => !o),
