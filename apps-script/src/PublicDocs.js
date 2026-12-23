@@ -1,5 +1,5 @@
 /**
- * Public user guide and change log (v2.75).
+ * Public user guide and change log (v2.76).
  *
  * docs/USER_GUIDE.md and docs/CHANGELOG.md on main are the originals. This copies
  * them into two Google Docs in the project's Drive folder (link-shared, read

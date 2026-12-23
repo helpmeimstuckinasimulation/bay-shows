@@ -1,7 +1,7 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
- * CHANGES IN v2.75 (public user guide and change log):
+ * CHANGES IN v2.76 (public user guide and change log):
  *   - PublicDocs.js copies docs/USER_GUIDE.md and docs/CHANGELOG.md from main into
  *     two link-shared Google Docs, after each build and on /exec?docs=sync.
  *
@@ -463,7 +463,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.75';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.76';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1661,7 +1661,7 @@ function buildBayShowsRun_() {
   // 13. Refresh the triage todo sheets from this build's events (v2.28).
   refreshTodoSheetsAfterBuild_(future, venueRegistry, taxonomy, buildStartMs);
 
-  // 14. Public user guide and change log (v2.75, PublicDocs.js). Never throws.
+  // 14. Public user guide and change log (v2.76, PublicDocs.js). Never throws.
   //     Normally a no-op: publish-docs.yml has already copied them on merge.
   if (Date.now() - buildStartMs <= TODO_INLINE_BUDGET_MS) syncPublicDocsAfterBuild_();
 }
