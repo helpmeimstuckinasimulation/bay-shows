@@ -168,7 +168,12 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.74
+// BAY SHOWS PWA  v19.75
+//
+// Changes vs v19.74: the version is in the bottom bar. Tapping it checks it against
+//   the live one (sw.js on the site) and links to the user guide and change log:
+//   Google Docs copied from docs/*.md on every merge (Apps Script PublicDocs.js).
+//   Every release updates both files (public-docs.test.js). VERSION block.
 //
 // Changes vs v19.73: the Shows / Club menu in Suggestions is a small text link.
 //   The real menu lies invisibly on top at 16px, so iPhones don't zoom in on tap.
@@ -615,7 +620,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.74';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.75';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -3623,6 +3628,64 @@ function ThemeButton() {
             style: { ...item, color: choice === t.id ? 'var(--accent)' : 'var(--text)', fontWeight: choice === t.id ? 700 : 400 },
             onClick: () => setTheme(t.id)
           }, `${t.icon}  ${t.label}`, t.id === 'system' && choice === 'system' ? ` (${shown} now)` : '', choice === t.id ? '  ✓' : '')),
+          React.createElement("button", { style: { ...item, color: 'var(--text3)', borderBottom: 'none' }, onClick: () => setSheet(false) }, "Close")
+        )
+      ),
+      document.body
+    )
+  );
+}
+
+// VERSION_BEGIN: version sheet (v19.75; tested by apps-script/test/public-docs.test.js)
+const USER_GUIDE_URL = 'https://docs.google.com/document/d/140OiYomSI4CDOl-UcvqiewL6YeXI-WATvI_0Vgivm1s/edit?usp=sharing';
+const CHANGELOG_URL  = 'https://docs.google.com/document/d/1RmbBXX-5Ju2zLP6wpYbP1gsWi0f3d-qRu7s74r1y6Dg/edit?usp=sharing';
+const versionIn = swText => (/const APP_VERSION\s*=\s*'([\d.]+)'/.exec(String(swText || '')) || [])[1] || null;
+// Is version a newer than b? Part by part, so 19.100 is newer than 19.99.
+const versionNewer = (a, b) => {
+  const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+};
+// live: a version, null while checking, '' when it couldn't be read.
+const versionStatus = (mine, live) => live === null ? 'Checking the live version…'
+  : !live ? 'Could not check the live version. Are you offline?'
+  : versionNewer(live, mine) ? `Version ${live} is live. Update to get it.`
+  : 'This is the live version.';
+// VERSION_END
+
+// The version in the bottom bar. Its sheet has the live version, guide and change log.
+function VersionButton({ onUpdate }) {
+  const [sheet, setSheet] = useState(false);
+  const [live, setLive] = useState(null);
+  useEffect(() => {
+    if (!sheet) return undefined;
+    let on = true;
+    setLive(null);
+    fetch('/bay-shows/sw.js', { cache: 'no-store' })
+      .then(r => (r.ok ? r.text() : '')).then(t => { if (on) setLive(versionIn(t) || ''); })
+      .catch(() => { if (on) setLive(''); });
+    return () => { on = false; };
+  }, [sheet]);
+  const item = { display: 'block', width: '100%', textAlign: 'left', padding: '14px 12px', fontSize: '14px', color: 'var(--text)', borderBottom: '1px solid var(--border2)', textDecoration: 'none' };
+  const link = (href, label) => React.createElement("a", { href, target: '_blank', rel: 'noopener', style: item }, label);
+  return React.createElement(React.Fragment, null,
+    React.createElement("button", {
+      title: 'Version, user guide and change log', 'aria-label': `Version ${APP_RELEASE}, user guide and change log`, style: S.barBtn,
+      onClick: () => setSheet(true)
+    }, `v${APP_RELEASE}`),
+    sheet && ReactDOM.createPortal(
+      React.createElement("div", {
+        style: { position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.45)' },
+        onClick: () => setSheet(false),
+      },
+        React.createElement("div", { role: 'dialog', 'aria-label': 'About Bay Shows', style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
+          React.createElement("div", { style: { padding: '8px 12px 12px', borderBottom: '1px solid var(--border2)' } },
+            React.createElement("div", { style: { fontSize: '14px', fontWeight: 700, color: 'var(--text)' } }, `Bay Shows ${APP_RELEASE}`),
+            React.createElement("div", { role: 'status', style: { fontSize: '11px', color: 'var(--text2)', marginTop: '4px' } }, versionStatus(APP_RELEASE, live))),
+          live && versionNewer(live, APP_RELEASE) && React.createElement("button", { style: { ...item, color: 'var(--accent)', fontWeight: 700 }, onClick: onUpdate }, `↑  Update to ${live}`),
+          link(USER_GUIDE_URL, 'User guide'),
+          link(CHANGELOG_URL, 'Change log'),
+          link('/bay-shows/privacy.html', 'Privacy'),
           React.createElement("button", { style: { ...item, color: 'var(--text3)', borderBottom: 'none' }, onClick: () => setSheet(false) }, "Close")
         )
       ),
@@ -8192,6 +8255,7 @@ function App() {
         onClick: () => setShowUsers(true)
       }, '👥'),
       React.createElement(ThemeButton, null),
+      React.createElement(VersionButton, { onUpdate: doSwUpdate }),
       React.createElement("button", {
         title: "Check for app update",
         style: { ...S.barBtn, letterSpacing: '0.04em', color: swUpdate ? 'var(--accent)' : 'var(--text3)' },

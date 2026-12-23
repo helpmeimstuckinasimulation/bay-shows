@@ -1,0 +1,46 @@
+# After a merge that changes docs/, tells the Apps Script to copy the user guide
+# and change log into their public Google Docs (PublicDocs.js), and checks that
+# it did. The script reads main itself; nothing is sent to it. raw.githubusercontent
+# can serve the old file for about 5 minutes, hence the wait. The show build also
+# copies them, so a failure here fixes itself within hours.
+name: Publish docs
+
+on:
+  push:
+    branches: [main]
+    paths: ["docs/**", "apps-script/src/PublicDocs.js", ".github/workflows/publish-docs.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-docs
+  cancel-in-progress: true
+
+env:
+  EXEC_URL: https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: main
+      - name: Copy to Google Docs and check
+        run: |
+          guide="$(sha256sum docs/USER_GUIDE.md | cut -d' ' -f1)"
+          log="$(sha256sum docs/CHANGELOG.md | cut -d' ' -f1)"
+          for i in $(seq 1 15); do
+            out="$(curl -sSL --max-time 90 "$EXEC_URL?docs=sync" | head -c 500 || true)"
+            echo "try $i: $out"
+            if [[ "$out" == *"$guide"* && "$out" == *"$log"* ]]; then
+              echo "User guide and change log are published." >> "$GITHUB_STEP_SUMMARY"; exit 0
+            fi
+            sleep 65
+          done
+          echo "::error::The Google Docs don't match docs/ yet. The next show build tries again; check the Apps Script log for publicDocs."
+          exit 1

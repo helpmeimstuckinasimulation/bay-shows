@@ -65,6 +65,13 @@ hardcoded copies in `index.html` are the fallback. Feed genres are unioned with
 the hardcoded ones, so adding a genre needs only the Sheet, but removing one also
 needs an edit to `index.html`.
 
+### User guide and change log
+
+`docs/USER_GUIDE.md` and `docs/CHANGELOG.md` are the originals of two public Google Docs, which the app links to from the
+version number in its bottom bar. Every app release updates both (`public-docs.test.js` fails otherwise). On merge,
+`publish-docs.yml` calls `/exec?docs=sync` and `PublicDocs.js` copies them from `main` into the Docs, in place; each show
+build does the same as a fallback. The version sheet reads the live version from `sw.js` on the site.
+
 ### Feed builder (Apps Script)
 
 `buildBayShows()` fetches, normalizes, dedupes and enriches events, then writes
