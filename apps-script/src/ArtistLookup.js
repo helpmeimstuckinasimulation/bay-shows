@@ -598,6 +598,24 @@ function artistOwnGenre_(name, mbCache, overrides, tx) {
   return _tagsToGenreWithMap(entry.tags, tx);
 }
 
+// v2.79: genre names from before the v2 taxonomy, still used by the venue sheet
+// and the name keywords, -> today's names. The app shows an unknown name as "Other".
+var OLD_GENRE_NAMES_ = {
+  'House': 'Electronic', 'Techno': 'Electronic', 'Trance': 'Electronic', 'Hard Dance': 'Electronic',
+  'Bass Music': 'Electronic', 'Club/Global': 'Electronic', 'Electronic/Synth': 'Electronic', 'Disco/Funk': 'Electronic',
+  'Pop/EDM': 'Pop',                  // only arena defaults (Chase Center, Shoreline) still use it
+  'Ambient/Classical': 'Classical',  // symphony halls, cathedrals
+  'Ska/Reggae': 'Reggae/Ska'
+};
+function currentGenreNames_(genres) {
+  var out = [];
+  (genres || []).forEach(function(g) {
+    var n = OLD_GENRE_NAMES_.hasOwnProperty(g) ? OLD_GENRE_NAMES_[g] : g;
+    if (out.indexOf(n) === -1) out.push(n);
+  });
+  return out;
+}
+
 // Genres for a bill from the acts' own genres: the headliner's (first act with
 // one), plus any other genre at least two acts share. Max 2. Replaces the old
 // union of every act, which gave DJ nights "Electronic/Metal/Punk".

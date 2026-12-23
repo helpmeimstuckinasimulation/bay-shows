@@ -575,3 +575,12 @@ test('a bare role is not an act: no lookup, and old matches go unless a person s
   const out = s.dropBareRoleEntries_({ band: e(), 'the band': e(), dj: { ...e(), pin: 'none' }, low: e() });
   assert.deepEqual(Object.keys(out).sort(), ['dj', 'low', 'the band']);
 });
+
+test('old genre names become current ones, without repeats (v2.79)', () => {
+  const s = setup();
+  assert.deepEqual(plain(s.currentGenreNames_(['Techno', 'House', 'Metal'])), ['Electronic', 'Metal']);
+  assert.deepEqual(plain(s.currentGenreNames_(['Pop/EDM'])), ['Pop']);
+  assert.deepEqual(plain(s.currentGenreNames_(['Ambient/Classical'])), ['Classical']);
+  assert.deepEqual(plain(s.currentGenreNames_(['Pop', 'Latin'])), ['Pop', 'Latin']);
+  assert.deepEqual(plain(s.currentGenreNames_(null)), []);
+});

@@ -1,6 +1,12 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.79 (Pop genre, old genre names):
+ *   - Pop is a top-level genre (bay_shows_taxonomy sheet); this adds its color.
+ *   - Venue defaults and name keywords still used pre-v2 genre names (Techno,
+ *     Pop/EDM, Ambient/Classical), which the app shows as "Other". They now
+ *     become the current names (currentGenreNames_).
+ *
  * CHANGES IN v2.78 (build hours in the feed):
  *   - _meta.build_hours tells the app when builds run, so it can show the next
  *     update and look for it then. buildHoursForFeed_ (Schedule.js).
@@ -479,7 +485,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.78';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.79';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1237,7 +1243,7 @@ function setupTaxonomySheet(){const folder=DriveApp.getFolderById(FOLDER_ID);con
 
 function loadTaxonomy(){const folder=DriveApp.getFolderById(FOLDER_ID);const iter=folder.getFilesByName(TAXONOMY_SHEET_NAME);if(!iter.hasNext())return SG2G;const ss=SpreadsheetApp.openById(iter.next().getId());const sheet=ss.getSheetByName('Tag Mapping')||ss.getSheets()[0];const data=sheet.getDataRange().getValues();const numCols=data[0]?data[0].length:0;const topColIdx=(numCols>=3)?2:1;var taxonomy={};for(var i=1;i<data.length;i++){var tag=String(data[i][0]||'').trim().toLowerCase(),genre=String(data[i][topColIdx]||'').trim();if(tag&&genre)taxonomy[tag]=genre;}Object.keys(SG2G).forEach(function(k){if(!taxonomy[k])taxonomy[k]=SG2G[k];});Logger.log('Loaded taxonomy: '+Object.keys(taxonomy).length+' tags');return taxonomy;}
 
-function writeTaxonomyJSON(){const folder=DriveApp.getFolderById(FOLDER_ID);const iter=folder.getFilesByName(TAXONOMY_SHEET_NAME);if(!iter.hasNext()){Logger.log('writeTaxonomyJSON: taxonomy sheet not found');return null;}const ss=SpreadsheetApp.openById(iter.next().getId());var tagToSub={},subToTop={},tops=[],migration={};var tagMappingSheet=ss.getSheetByName('Tag Mapping');if(tagMappingSheet){var tm=tagMappingSheet.getDataRange().getValues();for(var i=1;i<tm.length;i++){var tag=String(tm[i][0]||'').trim().toLowerCase(),sub=String(tm[i][1]||'').trim(),top=String(tm[i][2]||'').trim();if(tag&&sub)tagToSub[tag]=sub;if(sub&&top&&!subToTop[sub])subToTop[sub]=top;}}var subgenresSheet=ss.getSheetByName('Subgenres');if(subgenresSheet){var sg=subgenresSheet.getDataRange().getValues();for(var i=1;i<sg.length;i++){var sub=String(sg[i][0]||'').trim(),top=String(sg[i][1]||'').trim();if(sub&&top)subToTop[sub]=top;}}var topsSheet=ss.getSheetByName('Top-Level Genres');if(topsSheet){var tt=topsSheet.getDataRange().getValues();for(var i=1;i<tt.length;i++){var top=String(tt[i][0]||'').trim();if(top)tops.push(top);}}var migrationSheet=ss.getSheetByName('Migration Map');if(migrationSheet){var mm=migrationSheet.getDataRange().getValues();for(var i=1;i<mm.length;i++){var oldTop=String(mm[i][0]||'').trim(),newTop=String(mm[i][1]||'').trim(),defSub=String(mm[i][2]||'').trim();if(oldTop&&newTop&&newTop!=='(SPLIT)')migration[oldTop]={newTop:newTop,defaultSub:defSub};}}var GENRE_COLORS={'Electronic':'#5b6cff','Hip-Hop/R&B':'#e07b3d','Indie/Alt':'#9c6bd6','Rock':'#c2410c','Punk/HC':'#dc2626','Metal':'#525252','Folk/Americana':'#a16207','Jazz/Soul':'#0891b2','Latin':'#db2777','Reggae/Ska':'#16a34a','Noise/Experimental':'#7c3aed','Ambient':'#0d9488','Classical':'#7e22ce','Comedy':'#ca8a04'};
+function writeTaxonomyJSON(){const folder=DriveApp.getFolderById(FOLDER_ID);const iter=folder.getFilesByName(TAXONOMY_SHEET_NAME);if(!iter.hasNext()){Logger.log('writeTaxonomyJSON: taxonomy sheet not found');return null;}const ss=SpreadsheetApp.openById(iter.next().getId());var tagToSub={},subToTop={},tops=[],migration={};var tagMappingSheet=ss.getSheetByName('Tag Mapping');if(tagMappingSheet){var tm=tagMappingSheet.getDataRange().getValues();for(var i=1;i<tm.length;i++){var tag=String(tm[i][0]||'').trim().toLowerCase(),sub=String(tm[i][1]||'').trim(),top=String(tm[i][2]||'').trim();if(tag&&sub)tagToSub[tag]=sub;if(sub&&top&&!subToTop[sub])subToTop[sub]=top;}}var subgenresSheet=ss.getSheetByName('Subgenres');if(subgenresSheet){var sg=subgenresSheet.getDataRange().getValues();for(var i=1;i<sg.length;i++){var sub=String(sg[i][0]||'').trim(),top=String(sg[i][1]||'').trim();if(sub&&top)subToTop[sub]=top;}}var topsSheet=ss.getSheetByName('Top-Level Genres');if(topsSheet){var tt=topsSheet.getDataRange().getValues();for(var i=1;i<tt.length;i++){var top=String(tt[i][0]||'').trim();if(top)tops.push(top);}}var migrationSheet=ss.getSheetByName('Migration Map');if(migrationSheet){var mm=migrationSheet.getDataRange().getValues();for(var i=1;i<mm.length;i++){var oldTop=String(mm[i][0]||'').trim(),newTop=String(mm[i][1]||'').trim(),defSub=String(mm[i][2]||'').trim();if(oldTop&&newTop&&newTop!=='(SPLIT)')migration[oldTop]={newTop:newTop,defaultSub:defSub};}}var GENRE_COLORS={'Electronic':'#5b6cff','Hip-Hop/R&B':'#e07b3d','Indie/Alt':'#9c6bd6','Rock':'#c2410c','Punk/HC':'#dc2626','Metal':'#525252','Folk/Americana':'#a16207','Jazz/Soul':'#0891b2','Latin':'#db2777','Reggae/Ska':'#16a34a','Noise/Experimental':'#7c3aed','Ambient':'#0d9488','Classical':'#7e22ce','Comedy':'#ca8a04','Pop':'#f472b6'};
 _trashGoogleDocIfExists(TAXONOMY_JSON_DOC_NAME);
 writeJsonFile(TAXONOMY_JSON_DOC_NAME, JSON.stringify({_meta:{version:'v2',generated_at:new Date().toISOString(),source_sheet:TAXONOMY_SHEET_NAME},tops:tops,subToTop:subToTop,tagToSub:tagToSub,colors:GENRE_COLORS,migration:migration}));
 // v2.28: return the display lists so buildBayShows can embed them in the feed.
@@ -2125,7 +2131,8 @@ var finalPrice = priceRef.value || price;
     var hcTags=splitHardcoreTags_(dedupedTags,isHz||!!ev._hzTags,billGenresFromArtists_(artists,mbCache||{},overrides||{},hcTx,null),hcTx);
     dedupedTags.splice.apply(dedupedTags,[0,dedupedTags.length].concat(hcTags));
   }
-  var finalG=inferGenres(dedupedTags,venue,artists,mbCache||{},venueRegistry||{},overrides||{},taxonomy||SG2G);
+  var rawG=inferGenres(dedupedTags,venue,artists,mbCache||{},venueRegistry||{},overrides||{},taxonomy||SG2G);
+  var finalG=currentGenreNames_(rawG);
   // v2.54: subgenre from the act that gave the show its genre, not any act.
   var mbSubgenre=null;
   if(!dedupedTags.length&&artists.length&&mbCache){var sgTags=subgenreActTags_(artists,mbCache,overrides||{},taxonomy||SG2G,finalG);if(sgTags)mbSubgenre=mbDerivedSubgenre(sgTags,finalG);}
@@ -2145,6 +2152,8 @@ var finalPrice = priceRef.value || price;
  // Build rawTitle for type inference (before the return statement)
   var rawTitle = isHz ? (ev.title || '') : artists.join(' · ');
   var et = inferEventType(rawTitle, artists, venue, ev);
+  // A ball game has no genre: an arena's default genre must not label it.
+  if(et==='sports')finalG=rawG;
 
   var out={id:id,d:date,v:venue,c:city,r: (lookupVenueMeta(venue, venueRegistry).region) || cityToRegion(city),p:finalPrice,t:time,t_show:t_show,te:timeEnd,age:age,et:et,so:ticketRawSoldOut_(ev),pit:false,a:artists.length?artists:[''],g:finalG,s:source,sg:finalSg,lk:flatLk,ln:ln,pr:pr,links:Object.keys(links).length?links:undefined,n:[],da:mentry.da||null,dm:mentry.dm||null,fs:mentry.fs||undefined,aka:ev._aka&&ev._aka.length?ev._aka.slice():undefined,rec:!!ev._recurring,dj:!!(ev._ebIsDJ),community:isCommunity||false,submittedBy:isCommunity?(ev._submittedBy||''):undefined,_pending:isCommunity?(ev._pending||false):undefined,maps_url: ev.maps_url || '',...withSourceVenueLoc_(lookupVenueMeta(venue,venueRegistry),ev._venueLoc)};
   return ev._communityType?setUserEventType_(out,ev._communityType):out;}
