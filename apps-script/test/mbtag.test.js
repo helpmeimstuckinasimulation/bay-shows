@@ -163,3 +163,10 @@ test('a site MB already links is skipped even with a different URL (v19.35)', ()
   // Bare URL strings still work (exact + by host; homepage needs the type).
   assert.equal(mbMissingLinks(ours, ['https://m.soundcloud.com/other']).map(l => l.key).join(), 'homepage,spotify,bandcamp,instagram');
 });
+
+test('artist page: Fix links and Set genre open one at a time; no Tag on MusicBrainz link (v19.79)', () => {
+  const html = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'index.html'), 'utf8');
+  assert.ok(html.includes('{ setGenreOpen(false); setFixOpen(o => !o); }'));
+  assert.ok(html.includes('{ setFixOpen(false); setGenreOpen(o => !o); }'));
+  assert.ok(html.includes('if (mbTagLink(mbLinks.musicbrainz)) return null;'));
+});
