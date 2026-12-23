@@ -1,0 +1,122 @@
+# Bay Shows change log
+
+What changed in each version, newest first. How everything works: see the [user guide](USER_GUIDE.md). "Listings" entries improve the show information itself and reach everyone without an app update.
+
+## December 23, 2026
+
+- **19.75** The version number is now at the bottom of the app. Tap it to see whether you have the live version, and for links to the new user guide and this change log.
+- **Listings** More artists get an Apple Music link, and get it sooner.
+
+## December 22, 2026
+
+- **19.74** Suggestions: the Shows / Club menu is a small text link.
+- **19.73** Suggestions: the top of the page takes up much less room.
+- **19.72** Suggestions open on artists for the tab you're on (Shows or Club).
+- **19.71** With "Only shows with" on, the app says how many matches are on other tabs.
+- **19.70** New filter, "Only shows with": artists you follow, venues you follow, or suggested artists.
+- **19.69** Similar artists are listed by soonest show, and setting one to Not following removes it at once.
+- **19.68** Adding or editing a show lets you pick the type of event, and the Add form fits on one screen.
+- **19.67** The Edit form fits on one phone screen.
+- **19.66** A genre set by hand shows on the artist's cards right away.
+- **19.65** A show you add appears immediately and can't be added twice by accident.
+- **19.64** Edits and cancellations save immediately and are sent in the background.
+- **19.63** In the iPhone Home Screen app, web links open in Safari.
+- **19.62** Removed the Last.fm button from artist pages.
+- **19.61** Ticket marks, DJ/live marks and your own edits now sync between devices. Edited times reach the shared list.
+- **19.60** iPhone: the bottom bar is centered and sits lower.
+- **19.58** iPhone: fixed a missing bottom bar on newly added Home Screen icons. Artist links retry if they fail to load on a new device.
+- **19.57** Cleaned up artist pages that have no MusicBrainz match.
+- **19.56** Slimmer top and bottom bars. The theme now matches your device by default.
+- **19.55** Light theme, with a choice of light, dark or matching your device.
+- **19.54** Suggestions now include similar artists, with the reason for each.
+- **19.53** Listening to an artist from a link in the app no longer counts toward your suggestions.
+- **19.52** Suggestions use ListenBrainz instead of Last.fm.
+- **Listings** Fewer duplicate club nights, punk "hardcore" and rave "hardcore" are told apart, and generic words are no longer read as artist names.
+
+## December 21, 2026
+
+- **19.51** Clearer messages when a listening service can't be read.
+- **19.50** Follow suggestions based on what you listen to.
+- **Listings** The same show listed by two sources at one venue and time is merged. More Apple Music links.
+
+## December 20, 2026
+
+- **19.49** Correcting an artist's MusicBrainz match also corrects their genre and links.
+- **19.48** An artist's genre can be corrected by hand.
+- **19.47** Cards show an artist's subgenres in place of the broader genre.
+- **19.46** Less clutter: card actions moved into a ⋯ menu, which press and hold also opens.
+- **19.45** Artist pages have one Listen button, and you choose which service opens first.
+- **19.44** iPhone: the page no longer zooms when you tap a text box.
+- **19.43** Fixed "Find on Spotify" searching for the wrong words.
+- **19.42** Wrong artist links can be corrected, and uncertain matches are held back.
+- **Listings** Updated six times a day. DJ nights, film, ballet and karaoke are sorted onto the right tabs more reliably, and band shows with a DJ opener keep the band's genre.
+
+## December 11, 2026
+
+- **19.41** Browse all artists and venues by number of shows, and follow with one tap.
+- **19.40** Open windows pick up changes from your other devices every 5 minutes.
+- **19.39** Fixed stars and follows not syncing between devices.
+- **19.38** The Drive icon shows when a device isn't syncing, and unsent changes are retried.
+- **19.37** The push alerts box is hidden for accounts that can't use it.
+- **19.36** Added a privacy page, and a list of signed-in users that only the person who runs the app can see.
+
+## December 9, 2026
+
+- **19.35** Adding artist links to MusicBrainz skips ones it already has.
+- **19.34** Tag an artist's genres on MusicBrainz from the app.
+- **19.33** Add an artist's links to MusicBrainz from the app.
+- **19.32** Artist pages link to MusicBrainz for tagging.
+- **19.31** SOLD OUT sits beside the price, so cards are shorter.
+- **19.30** The "next day" and "next week" links are easier to tap.
+- **19.29** Day headings have a link back to the top.
+
+## December 8, 2026
+
+- **19.28** More accurate artist links and genres.
+- **19.27** On a computer, Spotify links can open in the Spotify app.
+- **Listings** Shows from Eventbrite use the right location on the map.
+
+## December 7, 2026
+
+- **19.26** Choose which push alerts to get (limited to the person who runs the app).
+- **19.25** Push alerts for shows that sell out, get tickets back or drop in price (same limit).
+- **19.24** Shared links show a preview image.
+- **19.23** Push alerts for new shows by followed artists (same limit).
+- **19.22** Each venue goes by one name.
+- **19.21** The share button is an icon.
+- **19.20** Share a single show with a link that opens it in the app.
+- **19.19** Map: "Tonight near me". Shows still running after midnight stay listed.
+- **19.18** Search matches words in any order, plus genre and city, and points to matches on other tabs.
+- **19.17** Fixed "This weekend" jumping to the next weekend on Saturdays and Sundays.
+- **19.16** Fixed the count on Mine.
+- **19.15** SOLD OUT badges and price-change arrows.
+- **19.14** Map pins that overlap are grouped, and more venues are on the map.
+- **19.13** Map view.
+- **Listings** Yoshi's shows are listed on the correct nights.
+
+## December 6, 2026
+
+- **19.12** The same show from different sources is merged.
+- **19.11** Follow artists and venues, or set them to Not following.
+- **19.10** More reliable star syncing.
+- **19.9** Subscribe to your starred shows as a calendar. Stars sync between devices.
+- **19.8** Add to calendar opens your device's own calendar app.
+
+## December 5, 2026
+
+- **19.7** Shows added since your last visit are marked NEW.
+- **19.6** The list loads much faster.
+- **19.5** A smaller download, and the saved list appears while a fresh one loads.
+- **Listings** Dropped inactive Eventbrite organizers and added an "Out of Area" region.
+
+## December 4, 2026
+
+- **19.4** Genre and region choices stay up to date with the listings.
+- **Listings** Restored The List and fixed Paramount Theatre and DICE shows.
+
+## May 2026 and earlier
+
+- **19.3** Added the OTHER tab for comedy, film, sports, karaoke and happy hours.
+- **19.2** Share your list as text or a printable page.
+- **17 to 19** Added the CLUB tab, moved filters into their own panel, and added marking a show as live or DJ.
+- **16 and earlier** The first versions: listings, filters, stars and Google Drive sync, starting in April 2026.

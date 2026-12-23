@@ -3,8 +3,8 @@
 // Bump on every app release (index.html "BAY SHOWS PWA vX"): the app shell is
 // served cache-first, so an unchanged sw.js leaves installed apps on the old
 // index.html. apps-script/test/sw-version.test.js checks the two match.
-const APP_VERSION   = '19.74';
-const CACHE_VERSION = 'bay-shows-v81';
+const APP_VERSION   = '19.75';
+const CACHE_VERSION = 'bay-shows-v82';
 const DATA_CACHE = 'bay-shows-data-v1';
 // Map library + OpenFreeMap tiles/fonts/sprites (v19.13). Kept across app
 // releases so a new CACHE_VERSION doesn't re-download ~1 MB of MapLibre, and
@@ -74,6 +74,9 @@ const url = new URL(event.request.url);
 // page's cache: 'no-store' doesn't reach Cache Storage. Leave them to the
 // network entirely: no respondWith.
 if (url.hostname.endsWith('.googleapis.com') && url.hostname !== 'fonts.googleapis.com') return;
+
+// The version sheet (v19.75) reads the live sw.js: never from a cache.
+if (url.origin === self.location.origin && url.pathname === `${BASE}/sw.js`) return;
 
 // Google auth, Cloudflare Worker, ListenBrainz (v19.52) -- always network, never cache
 if (

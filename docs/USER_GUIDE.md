@@ -1,0 +1,81 @@
+# Bay Shows user guide
+
+Covers version 19.75. Newest changes: see the [change log](CHANGELOG.md).
+
+Bay Shows lists live shows, club nights and other events around the Bay Area, gathered several times a day from venue sites, ticket sellers and local listings. It's free and has no ads. Open it at [helpmeimstuckinasimulation.github.io/bay-shows](https://helpmeimstuckinasimulation.github.io/bay-shows/).
+
+## Get started
+
+- **iPhone or iPad:** open the link in Safari, tap Share, then "Add to Home Screen". Bay Shows then opens like any other app.
+- **Android or computer:** use it in the browser, or choose your browser's "Install app" option if it offers one.
+- **Signing in is optional.** You can browse, search, star and filter without an account. Sign in with Google (the gray Drive icon at the top right) to keep your stars, follows and settings the same on every device.
+
+## Find a show
+
+- **Switch tabs.** Tap the second word of the title to move through SHOWS (live music), CLUB (DJ and club nights), OTHER (comedy, film, sports, karaoke and more) and EVENTS (everything).
+- **Switch areas.** Tap the first word: BAY (everywhere), SF, EB (East Bay), SB (Peninsula and South Bay), NB (North Bay) and SC (Santa Cruz).
+- **Search.** Type any words in any order: artist, venue, genre or city. If other tabs have matches too, "Also in" appears under the box; tap it to go there.
+- **Filters.** Narrow by genre, region, date, time of day, when a show was added, free, all ages, and more. Tap Save to apply. The ✕ next to Filters clears everything.
+- **Jump ahead.** Each day's heading has "next day", "next week" and "top" links.
+- **NEW.** Shows added since your last visit are marked NEW. The NEW button at the top shows only those.
+
+## Read a show card
+
+- **SOLD OUT** means the source lists the show as sold out. **▲** or **▼** by a price means it changed in the last 7 days.
+- **♥** marks an artist or venue you follow.
+- A time with **~** is an estimated end time.
+- Tap an artist or venue name to open its page.
+
+## Do something with a show
+
+- **Star it.** Tap ☆. The ★ at the top shows only your starred shows.
+- **Open the ⋯ menu.** Tap ⋯, press and hold the card, or right-click it. From there you can open a map, add the show to your calendar, share it, mark that you have tickets, hide it, or mark it as a live show or a DJ night. If you're signed in, you can also edit it.
+- **Share a list.** The ↑ button at the top copies or prints whatever the list is showing.
+
+## Artists and venues
+
+- **Artist pages** list upcoming shows and have a ▶ Listen button when there's a link. Tap ▾ beside it to choose another service or set the one that opens first.
+- **Venue pages** have the address, directions, website and upcoming shows.
+- **Follow** an artist or venue from its page. Set one to **Not following** to gray out or hide its shows.
+- **The ♥ button** opens everything you follow. From there you can show only shows with those artists or venues, browse all artists and venues, or see suggestions.
+
+## Suggestions
+
+Open ♥, then "Suggestions from what you play and follow".
+
+- **SIMILAR** lists artists with upcoming shows who are like the ones you follow or play. It works from follows alone, with no other account.
+- **YOU PLAY** lists artists you listen to who have shows coming up. Connect ListenBrainz for this. Spotify works too, but only for accounts the person who runs Bay Shows has added.
+- Tap ♡ to follow an artist, or ✕ to stop suggesting them. Nobody is followed until you tap.
+
+## Map
+
+Tap ⌖ for a map of the shows in your list, and ☰ to go back. Pins show the number of shows; tap one to see them. **Tonight near me** uses your location to find the closest shows that haven't ended. A dashed pin is an approximate location.
+
+## Calendar
+
+- **One show:** ⋯, then "Add to calendar".
+- **All your starred shows:** tap ↑, then "Subscribe to starred shows". Your calendar then updates itself, and includes shows by artists you follow. Anyone with the link can see that calendar, so keep it private; you can reset the link in the same place.
+- Calendar apps check for changes on their own schedule. Google Calendar can take up to a day.
+
+## Add or fix a show
+
+- Tap **+** to add a show that's missing, or ⋯ then "Edit this show" to correct one or mark it cancelled.
+- Changes appear on your device right away. For everyone else to see them, you need to be signed in, and the person who runs Bay Shows needs to have approved your account.
+- **Mine** lists what you've added, edited or cancelled. It appears once you have something in it.
+
+## Settings, version and updates
+
+- **◐** at the bottom switches between light, dark and matching your device.
+- **The version number** at the bottom is the version you're using. Tap it to check that against the live version, and for links to this guide and the change log.
+- **↻ reload** checks for an update. When one is ready, a bar at the top says so; tap it.
+
+## If something looks wrong
+
+- **The list looks old:** tap ↻ at the top right.
+- **Stars or follows differ between devices:** make sure you're signed in to the same Google account on each. A red ! on the Drive icon means that device isn't syncing; tap it.
+- **A show has disappeared:** check for active filters, or turn on "Show hidden & muted" in Filters.
+- **Before you buy or travel:** check the venue or ticket page. Listings come from other sites and can be wrong or out of date.
+
+## Privacy
+
+Without signing in, your stars and filters stay in your browser. If you sign in, they're saved in your own Google Drive. The [privacy page](https://helpmeimstuckinasimulation.github.io/bay-shows/privacy.html) has the details, including what the person who runs Bay Shows can see.
