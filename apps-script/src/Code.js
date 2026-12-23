@@ -1,6 +1,10 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.78 (build hours in the feed):
+ *   - _meta.build_hours tells the app when builds run, so it can show the next
+ *     update and look for it then. buildHoursForFeed_ (Schedule.js).
+ *
  * CHANGES IN v2.77 (change log Doc):
  *   - PublicDocs.js: v2.76 updated the guide but not the change log, most likely
  *     because that Doc ends in a bullet. /exec?docs=sync now says what failed.
@@ -475,7 +479,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.77';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.78';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1608,6 +1612,7 @@ function buildBayShowsRun_() {
   const feedObj = {
     _meta: {
       built_at:         new Date().toISOString(),
+      build_hours:      buildHoursForFeed_(),
       event_count:      future.length,
       rl_raw:           rlRaw.length,
       hz_raw:           hzRaw.length,

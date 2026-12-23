@@ -55,6 +55,11 @@ function parseBuildHours_(spec) {
   return out.length ? out : BUILD_HOURS_DEFAULT.slice();
 }
 
+// For the app's "next update": Pacific hours, or [] when set by hand ("off").
+function buildHoursForFeed_() {
+  return parseBuildHours_(PropertiesService.getScriptProperties().getProperty(BUILD_HOURS_PROP)) || [];
+}
+
 // True when the run was started by a trigger (Apps Script passes an event
 // object with triggerUid), not from the editor.
 function isTriggeredRun_(e) {
