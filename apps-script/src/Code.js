@@ -5,6 +5,14 @@
  *   - PublicDocs.js copies docs/USER_GUIDE.md and docs/CHANGELOG.md from main into
  *     two link-shared Google Docs, after each build and on /exec?docs=sync.
  *
+ * CHANGES IN v2.75 (Apple Music: wait out a 429 instead of stopping):
+ *   - The Worker route (v2.66) got "429 from iTunes Search (rate limit) via
+ *     Worker": Cloudflare's shared servers hit Apple's limit too, and only 13
+ *     links landed in two days. A 429 now waits (Retry-After up to 60 s, else
+ *     20 s then 40 s) and the run goes on; the third refusal stops it. Waits
+ *     come out of the backfill's 330 s cap, so trigger runtime per run doesn't
+ *     grow past it. 403 still stops at once.
+ *
  * CHANGES IN v2.74 (a bare "band" is not an act):
  *   - Yoshi's "DJ Quik with band" listed "Band" as an act, which was looked up as
  *     The Band (links, genre, similar artists). Yoshi's billings drop it, and a
