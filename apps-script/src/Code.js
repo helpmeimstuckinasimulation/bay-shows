@@ -1,6 +1,11 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.81 (venue default genre):
+ *   - A show whose genre is only its venue's default carries gv:1, and every
+ *     show carries that default as vg (sent once per venue in feed v2). The
+ *     venue page shows it by the venue's name instead of on each such show.
+ *
  * CHANGES IN v2.80 (artist page subgenres):
  *   - artistLinks `gs` now carries each act's own subgenres (artistOwnSubgenres_),
  *     not only hand-set ones. The artist page showed its first show's, so an
@@ -490,7 +495,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.80';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.81';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1391,12 +1396,12 @@ function applyUserChanges(appEvents, edits, cancels) {
     if (edits[id]) {
       var f = edits[id].fields;
       if (f.d)   ev.d      = f.d;
-      if (f.v)   ev.v      = f.v;
+      if (f.v && f.v !== ev.v) { ev.v = f.v; delete ev.vg; }   // the old venue's default
       if (f.a)   ev.a      = f.a.split(/\s*,\s*/).map(function(s) { return s.trim(); }).filter(Boolean);
       if (f.t)   ev.t      = f.t;
       if (f.tStart) ev.t_show = f.tStart;
       if (f.tEnd)   ev.te  = f.tEnd;
-      if (f.g)   ev.g      = [f.g];
+      if (f.g)   { ev.g    = [f.g]; delete ev.gv; }
       if (f.p)   ev.p      = f.p;
       if (f.age) ev.age    = f.age;
       if (f.lk)  ev.lk     = f.lk;
@@ -2136,7 +2141,8 @@ var finalPrice = priceRef.value || price;
     var hcTags=splitHardcoreTags_(dedupedTags,isHz||!!ev._hzTags,billGenresFromArtists_(artists,mbCache||{},overrides||{},hcTx,null),hcTx);
     dedupedTags.splice.apply(dedupedTags,[0,dedupedTags.length].concat(hcTags));
   }
-  var rawG=inferGenres(dedupedTags,venue,artists,mbCache||{},venueRegistry||{},overrides||{},taxonomy||SG2G);
+  var gInfo={};
+  var rawG=inferGenres(dedupedTags,venue,artists,mbCache||{},venueRegistry||{},overrides||{},taxonomy||SG2G,gInfo);
   var finalG=currentGenreNames_(rawG);
   // v2.54: subgenre from the act that gave the show its genre, not any act.
   var mbSubgenre=null;
@@ -2161,6 +2167,10 @@ var finalPrice = priceRef.value || price;
   if(et==='sports')finalG=rawG;
 
   var out={id:id,d:date,v:venue,c:city,r: (lookupVenueMeta(venue, venueRegistry).region) || cityToRegion(city),p:finalPrice,t:time,t_show:t_show,te:timeEnd,age:age,et:et,so:ticketRawSoldOut_(ev),pit:false,a:artists.length?artists:[''],g:finalG,s:source,sg:finalSg,lk:flatLk,ln:ln,pr:pr,links:Object.keys(links).length?links:undefined,n:[],da:mentry.da||null,dm:mentry.dm||null,fs:mentry.fs||undefined,aka:ev._aka&&ev._aka.length?ev._aka.slice():undefined,rec:!!ev._recurring,dj:!!(ev._ebIsDJ),community:isCommunity||false,submittedBy:isCommunity?(ev._submittedBy||''):undefined,_pending:isCommunity?(ev._pending||false):undefined,maps_url: ev.maps_url || '',...withSourceVenueLoc_(lookupVenueMeta(venue,venueRegistry),ev._venueLoc)};
+  // v2.81: vg = the venue's default genre; gv = this show's genre is only that.
+  var vDef=venueDefaultGenre_(venue,venueRegistry||{},overrides||{});
+  if(vDef)out.vg=currentGenreNames_([vDef])[0];
+  if(gInfo.fromVenue)out.gv=1;
   return ev._communityType?setUserEventType_(out,ev._communityType):out;}
 
 // ─── MB-derived subgenre ──────────────────────────────────────────────────────
@@ -2212,7 +2222,15 @@ function buildArtistLinksMap(mbCache,events,overrides,taxonomy){
 // first, see billGenresFromArtists_) > name keywords > overrides Venues tab >
 // venue registry genre. Tags match whole words (tagToBucket_), no substrings.
 // Name keywords moved below the lookup: "DJ " -> House beat DJ Shadow's tags.
-function inferGenres(tags,venue,artists,mbCache,venueRegistry,overrides,taxonomy){
+// v2.81: a venue's own genre (overrides Venues tab, then the registry), or null.
+function venueDefaultGenre_(venue,venueRegistry,overrides){
+  if(overrides&&overrides.venues){var vl=(venue||'').toLowerCase().trim();var vov=overrides.venues[vl];if(!vov){var ovKeys=Object.keys(overrides.venues);for(var oi=0;oi<ovKeys.length;oi++){if(vl.indexOf(ovKeys[oi])!==-1){vov=overrides.venues[ovKeys[oi]];break;}}}if(vov&&vov.genre)return vov.genre;}
+  if(venue&&venueRegistry&&typeof venueRegistryMatch_==='function'){var vh=venueRegistryMatch_(venue,venueRegistry);if(vh&&vh.entry&&vh.entry.genre)return vh.entry.genre;}
+  return null;
+}
+
+// `info` (optional): info.fromVenue is set when only the venue gave the genre.
+function inferGenres(tags,venue,artists,mbCache,venueRegistry,overrides,taxonomy,info){
   const buckets={};var tx=taxonomy||SG2G;
   if(overrides&&overrides.artists&&artists&&artists.length){artists.forEach(function(artist){if(!artist)return;var ov=overrides.artists[artistCacheKey(artist)];if(!ov)return;if(ov.genre){buckets[ov.genre]=true;return;}if(ov.tags&&ov.tags.length){var g=tagsToGenreWithTaxonomy(ov.tags.map(function(t){return{name:t,count:1};}),tx);if(g)buckets[g]=true;}});}
   if(Object.keys(buckets).length)return Object.keys(buckets);
@@ -2227,9 +2245,10 @@ function inferGenres(tags,venue,artists,mbCache,venueRegistry,overrides,taxonomy
   var allDjActs=billIsAllDjs_(artists);
   if(artists&&artists.length){artists.forEach(function(artist){if(!artist)return;if(!allDjActs&&isDjActName_(artist))return;const kg=classifyByArtistName(artist);if(kg)buckets[kg]=true;});}
   if(Object.keys(buckets).length)return Object.keys(buckets);
-  if(overrides&&overrides.venues){var vl=(venue||'').toLowerCase().trim();var vov=overrides.venues[vl];if(!vov){var ovKeys=Object.keys(overrides.venues);for(var oi=0;oi<ovKeys.length;oi++){if(vl.indexOf(ovKeys[oi])!==-1){vov=overrides.venues[ovKeys[oi]];break;}}}if(vov&&vov.genre)return[vov.genre];}
-  if(venue&&venueRegistry&&typeof venueRegistryMatch_==='function'){var vh=venueRegistryMatch_(venue,venueRegistry);if(vh&&vh.entry&&vh.entry.genre)return[vh.entry.genre];}
-  return[];
+  var def=venueDefaultGenre_(venue,venueRegistry,overrides);
+  if(!def)return[];
+  if(info)info.fromVenue=true;
+  return[def];
 }
 
 function splitGenreTags(titleStr){const m=titleStr.match(/\)([^)]+)$/);if(!m)return[];return m[1].split(',').map(function(s){return s.trim();}).filter(Boolean);}
