@@ -58,6 +58,8 @@ function writePublicDoc_(id, blocks) {
   // A new paragraph can take on the one before it (a bold or linked ending).
   var plain = {};
   [A.BOLD, A.LINK_URL, A.UNDERLINE, A.FOREGROUND_COLOR].forEach(function(k) { plain[k] = null; });
+  // clear() can refuse a Doc that ends in a bullet, as the change log does.
+  body.appendParagraph('');
   body.clear();
   blocks.forEach(function(b) {
     var el = b.type === 'li' ? body.appendListItem(b.text).setGlyphType(DocumentApp.GlyphType.BULLET) : body.appendParagraph(b.text);
@@ -92,7 +94,7 @@ function syncPublicDocs_() {
           done = sha;
           Logger.log('publicDocs: updated ' + d.file);
         }
-      } catch (e) { Logger.log('publicDocs: ' + d.file + ' not updated: ' + e); out.failed = true; }
+      } catch (e) { Logger.log('publicDocs: ' + d.file + ' not updated: ' + e); out.failed = String(e).slice(0, 200); }
       out[d.file] = done || null;
     });
   } finally { lock.releaseLock(); }
