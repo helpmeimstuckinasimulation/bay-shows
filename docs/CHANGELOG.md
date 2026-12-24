@@ -4,7 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 23, 2026
 
-- **19.85** The ⋯ menu on a show no longer has a Cancel button; tap outside the menu to close it.
+- **19.85** Venue pages follow your Not following and hidden choices, as the main list does: shows you hid are left out, shows with only Not following artists are grayed or hidden, and on mixed bills those artists are crossed out. The ⋯ menu on a show no longer has a Cancel button; tap outside the menu to close it.
 - **19.84** Filters apply when you tap outside them, so Save and Cancel are gone. Tapping outside an artist or venue page goes back one page instead of closing everything. Venue pages can show only live shows, club nights or other events. The version menu's Close button is gone; tap outside it.
 - **19.83** Behind the scenes: correcting an artist's genre can also support that genre on MusicBrainz.
 - **19.82** Behind the scenes: correcting an artist's genre takes one step instead of two, with more specific genres to choose from.
