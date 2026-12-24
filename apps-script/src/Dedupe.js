@@ -25,6 +25,7 @@ var DEDUPE_VENUE_ALIASES = {
   'levisstadiumsantaclara': 'levisstadium',
   'greatamercanmusichall':  'greatamericanmusichall',   // The List typo
   'shedaatpier48':          'pier48',
+  'shorelineamphitheatremountainview': 'shorelineamphitheatre',   // The List, with the city
 };
 
 // Name parts that say what kind of night it is, not who plays.

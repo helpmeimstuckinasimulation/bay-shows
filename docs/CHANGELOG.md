@@ -8,6 +8,7 @@ What changed in each version, newest first. How everything works: see the [user 
 - **19.87** Shows without a ticket link now have a "venue" link that opens the venue's website.
 - **Listings** Shows at The Fillmore, The Independent and Napa's Uptown Theater now get ticket links, and shows there that only the ticket seller lists are added.
 - **Listings** Shows at Ticketmaster venues now appear up to a year ahead with ticket links, instead of six months. That fills in summer shows at Berkeley's Greek Theatre.
+- **Listings** Two Shoreline shows no longer appear twice, and movie nights at Napa's Uptown Theater show the movie's name and are listed with other events instead of concerts.
 
 ## December 23, 2026
 
