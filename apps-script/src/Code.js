@@ -1,6 +1,18 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.85 (missing Eventim links):
+ *   - HopMonk Sebastopol, HopMonk Novato and Felton Music Hall added to
+ *     EVENTIM_VENUES. The List writes both HopMonks as "Hopmonk" with a town, so
+ *     they were one venue at the Novato address; they are now two (venueInTown_
+ *     in VenueNames.js). Ids and first-seen stamps don't move.
+ *   - More Eventim names match The List's: "The F16s" / "F16S", "Gibby Haynes:
+ *     Butthole Surfer Mania" / "Gibby Haynes", "Act (note)" / "Act", and
+ *     one-letter typos in long names (Dedupe.js).
+ *   - Eventim comedy, theater and other non-music shows still aren't listed, but
+ *     one that The List has gets its ticket link (_linkOnly).
+ *   - Multi-day passes are merged after single nights, as for Ticketmaster.
+ *
  * CHANGES IN v2.84 (cleanup after v2.83):
  *   - The List's "Shoreline Amphitheater Mountain View" matches Ticketmaster's
  *     Shoreline listing (DEDUPE_VENUE_ALIASES), so those shows aren't doubled.
@@ -516,7 +528,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.84';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.85';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -700,6 +712,17 @@ const EVENTIM_VENUES = [
   { search_term: 'Mystic Theatre Petaluma', venue_name: 'Mystic Theatre',
     city: 'Petaluma', maps: 'https://maps.google.com/?q=23+Petaluma+Blvd+N+Petaluma+CA+94952',
     source: 'mystictheatre' },
+  // v2.85. match: Eventim's own venue name. tidy: drop notes from the titles
+  // ("Willy Porter | Sunday Matinee Series"); eventimTidyTitle_.
+  { search_term: 'HopMonk Sebastopol', match: 'HopMonk Sebastopol', venue_name: 'HopMonk Tavern Sebastopol',
+    city: 'Sebastopol', maps: 'https://maps.google.com/?q=230+Petaluma+Ave+Sebastopol+CA+95472',
+    source: 'hopmonksebastopol', tidy: true },
+  { search_term: 'HopMonk Tavern Novato', match: 'HopMonk Tavern Novato', venue_name: 'HopMonk Tavern Novato',
+    city: 'Novato', maps: 'https://maps.google.com/?q=224+Vintage+Way+Novato+CA+94945',
+    source: 'hopmonknovato', tidy: true },
+  { search_term: 'Felton Music Hall', match: 'Felton Music Hall', venue_name: 'Felton Music Hall',
+    city: 'Felton', maps: 'https://maps.google.com/?q=6275+Hwy+9+Felton+CA+95018',
+    source: 'feltonmusichall', tidy: true },
 ];
 const EVENTIM_GENRE_MAP = {
   'Alternative':'alternative','Bluegrass':'bluegrass','Blues':'blues',
@@ -711,6 +734,7 @@ const EVENTIM_GENRE_MAP = {
   'Punk':'punk','R&B':'r&b','Reggae':'reggae','Rock':'rock',
   'Singer/Songwriter':'singer-songwriter','Soul':'soul','Tribute Act':'rock',
 };
+// Not listed on their own; v2.85: they can still give The List's show its link.
 const EVENTIM_SKIP_CATEGORIES = {
   'Arts and Theater':true,'Comedy':true,'Lifestyle':true,'Miscellaneous':true,
 };
@@ -1835,6 +1859,9 @@ function mergeEvents(rlRaw,hzRaw,today,meta,allVenueRaw,communityRaw,fsStamp){
     var rlSame=rlIndex[ev.date+'|'+venueSlug(ev.venue)];
     var twin=dedupeFind(rlNorm,ev);
     if(twin){absorb(twin,ev,!rlSame&&!hzIndex[key]&&!venueIndex[key]);return;}
+    if(ev._linkOnly)return;   // v2.85: only there to give a listed show its link
+    // v2.85: "Hopmonk" + town has another slug than the venue's own source.
+    if(!rlSame&&venueInTown_(ev.venue,ev._city))rlSame=(rlNorm[ev.date+'|'+dedupeInfo(ev).vk]||[])[0];
     if(rlSame){stats.rlWholeVenue++;return;}   // pre-v2.36 rule, unchanged: The List lists this venue tonight
     var h=hzIndex[key],isNew=false;
     if(!h){h=dedupeFind(hzNorm,ev);isNew=!!h;}
@@ -2119,10 +2146,13 @@ function normalizeEventTime(t) {
 //     (ticket > resale > venue > promoter).
 function classifyEvent(ev,meta,mbCache,venueRegistry,overrides,taxonomy){
 const isHz=!!ev._parsed,isCommunity=ev._source==='community';
-const parsed=isHz?ev._parsed:null,date=ev.date,venue=isHz?parsed.venue:(ev.venue||'');
-const city = isHz ? parsed.city
+const parsed=isHz?ev._parsed:null,date=ev.date,srcVenue=isHz?parsed.venue:(ev.venue||'');
+const srcCity = isHz ? parsed.city
          : (isCommunity ? '' 
             : (ev._city || extractCity(ev.maps_url || '', ev.venue || '')));
+// v2.85: "Hopmonk" in Sebastopol and in Novato are two venues. Ids and meta keys
+// below stay on the source's name.
+const inTown=venueInTown_(srcVenue,srcCity),venue=inTown?inTown.name:srcVenue,city=inTown?inTown.city:srcCity;
 const price=isHz?parseHzPrice(ev.area||ev.venue||''):(isCommunity?(ev.meta?ev.meta.match(/Price:\s*([^.]+)/)?.[1]||'':''):parseRlPrice(ev.meta||''));
 const age=isHz?parseHzAge(ev.area||ev.venue||''):(isCommunity?(ev.meta?ev.meta.match(/(\d+\+|all ages)/i)?.[1]||'':''):parseRlAge(ev.meta||''));
 const rlTimes=(isHz||isCommunity)?null:parseRlTimes(ev.meta||'');
@@ -2159,8 +2189,8 @@ var finalPrice = priceRef.value || price;
   const dedupedTags=rawTags.filter(function(t){const k=t.toLowerCase().trim();if(!k||seenTags[k])return false;seenTags[k]=true;return true;});
  
   const source=isHz?'19hz':(ev._source||ev._listOrigin||'riotlist');
-  const id=ev._communityId||ev._id||eventId(source,date,venue,'',false);
-  const mkey=isHz?metaKey('hz',ev):(isCommunity?('comm|'+date+'|'+venueSlug(venue)):metaKey('rl',ev));
+  const id=ev._communityId||ev._id||eventId(source,date,srcVenue,'',false);
+  const mkey=isHz?metaKey('hz',ev):(isCommunity?('comm|'+date+'|'+venueSlug(srcVenue)):metaKey('rl',ev));
   const mentry=(meta&&meta.events&&meta.events[mkey])||{};
   if(ev._tmSg&&dedupedTags.indexOf(ev._tmSg)===-1)dedupedTags.push(ev._tmSg);
   if(ev._ebIsDJ&&!dedupedTags.length)dedupedTags.push('club');
@@ -2817,6 +2847,9 @@ function fetchEventim() {
   // Pass 2: search_term venue queries
   var venueEvents = fetchEventimByVenue();
   allEvents = allEvents.concat(venueEvents);
+  // v2.85: passes last, so a night's own link wins (same as fetchTicketmaster).
+  allEvents = allEvents.filter(function(ev) { return !ev._package; })
+    .concat(allEvents.filter(function(ev) { return ev._package; }));
 
   Logger.log('fetchEventim: ' + allEvents.length + ' total events (' + venueEvents.length + ' from venue queries)');
   return allEvents;
@@ -2852,7 +2885,8 @@ function fetchEventimByVenue() {
                        product.typeAttributes.liveEntertainment &&
                        product.typeAttributes.liveEntertainment.location) || {};
             var resultVenue = (loc.name || '').toLowerCase();
-            var expectedVenue = venueConfig.venue_name.toLowerCase();
+            var expectedVenue = (venueConfig.match || venueConfig.venue_name).toLowerCase();
+            if (!resultVenue) return;
             if (resultVenue.indexOf(expectedVenue) === -1 &&
                 expectedVenue.indexOf(resultVenue) === -1) return;
             // Skip if date is past
@@ -2876,16 +2910,28 @@ function fetchEventimByVenue() {
   return allEvents;
 }
 
+// v2.85: "Steve Poltz - SOLD OUT!" -> "Steve Poltz"; "Willy Porter | Sunday
+// Matinee Series" -> "Willy Porter"; "Mike Love Live at Felton Music Hall" ->
+// "Mike Love". Only notes are dropped: any other "A | B" is left as it is.
+var EVENTIM_NOTE_RE_ = /\b(?:series|seated|venue|tribute|night \d+|new year'?s|birthday|b-day|peacetown)\b/i;
+function eventimTidyTitle_(name, venueConfig) {
+  var parts = name.split(/\s*\|\s*/).map(function(p) { return p.trim(); }).filter(Boolean);
+  var s = parts.filter(function(p, i) { return i === 0 || !EVENTIM_NOTE_RE_.test(p); }).join(' | ');
+  s = s.replace(/\s+-\s+(?:sold out|new year'?s eve|sunday matinee series)\b!*\s*$/i, '');
+  var at = s.toLowerCase().indexOf(' at ' + venueConfig.venue_name.toLowerCase());
+  if (at > 0) s = s.substring(0, at).replace(/\s+live$/i, '');
+  return s.trim() || name;
+}
+
 function eventimParseEvent(product, productGroup, venueOverride) {
   if (!product || !productGroup) return null;
   var topCat = productGroup.categories && productGroup.categories[0]
     ? productGroup.categories[0].name : '';
-  if (EVENTIM_SKIP_CATEGORIES[topCat]) return null;
   var subCat = '';
   if (productGroup.categories && productGroup.categories.length > 1) {
     subCat = productGroup.categories[1].name || '';
   }
-  if (subCat === 'Other Content') return null;
+  var linkOnly = !!EVENTIM_SKIP_CATEGORIES[topCat] || subCat === 'Other Content';
   var liveAttr = (product.typeAttributes && product.typeAttributes.liveEntertainment) || {};
   var startStr = liveAttr.startDate || product.startDate || productGroup.startDate;
   if (!startStr) return null;
@@ -2927,13 +2973,18 @@ function eventimParseEvent(product, productGroup, venueOverride) {
 
   var rawName = (product.name || productGroup.name || '').trim();
   if (!rawName) return null;
-  var bands = rawName.split(/,\s*|\s+(?:&|and|\+|w\/|feat\.?|ft\.?|with|vs\.?)\s+/i)
+  var titleSoldOut = /\bsold out\b/i.test(rawName);
+  if (venueOverride && venueOverride.tidy) rawName = eventimTidyTitle_(rawName, venueOverride);
+  // tidy venues: "Big Brother and the Holding Company" is one act.
+  var bands = rawName.split(venueOverride && venueOverride.tidy
+      ? /,\s*|\s+(?:(?:&|and)(?!\s+the\b)|\+|w\/|feat\.?|ft\.?|with|vs\.?)\s+/i
+      : /,\s*|\s+(?:&|and|\+|w\/|feat\.?|ft\.?|with|vs\.?)\s+/i)
     .map(function(b) { return b.trim(); })
     .filter(function(b) { return b.length > 1; });
   if (!bands.length) bands = [rawName];
 
   var status = (product.status || productGroup.status || '').toLowerCase();
-  var soldOut = status === 'soldout' || status === 'sold-out' || status === 'sold out';
+  var soldOut = status === 'soldout' || status === 'sold-out' || status === 'sold out' || titleSoldOut;
   var ticketUrl = product.link || productGroup.link || '';
   var sgTag = EVENTIM_GENRE_MAP[subCat] || null;
   var source = venueOverride ? venueOverride.source : 'eventim';
@@ -2945,6 +2996,8 @@ function eventimParseEvent(product, productGroup, venueOverride) {
     _source: source,
   };
   if (sgTag) out._tmSg = sgTag;
+  if (linkOnly) out._linkOnly = true;
+  if (tmIsPackage_(rawName)) out._package = true;
   return out;
 }
 

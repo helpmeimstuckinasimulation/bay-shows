@@ -18,6 +18,8 @@ var NON_MUSIC_TITLE_RES_ = [
   // [type, regex]
   ['film',  /\b(?:16|35|70)\s?mm\b/i],
   ['film',  /^movie night\s*:/i],   // v2.84: Uptown Theater Napa
+  ['dance', /\bline danc(?:e|ing)\b/i],   // v2.85: HopMonk
+  ['other', /^open mic\b/i],
   ['dance', /\bnutcracker\b|\bballet\b/i],
   ['other', /\bon ice\b|\bwrestling\b|\bdrag race\b|\bmagic of lights\b|\bcirque du soleil\b|\byoga\b|\bpodcast\b|\bin conversation\b/i],
 ];
