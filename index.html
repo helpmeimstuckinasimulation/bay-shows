@@ -168,7 +168,15 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.84
+// BAY SHOWS PWA  v19.85
+//
+// Changes vs v19.84 (Darin): the ⋯ / long-press menu on shows has no Cancel; tap
+//   outside it (or press Escape) to close.
+//   - Venue pages treat hidden shows and Not following artists as the list does:
+//     hidden shows are left out, all-Not-following bills are greyed or left out
+//     (prefs.mutedMode), mixed bills strike the name, "Show hidden & muted" brings
+//     them back with undo. Not following the venue itself is ignored on its own
+//     page. venueVisible / venuePageMatch (VENUETAB block).
 //
 // Changes vs v19.83 (Darin): fewer buttons, and pages step back one at a time.
 //   - Filters has no Save / Cancel: closing it applies what changed
@@ -680,7 +688,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.84';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.85';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -3142,6 +3150,22 @@ function venueTabs(events, chosen, page, showDJ, otherTypes) {
     events: tab === 'events' ? events : events.filter(e => eventOnPage(e, tab, false, otherTypes)),
   };
 }
+
+// A show's follow match as a venue page uses it. Not following the venue itself
+// doesn't count there: you opened its page, and it would empty it.
+function venuePageMatch(fm) {
+  if (!fm) return null;
+  return { ...fm, mv: false, muted: !fm.followed && fm.ma.length > 0 && fm.ma.every(Boolean) };
+}
+// The shows a venue page lists: hidden and Not following as in the main list.
+function venueVisible(events, hidden, fmOf, showHidden, mutedMode) {
+  if (showHidden) return events;
+  return events.filter(e => {
+    if (hidden && hidden[e.id]) return false;
+    const fm = mutedMode === 'hide' ? venuePageMatch(fmOf(e)) : null;
+    return !(fm && fm.muted);
+  });
+}
 // VENUETAB_END
 
 // EVENT_TYPE_BEGIN (tested by apps-script/test/event-type-pick.test.js)
@@ -4047,6 +4071,7 @@ const ANIM_STYLE = `
   .card-dim > :not(.dim-keep) { opacity: 0.4; }
   .filter-scroll::-webkit-scrollbar { display: none; }
   ::placeholder { color: var(--text3); }
+  .sheet-rows > :last-child { border-bottom: none !important; }
   .more-panel { animation: slideDown 0.15s ease; }
   .hdr-row button:active { opacity: 0.7; }
   @media (max-width: 599px) {
@@ -4288,6 +4313,13 @@ function CardMore({ event, opener, hasTicket, onToggleTicket, onHide, onEdit, is
   const [note, setNote] = useState('');
   if (opener) opener.current = () => { setNote(''); setSheet(true); try { navigator.vibrate && navigator.vibrate(10); } catch (_) {} };
   const close = () => { setSheet(false); setNote(''); };
+  // Capture + stop: on an artist or venue page, Escape closes this menu, not the page.
+  useEffect(() => {
+    if (!sheet) return undefined;
+    const esc = ev => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } };
+    document.addEventListener('keydown', esc, true);
+    return () => document.removeEventListener('keydown', esc, true);
+  }, [sheet]);
   const tm = eventTimings(event);
   const item = { display: 'block', width: '100%', textAlign: 'left', padding: '14px 12px', fontSize: '14px', color: 'var(--text)', borderBottom: '1px solid var(--border2)', textDecoration: 'none', cursor: 'pointer' };
   const act = fn => ev => { ev.stopPropagation(); fn(); close(); };
@@ -4303,7 +4335,7 @@ function CardMore({ event, opener, hasTicket, onToggleTicket, onHide, onEdit, is
         style: { position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.45)' },
         onClick: ev => { ev.stopPropagation(); close(); },
       },
-        React.createElement("div", { style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
+        React.createElement("div", { className: 'sheet-rows', role: 'dialog', 'aria-label': 'Show actions', style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
           React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)', padding: '8px 12px', letterSpacing: '0.04em' } }, calTitle(event)),
           event.maps_url && React.createElement("a", { href: event.maps_url, target: '_blank', rel: 'noopener', style: item, onClick: ev => { ev.stopPropagation(); close(); } }, "📍  Map"),
           React.createElement("a", {
@@ -4323,8 +4355,7 @@ function CardMore({ event, opener, hasTicket, onToggleTicket, onHide, onEdit, is
           onToggleTicket && React.createElement("button", { style: item, onClick: act(() => onToggleTicket(event.id)) }, hasTicket ? "🎫  I have tickets ✓ (tap to clear)" : "🎟  I have tickets"),
           onHide && React.createElement("button", { style: item, onClick: act(() => onHide(event.id)) }, "✕  Hide this show"),
           onEdit && React.createElement("button", { style: item, onClick: act(() => onEdit(event)) }, "✎  Edit this show"),
-          onToggleDJ && djToggle && React.createElement("button", { style: item, onClick: act(() => onToggleDJ(event.id, djToggle)) }, djToggle === 'live' ? "Mark as a live show" : "Mark as a DJ / club night"),
-          React.createElement("button", { style: { ...item, color: 'var(--text3)', borderBottom: 'none' }, onClick: ev => { ev.stopPropagation(); close(); } }, "Cancel")
+          onToggleDJ && djToggle && React.createElement("button", { style: item, onClick: act(() => onToggleDJ(event.id, djToggle)) }, djToggle === 'live' ? "Mark as a live show" : "Mark as a DJ / club night")
         )
       ),
       document.body
@@ -4434,6 +4465,20 @@ function EtBadge({ et }) {
   }, def.label);
 }
 
+// Why a show is greyed (hidden, or Not following), with undo. On cards and venue pages.
+function DimNote({ event, fm, isHidden, onUnhide, onUnmute }) {
+  const muted = !!(fm && fm.muted);
+  // Undo for a muted show: the venue's Not following if that's what mutes it,
+  // and the artists' if every act is muted (a partial bill's mutes stay).
+  const unmuteKeys = muted ? fm.mk.filter(k => (k[0] === 'v' ? fm.mv : fm.ma.length > 0 && fm.ma.every(Boolean))) : [];
+  return React.createElement("div", { className: 'dim-keep', style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', fontSize: '9px', color: 'var(--text2)', letterSpacing: '0.05em' }, onClick: e => e.stopPropagation() },
+    isHidden && React.createElement("span", null, "✕ HIDDEN"),
+    isHidden && onUnhide && React.createElement("button", { style: { ...S.actionBtn, fontSize: '9px', padding: '1px 6px' }, onClick: () => onUnhide(event.id) }, "unhide"),
+    muted && React.createElement("span", null, fm.mv ? 'NOT FOLLOWING VENUE' : fm.ma.length > 1 ? 'NOT FOLLOWING ARTISTS' : 'NOT FOLLOWING ARTIST'),
+    muted && onUnmute && React.createElement("button", { style: { ...S.actionBtn, fontSize: '9px', padding: '1px 6px' }, title: 'Clear Not following for ' + unmuteKeys.map(k => k.slice(2)).join(', '), onClick: () => onUnmute(unmuteKeys) }, "follow again")
+  );
+}
+
 // ── EventCard ─────────────────────────────────────────────────────
 function EventCard({ event, fm, pick, showHidden, onUnhide, onUnmute, tags, tickets, hidden, djOverrides, tagIndex, newSince, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit, driveUser, showEtBadge }) {
   const moreRef = useRef(null);
@@ -4448,9 +4493,6 @@ function EventCard({ event, fm, pick, showHidden, onUnhide, onUnmute, tags, tick
 
   if (isHidden && !showHidden) return null;
   const dimmed = muted || !!isHidden;
-  // Undo for a muted show: the venue's Not following if that's what mutes it,
-  // and the artists' if every act is muted (a partial bill's mutes stay).
-  const unmuteKeys = muted ? fm.mk.filter(k => (k[0] === 'v' ? fm.mv : fm.ma.length > 0 && fm.ma.every(Boolean))) : [];
   if (event._cancelled) return React.createElement(CancelledCard, { event });
 
   const artists = artistArray(event.a);
@@ -4491,12 +4533,7 @@ function EventCard({ event, fm, pick, showHidden, onUnhide, onUnmute, tags, tick
              ...(COARSE_POINTER ? { WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' } : null),
              ...(newEvent && !dimmed ? { boxShadow: 'inset 3px 0 0 var(--accent)', background: 'linear-gradient(90deg, var(--new-tint), transparent 45%)' } : null) },
   },
-    dimmed && React.createElement("div", { className: 'dim-keep', style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', fontSize: '9px', color: 'var(--text2)', letterSpacing: '0.05em' }, onClick: e => e.stopPropagation() },
-      isHidden && React.createElement("span", null, "✕ HIDDEN"),
-      isHidden && onUnhide && React.createElement("button", { style: { ...S.actionBtn, fontSize: '9px', padding: '1px 6px' }, onClick: () => onUnhide(event.id) }, "unhide"),
-      muted && React.createElement("span", null, fm.mv ? 'NOT FOLLOWING VENUE' : fm.ma.length > 1 ? 'NOT FOLLOWING ARTISTS' : 'NOT FOLLOWING ARTIST'),
-      muted && onUnmute && React.createElement("button", { style: { ...S.actionBtn, fontSize: '9px', padding: '1px 6px' }, title: 'Clear Not following for ' + unmuteKeys.map(k => k.slice(2)).join(', '), onClick: () => onUnmute(unmuteKeys) }, "follow again")
-    ),
+    dimmed && React.createElement(DimNote, { event, fm, isHidden, onUnhide, onUnmute }),
     React.createElement("div", { style: { display: 'flex', alignItems: 'flex-start', gap: '8px' } },
       React.createElement("div", { style: { ...S.artistName, flex: 1, display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px', rowGap: '3px' } },
         artists.length === 0
@@ -5761,11 +5798,12 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
 }
 
 // ── Venue Panel ───────────────────────────────────────────────────
-function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onArtistClick, onBack, onClose, tab, onSetTab, activePage, showDJ }) {
+function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onArtistClick, onBack, onClose, tab, onSetTab, activePage, showDJ, hidden, fmOf, showHidden, mutedMode, onUnhide, onUnmute }) {
   const venueEvents = events.filter(e => e.v === venueName).sort((a, b) => a.d < b.d ? -1 : 1);
   const sample = venueEvents[0] || {};
   const venueGenre = venueGenreBadge(venueEvents);
-  const shown = venueTabs(venueEvents, tab, activePage, showDJ, OTHER_ET_TYPES);
+  const visible = venueVisible(venueEvents, hidden, fmOf, showHidden, mutedMode);
+  const shown = venueTabs(visible, tab, activePage, showDJ, OTHER_ET_TYPES);
 
   useEffect(() => {
     const h = e => { if (e.key === 'Escape') onClose(); };
@@ -5828,11 +5866,16 @@ function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSet
         }, `${{ events: 'All', shows: 'Live', club: 'Club', other: 'Other' }[c.id]} ${c.n}`))),
       React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', letterSpacing: '0.1em', marginBottom: '8px' } },
         `UPCOMING ${{ events: 'SHOWS', shows: 'LIVE SHOWS', club: 'CLUB NIGHTS', other: 'OTHER EVENTS' }[shown.choices.length ? shown.tab : 'events']} (${shown.events.length})`),
+      venueEvents.length > 0 && visible.length === 0 && React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)', lineHeight: 1.6 } },
+        'Every show here is one you hid or only has artists you set to Not following. To see them, turn on "Show hidden & muted" in Filters.'),
       shown.events.map(e => {
+        const fm = venuePageMatch(fmOf(e)), isHidden = !!(hidden && hidden[e.id]);
+        const muted = !!(fm && fm.muted), dimmed = muted || isHidden;
         const tagged = isTagged(e, tags, tagIndex);
         const hasTicket = tickets && tickets[e.id];
         const artists = artistArray(e.a);
-        return React.createElement("div", { key: e.id, style: { borderTop: '1px solid var(--border2)', padding: '7px 0', fontSize: '11px', color: 'var(--text2)' } },
+        return React.createElement("div", { key: e.id, className: dimmed ? 'card-dim' : undefined, style: { borderTop: '1px solid var(--border2)', padding: '7px 0', fontSize: '11px', color: 'var(--text2)' } },
+          dimmed && React.createElement(DimNote, { event: e, fm, isHidden, onUnhide, onUnmute }),
           React.createElement("div", { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px', flexWrap: 'wrap', marginBottom: '2px' }, onClick: ev => ev.stopPropagation() },
             React.createElement("div", { style: { color: 'var(--text)', fontWeight: 500, flex: '1 1 auto' } },
               dateLabel(e.d),
@@ -5857,8 +5900,11 @@ function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSet
               : artists.map((artist, ai) =>
                   React.createElement(React.Fragment, { key: ai },
                     ai > 0 && React.createElement("span", { style: { color: 'var(--text3)' } }, ' · '),
+                    fm && fm.fa[ai] && React.createElement("span", { style: { color: 'var(--accent)', fontSize: '10px' }, title: 'Following' }, '♥'),
                     React.createElement("span", {
-                      style: { color: 'var(--blue)', cursor: 'pointer', borderBottom: '1px dotted var(--blue)44' },
+                      style: { color: 'var(--blue)', cursor: 'pointer', borderBottom: '1px dotted var(--blue)44',
+                               ...(fm && fm.ma[ai] && !muted ? { color: 'var(--text3)', textDecoration: 'line-through' } : null) },
+                      title: fm && fm.ma[ai] ? 'Not following' : undefined,
                       onClick: (ev) => { ev.stopPropagation(); onArtistClick && onArtistClick(artist, e); }
                     }, artist)
                   )
@@ -8677,6 +8723,7 @@ function App() {
       venueName: venuePanel, events: allEvents,
       tab: venueTabPicks[venuePanel] || '', onSetTab: t => setVenueTabPicks(m => ({ ...m, [venuePanel]: t })),
       activePage, showDJ: prefs.showDJ,
+      hidden, fmOf, showHidden: !!effectivePrefs.showHidden, mutedMode: effectivePrefs.mutedMode, onUnhide: unhideEvent, onUnmute: clearFollows,
       tags, tagIndex, tickets, follows, onSetFollow: changeFollow,
       onToggleTag: toggleTag, onToggleTicket: toggleTicket, onHide: hideEvent,
       onArtistClick: (name) => {
