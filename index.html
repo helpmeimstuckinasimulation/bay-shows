@@ -168,7 +168,12 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.86
+// BAY SHOWS PWA  v19.87
+//
+// Changes vs v19.86 (Darin): a show with no link of its own gets "venue", which opens
+//   the venue's website (Website column of bay_shows_venues), on cards and artist
+//   pages. Venue pages already link the site at the top. venueSiteLink (VENUELINK
+//   block, venuelink.test.js).
 //
 // Changes vs v19.84 (Darin): the ⋯ / long-press menu on shows has no Cancel; tap
 //   outside it (or press Escape) to close.
@@ -688,7 +693,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.86';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.87';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -4410,6 +4415,14 @@ function SharedShowModal({ id, event, loading, cardProps, onClose }) {
   );
 }
 
+// VENUELINK_BEGIN: venue website for a show with no link of its own (v19.87; tested by apps-script/test/venuelink.test.js)
+function venueSiteLink(e) {
+  if (!e || e.lk || Object.values(e.links || {}).some(Boolean)) return '';
+  const u = String(e.website || '').trim();
+  return /^https?:\/\/[^\s/]+\.[^\s]+$/i.test(u) ? u : '';
+}
+// VENUELINK_END
+
 function EventLinks({ event }) {
   const lks = event.links || {};
   const ticket   = lks.ticket   || null;
@@ -4428,13 +4441,16 @@ function EventLinks({ event }) {
     links.push({ href: event.lk, label: isTicketDomain(event.lk) ? 'tickets ↗' : 'info ↗', style: S.actionBtn });
   }
 
+  const site = venueSiteLink(event);
+  if (site) links.push({ href: site, label: 'venue ↗', title: "The venue's website (no ticket link for this show)", style: S.actionBtn });
+
   const resaleNode = resale
     ? React.createElement('a', { key: 'resale', href: resale, target: '_blank', rel: 'noopener', style: S.resaleBtn, title: 'Secondary market' }, 'resale ↗')
     : null;
 
   return React.createElement(React.Fragment, null,
     ...links.map((l, i) =>
-      React.createElement('a', { key: i, href: l.href, target: '_blank', rel: 'noopener', style: l.style }, l.label)
+      React.createElement('a', { key: i, href: l.href, target: '_blank', rel: 'noopener', style: l.style, title: l.title }, l.label)
     ),
     resaleNode
   );
@@ -5776,7 +5792,7 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
                 })()
               ),
               React.createElement("div", { style: { display: 'flex', gap: '4px', alignItems: 'center', flex: '0 0 auto', flexWrap: 'wrap' } },
-                (e.lk || (e.links && Object.keys(e.links).length > 0)) && React.createElement(EventLinks, { event: e }),
+                React.createElement(EventLinks, { event: e }),
                 React.createElement("button", { style: S.tagBtn(!!tagged), onClick: () => onToggleTag && onToggleTag(e.id) }, tagged ? '★' : '☆'),
                 hasTicket && React.createElement("button", { style: S.ticketBtn(true), title: 'You have tickets (tap to clear)', onClick: () => onToggleTicket && onToggleTicket(e.id) }, '🎫'),
                 React.createElement(CardMore, { event: e, hasTicket: !!hasTicket, onToggleTicket, onHide })
