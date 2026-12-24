@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 23, 2026
 
+- **19.84** Filters apply when you tap outside them, so Save and Cancel are gone. Tapping outside an artist or venue page goes back one page instead of closing everything. Venue pages can show only live shows, club nights or other events. The version menu's Close button is gone; tap outside it.
 - **19.83** Behind the scenes: correcting an artist's genre can also support that genre on MusicBrainz.
 - **19.82** Behind the scenes: correcting an artist's genre takes one step instead of two, with more specific genres to choose from.
 - **19.81** Venue pages show the venue's usual genre next to its name, instead of repeating it on shows whose own genre isn't known.

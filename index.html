@@ -168,7 +168,16 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.83
+// BAY SHOWS PWA  v19.84
+//
+// Changes vs v19.83 (Darin): fewer buttons, and pages step back one at a time.
+//   - Filters has no Save / Cancel: closing it applies what changed
+//     (FILTERAPPLY block, filter-apply.test.js). There is no way to discard.
+//   - The version menu has no Close; tap outside it.
+//   - Tapping outside an artist or venue page goes back to the page before it, as ←
+//     does, and closes only the last one. × still closes them all.
+//   - Venue pages with more than one kind of show have All / Live / Club / Other,
+//     starting on the open tab's kind (VENUETAB block, venuetab.test.js).
 //
 // Changes vs v19.82: picking a genre MusicBrainz already has on the artist also
 //   casts the owner's vote for it there, without another tap (Darin). Undo, or
@@ -671,7 +680,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.83';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.84';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -3115,6 +3124,26 @@ function searchHomePage(e, current, showDJ, otherTypes) {
 }
 // SEARCH_END
 
+// VENUETAB_BEGIN (tested by apps-script/test/venuetab.test.js; uses eventOnPage)
+// The Live / Club / Other choice on a venue page. Sorted like the tabs, except that
+// "Show DJ / club events" doesn't count club nights as live here.
+// chosen: what was tapped on this page ('' = nothing yet: start on the open tab's
+// shows). Falls back to 'events' (all) rather than show an empty page.
+function venueTabs(events, chosen, page, showDJ, otherTypes) {
+  const counts = { events: events.length };
+  for (const p of ['shows', 'club', 'other']) counts[p] = events.filter(e => eventOnPage(e, p, false, otherTypes)).length;
+  const start = page === 'shows' && showDJ === true ? 'events' : page;
+  const want = chosen || start;
+  const tab = counts[want] ? want : 'events';
+  return {
+    tab,
+    choices: ['shows', 'club', 'other'].filter(p => counts[p]).length > 1
+      ? ['events', 'shows', 'club', 'other'].filter(p => counts[p]).map(id => ({ id, n: counts[id] })) : [],
+    events: tab === 'events' ? events : events.filter(e => eventOnPage(e, tab, false, otherTypes)),
+  };
+}
+// VENUETAB_END
+
 // EVENT_TYPE_BEGIN (tested by apps-script/test/event-type-pick.test.js)
 // The types the edit and add forms offer; Code.js USER_EVENT_TYPES must match.
 const EVENT_TYPES = [
@@ -3910,10 +3939,12 @@ function VersionButton({ onUpdate, ready, meta }) {
     if (!sheet) return undefined;
     let on = true;
     setLive(null);
+    const esc = e => { if (e.key === 'Escape') setSheet(false); };
+    document.addEventListener('keydown', esc);
     fetch('/bay-shows/sw.js', { cache: 'no-store' })
       .then(r => (r.ok ? r.text() : '')).then(t => { if (on) setLive(versionIn(t) || ''); })
       .catch(() => { if (on) setLive(''); });
-    return () => { on = false; };
+    return () => { on = false; document.removeEventListener('keydown', esc); };
   }, [sheet]);
   const item = { display: 'block', width: '100%', textAlign: 'left', padding: '14px 12px', fontSize: '14px', color: 'var(--text)', borderBottom: '1px solid var(--border2)', textDecoration: 'none' };
   const link = (href, label) => React.createElement("a", { href, target: '_blank', rel: 'noopener', style: item }, label);
@@ -3938,8 +3969,7 @@ function VersionButton({ onUpdate, ready, meta }) {
             : React.createElement("button", { style: item, onClick: onUpdate }, '↻  Reload app'),
           link(USER_GUIDE_URL, 'User guide'),
           link(CHANGELOG_URL, 'Change log'),
-          link('/bay-shows/privacy.html', 'Privacy'),
-          React.createElement("button", { style: { ...item, color: 'var(--text3)', borderBottom: 'none' }, onClick: () => setSheet(false) }, "Close")
+          React.createElement("a", { href: '/bay-shows/privacy.html', target: '_blank', rel: 'noopener', style: { ...item, borderBottom: 'none' } }, 'Privacy')
         )
       ),
       document.body
@@ -5581,7 +5611,7 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
     return () => document.removeEventListener('keydown', h);
   }, []);
 
-  return React.createElement("div", { style: S.modal, onClick: onClose },
+  return React.createElement("div", { style: S.modal, onClick: onBack || onClose },
     React.createElement("div", { style: S.modalInner, onClick: e => e.stopPropagation() },
       React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' } },
         React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: 0 } },
@@ -5731,10 +5761,11 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
 }
 
 // ── Venue Panel ───────────────────────────────────────────────────
-function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onArtistClick, onBack, onClose }) {
+function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onArtistClick, onBack, onClose, tab, onSetTab, activePage, showDJ }) {
   const venueEvents = events.filter(e => e.v === venueName).sort((a, b) => a.d < b.d ? -1 : 1);
   const sample = venueEvents[0] || {};
   const venueGenre = venueGenreBadge(venueEvents);
+  const shown = venueTabs(venueEvents, tab, activePage, showDJ, OTHER_ET_TYPES);
 
   useEffect(() => {
     const h = e => { if (e.key === 'Escape') onClose(); };
@@ -5755,7 +5786,7 @@ function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSet
     return null;
   })();
 
-  return React.createElement("div", { style: S.modal, onClick: onClose },
+  return React.createElement("div", { style: S.modal, onClick: onBack || onClose },
     React.createElement("div", { style: S.modalInner, onClick: e => e.stopPropagation() },
       React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '4px' } },
         React.createElement("div", { style: { flex: 1, minWidth: 0 } },
@@ -5785,9 +5816,19 @@ function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSet
       ),
       React.createElement("div", { style: { marginTop: '8px' } },
         React.createElement(FollowButtons, { kind: 'v', name: venueName, follows, onSetFollow })),
+      shown.choices.length > 0 && React.createElement("div", { role: 'group', 'aria-label': 'Which shows', style: { display: 'flex', gap: '6px', flexWrap: 'wrap', margin: '4px 0 12px' } },
+        shown.choices.map(c => React.createElement("button", {
+          key: c.id, 'aria-pressed': shown.tab === c.id, onClick: () => onSetTab(c.id),
+          style: {
+            fontSize: '11px', padding: '5px 12px', borderRadius: '20px', whiteSpace: 'nowrap', letterSpacing: '0.04em',
+            border: `1px solid ${shown.tab === c.id ? 'var(--accent)' : 'var(--border)'}`,
+            color: shown.tab === c.id ? 'var(--bg)' : 'var(--text2)',
+            background: shown.tab === c.id ? 'var(--accent)' : 'transparent',
+          }
+        }, `${{ events: 'All', shows: 'Live', club: 'Club', other: 'Other' }[c.id]} ${c.n}`))),
       React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', letterSpacing: '0.1em', marginBottom: '8px' } },
-        `UPCOMING SHOWS (${venueEvents.length})`),
-      venueEvents.map(e => {
+        `UPCOMING ${{ events: 'SHOWS', shows: 'LIVE SHOWS', club: 'CLUB NIGHTS', other: 'OTHER EVENTS' }[shown.choices.length ? shown.tab : 'events']} (${shown.events.length})`),
+      shown.events.map(e => {
         const tagged = isTagged(e, tags, tagIndex);
         const hasTicket = tickets && tickets[e.id];
         const artists = artistArray(e.a);
@@ -5831,6 +5872,15 @@ function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSet
 }
 
 // ── More Filters Panel ────────────────────────────────────────────
+// FILTERAPPLY_BEGIN (tested by apps-script/test/filter-apply.test.js)
+// The settings that differ between two versions of the filters, or null.
+function filterChanges(before, after) {
+  const out = {};
+  for (const k of Object.keys(after)) if (JSON.stringify(before[k]) !== JSON.stringify(after[k])) out[k] = after[k];
+  return Object.keys(out).length ? out : null;
+}
+// FILTERAPPLY_END
+
 function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
   const [local, setLocal] = useState({
     ...prefs,
@@ -5843,6 +5893,30 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
     subgenres:     prefs.subgenres     || [],
     regions:       prefs.regions       || [],
   });
+  // v19.84: no Save. Closing applies what changed, in one go because every
+  // savePrefs is a Drive write; so does leaving the app with the panel open.
+  // Only the changed settings are written: opening and closing changes nothing,
+  // and a setting synced from another device meanwhile is kept.
+  const applied = useRef(local);
+  const apply = () => {
+    const patch = filterChanges(applied.current, local);
+    if (!patch) return;
+    applied.current = local;
+    savePrefs({ ...prefs, ...patch });
+  };
+  const close = () => { apply(); onClose(); };
+  const latest = useRef(null);
+  latest.current = { apply, close };
+  useEffect(() => {
+    const onKey = e => { if (e.key === 'Escape') latest.current.close(); };
+    const onVis = () => { if (document.visibilityState === 'hidden') latest.current.apply(); };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, []);
   const toggle = k => setLocal(p => ({ ...p, [k]: !p[k] }));
 
   const toggleBucket = b => {
@@ -5959,7 +6033,13 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
   const availableSubgenres = singleGenre && SUBGENRES_BY_TOP[singleGenre] ? SUBGENRES_BY_TOP[singleGenre] : [];
   const genreColor = singleGenre && GENRES[singleGenre] ? GENRES[singleGenre].color : '#888899';
 
-  return React.createElement("div", { style: S.moreFiltersPanel, onClick: e => e.stopPropagation() },
+  return React.createElement(React.Fragment, null,
+    React.createElement("div", {
+      role: 'button', 'aria-label': 'Apply filters and close',
+      style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 199, backdropFilter: 'blur(2px)' },
+      onClick: close
+    }),
+    React.createElement("div", { role: 'dialog', 'aria-label': 'Filters', style: S.moreFiltersPanel },
     React.createElement("div", { style: { width: '36px', height: '4px', borderRadius: '2px', background: 'var(--border)', margin: '0 auto 14px' } }),
 
     React.createElement(SectionHead, null, "ONLY SHOWS WITH"),
@@ -6160,19 +6240,8 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
     React.createElement(Row, { label: "Show hidden & muted", field: "showHidden", desc: "Shows you hid with ✕ or set to Not following, greyed, with undo" }),
     React.createElement(Row, { label: "Show DJ / club events", field: "showDJ", desc: "Shows from 19hz, Crybaby, Monarch, etc." }),
     React.createElement(Row, { label: "Hide recurring events", field: "hideRecurring", desc: "Filters out weekly/monthly club nights" }),
-    React.createElement(Row, { label: "Recurring events only", field: "recurringOnly", desc: "Show only regular series" }),
-
-    React.createElement("div", { style: { display: 'flex', gap: '8px', marginTop: '16px' } },
-      React.createElement("button", {
-        style: { ...S.btnPrimary, flex: 1, marginTop: 0, fontSize: '13px', padding: '10px' },
-        onClick: () => { savePrefs({ ...prefs, ...local }); onClose(); }
-      }, "Save"),
-      React.createElement("button", {
-        style: { ...S.btnSecondary, flex: 1, marginTop: 0, fontSize: '13px', padding: '10px' },
-        onClick: onClose
-      }, "Cancel")
-    )
-  );
+    React.createElement(Row, { label: "Recurring events only", field: "recurringOnly", desc: "Show only regular series" })
+  ));
 }
 
 // ── Add Modal ─────────────────────────────────────────────────────
@@ -7242,6 +7311,12 @@ function App() {
   const handleRegionChange = useCallback((regionId) => { setHeaderRegion(regionId); }, []);
 
   const anyPanelOpen = !!(artistPanel || venuePanel);
+  // v19.84: Live / Club / Other picked per venue. Kept here so going to an artist
+  // and back keeps it; forgotten once every page is closed.
+  const [venueTabPicks, setVenueTabPicks] = useState({});
+  useEffect(() => {
+    if (!anyPanelOpen) setVenueTabPicks(t => (Object.keys(t).length ? {} : t));
+  }, [anyPanelOpen]);
   useEffect(() => {
     if (anyPanelOpen) window.history.pushState({ bayShowsPanel: true }, '');
   }, [anyPanelOpen]);
@@ -8436,16 +8511,10 @@ function App() {
       )
     ),
 
-    showMoreFilters && React.createElement(React.Fragment, null,
-      React.createElement("div", {
-        style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 199, backdropFilter: 'blur(2px)' },
-        onClick: () => setShowMoreFilters(false)
-      }),
-      React.createElement(MoreFiltersPanel, {
-        prefs, savePrefs, headerRegion,
-        onClose: () => setShowMoreFilters(false)
-      })
-    ),
+    showMoreFilters && React.createElement(MoreFiltersPanel, {
+      prefs, savePrefs, headerRegion,
+      onClose: () => setShowMoreFilters(false)
+    }),
 
     showInstall && React.createElement(InstallBanner, { onDismiss: () => setShowInstall(false) }),
 
@@ -8606,6 +8675,8 @@ function App() {
     }),
     venuePanel && React.createElement(VenuePanel, {
       venueName: venuePanel, events: allEvents,
+      tab: venueTabPicks[venuePanel] || '', onSetTab: t => setVenueTabPicks(m => ({ ...m, [venuePanel]: t })),
+      activePage, showDJ: prefs.showDJ,
       tags, tagIndex, tickets, follows, onSetFollow: changeFollow,
       onToggleTag: toggleTag, onToggleTicket: toggleTicket, onHide: hideEvent,
       onArtistClick: (name) => {
