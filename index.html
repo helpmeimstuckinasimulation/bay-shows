@@ -168,7 +168,7 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.85
+// BAY SHOWS PWA  v19.86
 //
 // Changes vs v19.84 (Darin): the ⋯ / long-press menu on shows has no Cancel; tap
 //   outside it (or press Escape) to close.
@@ -688,7 +688,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.85';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.86';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -5610,7 +5610,7 @@ function GenreFixEditor({ name, fix, auto, mbid, mbInfo, maybe, onSet }) {
   );
 }
 
-function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSetLinkFix, onListen, streamer, onSetStreamer, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onVenueClick, onBack, onClose }) {
+function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSetLinkFix, onListen, streamer, onSetStreamer, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, fmOf, onArtistClick, onVenueClick, onBack, onClose }) {
   const artistEvents = events.filter(e =>
     artistArray(e.a).some(a => a.toLowerCase() === artistName.toLowerCase())
   ).sort((a, b) => a.d < b.d ? -1 : 1);
@@ -5788,13 +5788,52 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
                 onClick: (ev) => { ev.stopPropagation(); onVenueClick && onVenueClick(e.v); }
               }, e.v),
               e.r && React.createElement("span", { style: { color: 'var(--text3)' } }, ` · ${fmtRegion(e.r)}`)
-            )
+            ),
+            React.createElement(CoBill, { others: otherArtists(artistArray(e.a), artistName), fm: fmOf(e), onArtistClick })
           );
         })
       ),
       artistEvents.length === 0 && React.createElement("div", { style: { color: 'var(--text3)', fontSize: '11px' } }, "No upcoming shows found in current data.")
     )
   );
+}
+
+// COBILL_BEGIN (tested by apps-script/test/cobill.test.js)
+// The other acts on one of an artist's shows, in listing order, once each.
+// i = place in the listing, which is how the follow match (fa / ma) is indexed.
+function otherArtists(artists, name) {
+  const seen = new Set([name.trim().toLowerCase()]);
+  return artists.map((a, i) => ({ name: a, i })).filter(({ name: a }) => {
+    const k = a.trim().toLowerCase();
+    return k && !seen.has(k) && !!seen.add(k);
+  });
+}
+const COBILL_MAX = 6;   // festivals list dozens
+// How many to show before "+N more"; never folds away just one name.
+const cobillShown = (n, open) => (open || n <= COBILL_MAX + 1 ? n : COBILL_MAX);
+// COBILL_END
+
+// "with A · B" under a show on an artist page (v19.86).
+function CoBill({ others, fm, onArtistClick }) {
+  const [open, setOpen] = useState(false);
+  if (!others.length) return null;
+  const n = cobillShown(others.length, open);
+  const muted = i => !!(fm && fm.ma[i]);
+  return React.createElement("div", { style: { marginTop: '3px', lineHeight: 1.7 } },
+    React.createElement("span", { style: { color: 'var(--text3)' } }, 'with '),
+    others.slice(0, n).map(({ name, i }, k) => React.createElement(React.Fragment, { key: i },
+      k > 0 && React.createElement("span", { style: { color: 'var(--text3)' } }, ' · '),
+      fm && fm.fa[i] && React.createElement("span", { style: { color: 'var(--accent)', fontSize: '10px' }, title: 'Following' }, '♥ '),
+      React.createElement("span", {
+        style: { color: 'var(--blue)', cursor: 'pointer', borderBottom: '1px dotted var(--blue)44',
+                 ...(muted(i) ? { color: 'var(--text3)', textDecoration: 'line-through' } : null) },
+        title: muted(i) ? 'Not following' : undefined,
+        onClick: ev => { ev.stopPropagation(); onArtistClick(name); }
+      }, name))),
+    n < others.length && React.createElement("button", {
+      style: { color: 'var(--text3)', fontSize: '11px', padding: '0 4px', marginLeft: '4px' },
+      onClick: ev => { ev.stopPropagation(); setOpen(true); }
+    }, `+${others.length - n} more`));
 }
 
 // ── Venue Panel ───────────────────────────────────────────────────
@@ -8701,11 +8740,16 @@ function App() {
       onClose: () => setShowListen(false),
     }),
     artistPanel && React.createElement(ArtistPanel, {
+      key: artistPanel.name,   // one artist page can open another: start it fresh, at the top
       artistName: artistPanel.name, events: allEvents, artistLinks: shownArtistLinks,
       isOwner: !!(driveUser && lsGet(ADMIN_KEY, false)), linkFixes, onSetLinkFix: changeLinkFix,
       onListen: noteListen, streamer: prefs.streamer || DEFAULT_STREAMER, onSetStreamer: k => savePrefs({ ...prefs, streamer: k }),
       tags, tickets, tagIndex, follows, onSetFollow: changeFollow,
-      onToggleTag: toggleTag, onToggleTicket: toggleTicket, onHide: hideEvent,
+      onToggleTag: toggleTag, onToggleTicket: toggleTicket, onHide: hideEvent, fmOf,
+      onArtistClick: (name) => {
+        setPanelHistory(h => [...h, { type: 'artist', value: artistPanel }]);
+        setArtistPanel({ name });
+      },
       onVenueClick: (vname) => {
         setPanelHistory(h => [...h, { type: 'artist', value: artistPanel }]);
         setArtistPanel(null); setVenuePanel(vname);
