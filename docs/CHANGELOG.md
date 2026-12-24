@@ -2,6 +2,11 @@
 
 What changed in each version, newest first. How everything works: see the [user guide](USER_GUIDE.md). "Listings" entries improve the show information itself and reach everyone without an app update.
 
+## December 24, 2026
+
+- **Listings** Shows at The Fillmore, The Independent and Napa's Uptown Theater now get ticket links, and shows there that only the ticket seller lists are added.
+- **Listings** Shows at Ticketmaster venues now appear up to a year ahead with ticket links, instead of six months. That fills in summer shows at Berkeley's Greek Theatre.
+
 ## December 23, 2026
 
 - **19.86** Artist pages list the other artists on each upcoming show, under the venue. Tap a name to open that artist's page.

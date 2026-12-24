@@ -1,6 +1,16 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.83 (missing ticket links):
+ *   - The Fillmore, The Independent (sold on TicketWeb, which Ticketmaster's API
+ *     carries) and Uptown Theater Napa added to TM_VENUES. Their shows came from
+ *     The List, which has no ticket links. A show on both now gets the link; one
+ *     only on Ticketmaster is listed too.
+ *   - Ticketmaster is asked for a year of shows, not 180 days (TM_DAYS_AHEAD):
+ *     the Greek's summer shows were past the cutoff, so they had no link.
+ *   - Multi-show tickets ("2-Day Ticket") are merged after single nights, so the
+ *     night's own link wins.
+ *
  * CHANGES IN v2.82 (one genre control in the app):
  *   - Feed taxonomy.mbTop {genre: [MusicBrainz genre]}: sheet tags with a genre
  *     but no subgenre (electronic, latin), so the app's Set genre offers them too.
@@ -499,7 +509,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.82';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.83';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -667,6 +677,7 @@ const HZ_URL         = 'https://19hz.info/eventlisting_BayArea.php';
 const YOSHIS_URL     = 'https://yoshis.com/events/calendar';
 const PARAMOUNT_URL  = 'https://www.paramountoakland.org/events';
 const TM_API_BASE    = 'https://app.ticketmaster.com/discovery/v2';
+const TM_DAYS_AHEAD  = 365;   // v2.83: was 180, which cut off the Greek's summer
 const TM_API_KEY     = SCRIPT_SECRETS_.TM_API_KEY || '';
 const SG_API_KEY     = SCRIPT_SECRETS_.SG_API_KEY || '';
 const SG_API_BASE    = 'https://api.seatgeek.com/2';
@@ -753,6 +764,12 @@ const TM_VENUES = [
     maps: 'https://maps.app.goo.gl/6bJ8wkjiuYij59mu7', source: 'levisstadium' },
   { keyword: 'Castro Theatre San Francisco', id: 'KovZpaF_me', name: 'Castro Theatre', city: 'San Francisco',
     maps: 'https://maps.google.com/?q=429+Castro+St+San+Francisco+CA+94114', source: 'castro' },
+  { keyword: 'The Fillmore San Francisco', id: 'KovZpZAE6eeA', name: 'The Fillmore', city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=1805+Geary+Blvd+San+Francisco+CA+94115', source: 'fillmore' },
+  { keyword: 'The Independent San Francisco', id: 'KovZpZAAl7AA', name: 'The Independent', city: 'San Francisco',
+    maps: 'https://maps.google.com/?q=628+Divisadero+St+San+Francisco+CA+94117', source: 'independent' },
+  { keyword: 'Uptown Theatre Napa', id: 'KovZpZAFktdA', name: 'Uptown Theater', city: 'Napa',
+    maps: 'https://maps.google.com/?q=1350+3rd+St+Napa+CA+94559', source: 'uptownnapa' },
 ];
 
 const FILM_VENUES = [
@@ -3333,7 +3350,9 @@ var isSports = (eventObj.taxonomies && eventObj.taxonomies.length &&
   return{date:iso,venue:venueConfig.name,maps_url:venueConfig.maps||'',_city: venueConfig.city,meta:timeStr+(price?' · '+price:''),bands:bands,lk:ticketUrl,so:false,_source:venueConfig.source||'seatgeek',_tmSg:sgTag, _isSports: isSports, _sgType: (eventObj.taxonomies && eventObj.taxonomies.length && eventObj.taxonomies[0].name) || eventObj.type || ''};}
 
 // ─── Ticketmaster API ─────────────────────────────────────────────────────────
-function fetchTicketmaster(){if(!TM_API_KEY)return[];var allEvents=[],today=new Date(),startIso=apiWindowStartUtc_(today),future=new Date(today.getTime()+180*86400000),endIso=future.toISOString().substring(0,19)+'Z';TM_VENUES.forEach(function(v){if(!v.id){var id=tmResolveVenueId(v.keyword);if(!id){Logger.log('fetchTicketmaster: no venue ID for "'+v.keyword+'" — skipping');return;}v.id=id;}var page=0,totalPages=1;while(page<totalPages&&page<5){Utilities.sleep(300);var url=TM_API_BASE+'/events.json?apikey='+TM_API_KEY+'&venueId='+v.id+'&startDateTime='+startIso+'&endDateTime='+endIso+'&size=50&page='+page;try{var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200){Logger.log('fetchTicketmaster HTTP '+resp.getResponseCode()+' for venue '+v.keyword);break;}var data=JSON.parse(resp.getContentText());var events=data._embedded&&data._embedded.events||[];events.forEach(function(ev){var parsed=tmParseEvent(ev,v);if(parsed)allEvents.push(parsed);});var pg=data.page||{};totalPages=pg.totalPages||1;page++;}catch(e){Logger.log('fetchTicketmaster error venue "'+v.keyword+'": '+e);break;}}});Logger.log('fetchTicketmaster: '+allEvents.length+' total events');return allEvents;}
+// v2.83: a ticket for several nights ("Three (3) Show Ticket", "2-Day Pass").
+function tmIsPackage_(name){return /\b(?:\d+|two|three|four|five)[\s()\d-]*(?:show|day|night)s?\s+(?:ticket|pass|package)/i.test(name||'');}
+function fetchTicketmaster(){if(!TM_API_KEY)return[];var allEvents=[],packages=[],today=new Date(),startIso=apiWindowStartUtc_(today),future=new Date(today.getTime()+TM_DAYS_AHEAD*86400000),endIso=future.toISOString().substring(0,19)+'Z';TM_VENUES.forEach(function(v){if(!v.id){var id=tmResolveVenueId(v.keyword);if(!id){Logger.log('fetchTicketmaster: no venue ID for "'+v.keyword+'" — skipping');return;}v.id=id;}var page=0,totalPages=1;while(page<totalPages&&page<5){Utilities.sleep(300);var url=TM_API_BASE+'/events.json?apikey='+TM_API_KEY+'&venueId='+v.id+'&startDateTime='+startIso+'&endDateTime='+endIso+'&size=50&page='+page;try{var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200){Logger.log('fetchTicketmaster HTTP '+resp.getResponseCode()+' for venue '+v.keyword);break;}var data=JSON.parse(resp.getContentText());var events=data._embedded&&data._embedded.events||[];events.forEach(function(ev){var parsed=tmParseEvent(ev,v);if(parsed)(tmIsPackage_(ev.name)?packages:allEvents).push(parsed);});var pg=data.page||{};totalPages=pg.totalPages||1;page++;}catch(e){Logger.log('fetchTicketmaster error venue "'+v.keyword+'": '+e);break;}}});allEvents=allEvents.concat(packages);Logger.log('fetchTicketmaster: '+allEvents.length+' total events');return allEvents;}
 
 function tmResolveVenueId(keyword){if(!keyword)return null;try{Utilities.sleep(300);var url=TM_API_BASE+'/venues.json?apikey='+TM_API_KEY+'&keyword='+encodeURIComponent(keyword)+'&size=5';var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200)return null;var data=JSON.parse(resp.getContentText());var venues=data._embedded&&data._embedded.venues||[];if(!venues.length)return null;var kwWords=keyword.toLowerCase().split(/\s+/).filter(function(w){return w.length>2;});for(var i=0;i<venues.length;i++){var name=(venues[i].name||'').toLowerCase();var matched=kwWords.filter(function(w){return name.indexOf(w)!==-1;}).length;if(matched>=Math.min(2,kwWords.length)){Logger.log('tmResolveVenueId: "'+keyword+'" → '+venues[i].id+' ('+venues[i].name+')');return venues[i].id;}}return null;}catch(e){Logger.log('tmResolveVenueId error "'+keyword+'": '+e);return null;}}
 
