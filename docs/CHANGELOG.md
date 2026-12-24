@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 24, 2026
 
+- **19.88** The main list and artist pages show only links to the show itself, such as tickets. The venue's website is on its venue page.
 - **19.87** Shows without a ticket link now have a "venue" link that opens the venue's website.
 - **Listings** Shows at The Fillmore, The Independent and Napa's Uptown Theater now get ticket links, and shows there that only the ticket seller lists are added.
 - **Listings** Shows at Ticketmaster venues now appear up to a year ahead with ticket links, instead of six months. That fills in summer shows at Berkeley's Greek Theatre.
