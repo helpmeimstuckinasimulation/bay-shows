@@ -13,7 +13,7 @@ const m = html.match(/\/\/ GENREPICK_BEGIN[\s\S]*?\/\/ GENREPICK_END/);
 assert.ok(m, 'index.html is missing the GENREPICK block');
 const ctx = {};
 vm.createContext(ctx);
-vm.runInContext(m[0] + '\n;globalThis.__g = { genreOptions, genrePicksFromFix, genreFixFromPicks, toggleGenrePick, mbWantedGenres, mbMissingGenres, searchGenres, genrePickLabel };', ctx);
+vm.runInContext(m[0] + '\n;globalThis.__g = { genreOptions, genrePicksFromFix, genreFixFromPicks, toggleGenrePick, mbWantedGenres, mbMissingGenres, mbAutoVotes, searchGenres, genrePickLabel };', ctx);
 const G = ctx.__g;
 const plain = o => JSON.parse(JSON.stringify(o));
 const O = G.genreOptions(['Punk/HC', 'Indie/Alt', 'Electronic'],
@@ -61,6 +61,17 @@ test('offered to MusicBrainz only when missing there', () => {
   assert.deepEqual(plain(G.mbMissingGenres(want, ['pop punk', 'crust punk'])), []);
   assert.deepEqual(plain(G.mbWantedGenres({ g: 'Indie/Alt', s: ['Shoegaze/Dream Pop'] }, O)), [], 'a combined subgenre names no one genre');
   assert.deepEqual(plain(G.mbWantedGenres(null, O)), []);
+});
+
+test('a genre picked now that MusicBrainz has is voted for; nothing else is', () => {
+  const v = (...a) => plain(G.mbAutoVotes(...a));
+  assert.deepEqual(v(['punk', 'punk'], ['punk'], ['punk', 'rock'], [], []), ['punk']);
+  assert.deepEqual(v([], ['punk'], ['punk'], [], []), [], 'set earlier: no automatic vote');
+  assert.deepEqual(v(['crust punk'], ['crust punk'], ['punk'], [], []), [], 'missing there: the Add button');
+  assert.deepEqual(v(['punk'], [], ['punk'], [], []), [], 'removed again');
+  assert.deepEqual(v(['punk'], ['punk'], ['punk'], ['punk'], []), [], 'already voted');
+  assert.deepEqual(v(['punk'], ['punk'], ['punk'], [], ['punk']), [], 'undone or failed');
+  assert.deepEqual(v(['punk'], ['punk'], null, [], []), [], 'check failed');
 });
 
 test('typing finds genres: exact first, any spelling, any word', () => {

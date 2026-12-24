@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 23, 2026
 
+- **19.83** Behind the scenes: correcting an artist's genre can also support that genre on MusicBrainz.
 - **19.82** Behind the scenes: correcting an artist's genre takes one step instead of two, with more specific genres to choose from.
 - **19.81** Venue pages show the venue's usual genre next to its name, instead of repeating it on shows whose own genre isn't known.
 - **Listings** Artist pages show the artist's own subgenres. Opening acts used to get the headliner's.
