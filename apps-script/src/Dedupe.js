@@ -33,7 +33,7 @@ var DEDUPE_SERIES_WORDS = {
   sfsketchfest: 1, sketchfest: 1, nye: 1, newyearseve: 1, newyearsday: 1, nyd: 1,
   matinee: 1, matineeshow: 1, freematineeshow: 1, tba: 1, tbd: 1, more: 1, guests: 1,
   specialguest: 1, specialguests: 1, djs: 1, dj: 1, live: 1, livemusic: 1, dancparty: 1,
-  danceparty: 1, holidayparty: 1, christmasparty: 1, halloween: 1, comedy: 1,
+  earlyshow: 1, lateshow: 1, danceparty: 1, holidayparty: 1, christmasparty: 1, halloween: 1, comedy: 1,
 };
 
 // Placeholder venues: two listings "at TBA" are not the same place.
@@ -50,6 +50,12 @@ function dedupeVenueOf(ev) {
   return ev.venue || '';
 }
 
+function dedupeCityOf(ev) {
+  if (ev._parsed) return ev._parsed.city || '';
+  if (ev.title !== undefined) return parse19hzTitle(ev.title).city || '';
+  return ev._city || '';
+}
+
 function dedupeActsOf(ev) {
   if (ev._parsed) return ev._parsed.artists || [];
   if (ev.title !== undefined) return parse19hzTitle(ev.title).artists || [];
@@ -58,20 +64,31 @@ function dedupeActsOf(ev) {
 
 // Act-name keys for one listing. venueKey parts are dropped ("@ Public Works",
 // "Presented by Public Works") so a venue name can't make two shows match.
-function dedupeActParts(acts, venueKey) {
+// v2.85: a leading "The" doesn't count ("THE ACES" / "Aces"), and a name with a
+// note in parentheses also counts without it. lead (optional array) collects what
+// comes before a colon ("Gibby Haynes: Butthole Surfer Mania" -> gibbyhaynes),
+// which dedupeSameShow uses only against The List.
+function dedupeActParts(acts, venueKey, lead) {
   var out = [];
+  function add(p, into) {
+    var k = rlBandKey(String(p).trim().replace(/^the\s+(?=\S)/i, ''));
+    if (k.length < 3 || !/[a-z]/.test(k) || DEDUPE_SERIES_WORDS[k]) return;
+    if (venueKey && (k === venueKey || k.indexOf(venueKey) !== -1)) return;
+    if (into.indexOf(k) === -1) into.push(k);
+  }
   (acts || []).forEach(function(raw) {
     var s = String(raw || '');
     var dc = s.indexOf('::');                         // "Snail Mail :: Rio Theatre :: Santa Cruz 3 / 24"
     if (dc > 0) s = s.substring(0, dc);
     s = s.replace(/\s+(?:presented by|presents|live at|@)\s+.*$/i, '');
     s.split(/\s*(?:\/|,|\||\+|•|·|>|\bw\/|\bwith\b|\bfeat\.?|\bft\.?|\bb2b\b|\bvs\.?|&|\band\b|\s[–—-]\s)\s*/i).forEach(function(p) {
+      var colon = lead && p.match(/^([^:]*\S)\s*:\s+\S/);
+      if (colon) add(colon[1], lead);
       p = p.replace(/^[^:]*\S\s*:\s+(?=\S)/, '');     // "CERTIFIED FREAK: JIGGLE ALL THE WAY" -> the act
       p = p.replace(/^(?:an evening with|a night with|evening with|(?:free )?matinee show|nye|new year'?s eve)\b\s*[:\-]?\s*/i, '');
-      var k = rlBandKey(p);
-      if (k.length < 3 || !/[a-z]/.test(k) || DEDUPE_SERIES_WORDS[k]) return;
-      if (venueKey && (k === venueKey || k.indexOf(venueKey) !== -1)) return;
-      if (out.indexOf(k) === -1) out.push(k);
+      add(p, out);
+      var bare = p.replace(/\s*[(\[][^)\]]*[)\]]?/g, ' ').trim();
+      if (bare && bare !== p) add(bare, out);
     });
   });
   return out;
@@ -84,6 +101,11 @@ function dedupePartsMatch(pa, pb) {
   var ja = pa.join('|'), jb = pb.join('|');
   for (i = 0; i < pa.length; i++) if (pa[i].length >= 6 && jb.indexOf(pa[i]) !== -1) return true;
   for (j = 0; j < pb.length; j++) if (pb[j].length >= 6 && ja.indexOf(pb[j]) !== -1) return true;
+  // v2.85: one letter off in a long name ("Eliza Gikyson"). Not names with digits
+  // ("night1" / "night2").
+  for (i = 0; i < pa.length; i++) for (j = 0; j < pb.length; j++) {
+    if (Math.min(pa[i].length, pb[j].length) >= 8 && !/\d/.test(pa[i] + pb[j]) && mbEditDistance1(pa[i], pb[j])) return true;
+  }
   return false;
 }
 
@@ -111,8 +133,9 @@ var _dedupeCache = new WeakMap();
 function dedupeInfo(ev) {
   var info = _dedupeCache.get(ev);
   if (!info) {
-    var vk = dedupeVenueKey(dedupeVenueOf(ev));
-    info = { vk: vk, parts: dedupeActParts(dedupeActsOf(ev), vk) };
+    var v = dedupeVenueOf(ev), inTown = venueInTown_(v, dedupeCityOf(ev));   // v2.85
+    var vk = dedupeVenueKey(inTown ? inTown.name : v), lead = [];
+    info = { vk: vk, parts: dedupeActParts(dedupeActsOf(ev), vk, lead), lead: lead };
     _dedupeCache.set(ev, info);
   }
   return info;
@@ -122,7 +145,12 @@ function dedupeSameShow(a, b) {
   if (a.date !== b.date) return false;
   var ia = dedupeInfo(a), ib = dedupeInfo(b);
   if (!ia.vk || ia.vk !== ib.vk || DEDUPE_NO_VENUE[ia.vk]) return false;
-  return dedupePartsMatch(ia.parts, ib.parts) && dedupeTimesClose(a, b);
+  if (!dedupeTimesClose(a, b)) return false;
+  if (dedupePartsMatch(ia.parts, ib.parts)) return true;
+  // v2.85: the act before a colon, only between The List and another source (two
+  // listings from one seller can share a series name: "Fest: A", "Fest: B").
+  if (!a._listOrigin === !b._listOrigin) return false;
+  return a._listOrigin ? dedupePartsMatch(ia.parts, ib.lead) : dedupePartsMatch(ia.lead, ib.parts);
 }
 
 // Index of kept listings by date|venue key, for dedupeFind.

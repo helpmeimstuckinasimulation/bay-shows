@@ -149,3 +149,22 @@ function applyCanonicalVenueNames_(events, registry) {
   }
   return aliases;
 }
+
+// ─── Same name, different town (v2.85) ───────────────────────────────────────
+// The List writes a venue's name and town separately, so both HopMonk Taverns
+// arrive as "Hopmonk" and were filed as one venue at the Novato address. A name
+// here is resolved with its town (town is a prefix test: The List has written
+// "Sebastorpl"). {name, city} or null. Each name needs its own registry row.
+var VENUE_IN_TOWN_ = [
+  { re: /^hopmonk(?: tavern)?(?: sebastopol)?$/i, town: /^seb/i,  name: 'HopMonk Tavern Sebastopol', city: 'Sebastopol' },
+  { re: /^hopmonk(?: tavern)?(?: novato)?$/i,     town: /^nov/i,  name: 'HopMonk Tavern Novato',     city: 'Novato' },
+  { re: /^(?:felton )?music hall$/i,              town: /^felt/i, name: 'Felton Music Hall',         city: 'Felton' },
+];
+function venueInTown_(venue, city) {
+  var v = String(venue || '').trim(), c = String(city || '').trim();
+  if (!v || !c) return null;
+  for (var i = 0; i < VENUE_IN_TOWN_.length; i++) {
+    if (VENUE_IN_TOWN_[i].re.test(v) && VENUE_IN_TOWN_[i].town.test(c)) return VENUE_IN_TOWN_[i];
+  }
+  return null;
+}
