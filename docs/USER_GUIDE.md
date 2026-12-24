@@ -1,6 +1,6 @@
 # Bay Shows user guide
 
-Covers version 19.84. Newest changes: see the [change log](CHANGELOG.md).
+Covers version 19.85. Newest changes: see the [change log](CHANGELOG.md).
 
 Bay Shows lists live shows, club nights and other events around the Bay Area, gathered several times a day from venue sites, ticket sellers and local listings. It's free and has no ads. Open it at [helpmeimstuckinasimulation.github.io/bay-shows](https://helpmeimstuckinasimulation.github.io/bay-shows/).
 
@@ -29,7 +29,7 @@ Bay Shows lists live shows, club nights and other events around the Bay Area, ga
 ## Do something with a show
 
 - **Star it.** Tap ☆. The ★ at the top shows only your starred shows.
-- **Open the ⋯ menu.** Tap ⋯, press and hold the card, or right-click it. From there you can open a map, add the show to your calendar, share it, mark that you have tickets, hide it, or mark it as a live show or a DJ night. If you're signed in, you can also edit it.
+- **Open the ⋯ menu.** Tap ⋯, press and hold the card, or right-click it. From there you can open a map, add the show to your calendar, share it, mark that you have tickets, hide it, or mark it as a live show or a DJ night. If you're signed in, you can also edit it. Tap outside the menu to close it.
 - **Share a list.** The ↑ button at the top copies or prints whatever the list is showing.
 
 ## Artists and venues

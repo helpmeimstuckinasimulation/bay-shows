@@ -168,7 +168,10 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.84
+// BAY SHOWS PWA  v19.85
+//
+// Changes vs v19.84 (Darin): the ⋯ / long-press menu on shows has no Cancel; tap
+//   outside it (or press Escape) to close.
 //
 // Changes vs v19.83 (Darin): fewer buttons, and pages step back one at a time.
 //   - Filters has no Save / Cancel: closing it applies what changed
@@ -680,7 +683,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.84';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.85';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -4047,6 +4050,7 @@ const ANIM_STYLE = `
   .card-dim > :not(.dim-keep) { opacity: 0.4; }
   .filter-scroll::-webkit-scrollbar { display: none; }
   ::placeholder { color: var(--text3); }
+  .sheet-rows > :last-child { border-bottom: none !important; }
   .more-panel { animation: slideDown 0.15s ease; }
   .hdr-row button:active { opacity: 0.7; }
   @media (max-width: 599px) {
@@ -4288,6 +4292,13 @@ function CardMore({ event, opener, hasTicket, onToggleTicket, onHide, onEdit, is
   const [note, setNote] = useState('');
   if (opener) opener.current = () => { setNote(''); setSheet(true); try { navigator.vibrate && navigator.vibrate(10); } catch (_) {} };
   const close = () => { setSheet(false); setNote(''); };
+  // Capture + stop: on an artist or venue page, Escape closes this menu, not the page.
+  useEffect(() => {
+    if (!sheet) return undefined;
+    const esc = ev => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } };
+    document.addEventListener('keydown', esc, true);
+    return () => document.removeEventListener('keydown', esc, true);
+  }, [sheet]);
   const tm = eventTimings(event);
   const item = { display: 'block', width: '100%', textAlign: 'left', padding: '14px 12px', fontSize: '14px', color: 'var(--text)', borderBottom: '1px solid var(--border2)', textDecoration: 'none', cursor: 'pointer' };
   const act = fn => ev => { ev.stopPropagation(); fn(); close(); };
@@ -4303,7 +4314,7 @@ function CardMore({ event, opener, hasTicket, onToggleTicket, onHide, onEdit, is
         style: { position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.45)' },
         onClick: ev => { ev.stopPropagation(); close(); },
       },
-        React.createElement("div", { style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
+        React.createElement("div", { className: 'sheet-rows', role: 'dialog', 'aria-label': 'Show actions', style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
           React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)', padding: '8px 12px', letterSpacing: '0.04em' } }, calTitle(event)),
           event.maps_url && React.createElement("a", { href: event.maps_url, target: '_blank', rel: 'noopener', style: item, onClick: ev => { ev.stopPropagation(); close(); } }, "📍  Map"),
           React.createElement("a", {
@@ -4323,8 +4334,7 @@ function CardMore({ event, opener, hasTicket, onToggleTicket, onHide, onEdit, is
           onToggleTicket && React.createElement("button", { style: item, onClick: act(() => onToggleTicket(event.id)) }, hasTicket ? "🎫  I have tickets ✓ (tap to clear)" : "🎟  I have tickets"),
           onHide && React.createElement("button", { style: item, onClick: act(() => onHide(event.id)) }, "✕  Hide this show"),
           onEdit && React.createElement("button", { style: item, onClick: act(() => onEdit(event)) }, "✎  Edit this show"),
-          onToggleDJ && djToggle && React.createElement("button", { style: item, onClick: act(() => onToggleDJ(event.id, djToggle)) }, djToggle === 'live' ? "Mark as a live show" : "Mark as a DJ / club night"),
-          React.createElement("button", { style: { ...item, color: 'var(--text3)', borderBottom: 'none' }, onClick: ev => { ev.stopPropagation(); close(); } }, "Cancel")
+          onToggleDJ && djToggle && React.createElement("button", { style: item, onClick: act(() => onToggleDJ(event.id, djToggle)) }, djToggle === 'live' ? "Mark as a live show" : "Mark as a DJ / club night")
         )
       ),
       document.body
