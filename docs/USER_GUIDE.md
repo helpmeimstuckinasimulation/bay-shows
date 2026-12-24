@@ -1,6 +1,6 @@
 # Bay Shows user guide
 
-Covers version 19.83. Newest changes: see the [change log](CHANGELOG.md).
+Covers version 19.84. Newest changes: see the [change log](CHANGELOG.md).
 
 Bay Shows lists live shows, club nights and other events around the Bay Area, gathered several times a day from venue sites, ticket sellers and local listings. It's free and has no ads. Open it at [helpmeimstuckinasimulation.github.io/bay-shows](https://helpmeimstuckinasimulation.github.io/bay-shows/).
 
@@ -15,7 +15,7 @@ Bay Shows lists live shows, club nights and other events around the Bay Area, ga
 - **Switch tabs.** Tap the second word of the title to move through SHOWS (live music), CLUB (DJ and club nights), OTHER (comedy, film, sports, karaoke and more) and EVENTS (everything).
 - **Switch areas.** Tap the first word: BAY (everywhere), SF, EB (East Bay), SB (Peninsula and South Bay), NB (North Bay) and SC (Santa Cruz).
 - **Search.** Type any words in any order: artist, venue, genre or city. If other tabs have matches too, "Also in" appears under the box; tap it to go there.
-- **Filters.** Narrow by genre, region, date, time of day, when a show was added, free, all ages, and more. Tap Save to apply. The ✕ next to Filters clears everything.
+- **Filters.** Narrow by genre, region, date, time of day, when a show was added, free, all ages, and more. Tap outside the filters to apply them. The ✕ next to Filters clears everything.
 - **Jump ahead.** Each day's heading has "next day", "next week" and "top" links.
 - **NEW.** Shows added since your last visit are marked NEW. The NEW button at the top shows only those.
 
@@ -24,7 +24,7 @@ Bay Shows lists live shows, club nights and other events around the Bay Area, ga
 - **SOLD OUT** means the source lists the show as sold out. **▲** or **▼** by a price means it changed in the last 7 days.
 - **♥** marks an artist or venue you follow.
 - A time with **~** is an estimated end time.
-- Tap an artist or venue name to open its page.
+- Tap an artist or venue name to open its page. Tap outside the page to go back to the one before it, or × to close them all.
 
 ## Do something with a show
 
@@ -35,7 +35,7 @@ Bay Shows lists live shows, club nights and other events around the Bay Area, ga
 ## Artists and venues
 
 - **Artist pages** list upcoming shows and have a ▶ Listen button when there's a link. Tap ▾ beside it to choose another service or set the one that opens first.
-- **Venue pages** have the address, directions, website and upcoming shows. The genre next to the name is what the venue usually books; a show lists its own genre only when it comes from the artists or the listing.
+- **Venue pages** have the address, directions, website and upcoming shows. The genre next to the name is what the venue usually books; a show lists its own genre only when it comes from the artists or the listing. If a venue has more than one kind of event, tap All, Live, Club or Other to choose; the page starts with the kind on the tab you're on.
 - **Follow** an artist or venue from its page. Set one to **Not following** to gray out or hide its shows.
 - **The ♥ button** opens everything you follow. From there you can show only shows with those artists or venues, browse all artists and venues, or see suggestions.
 
