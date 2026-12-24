@@ -1,6 +1,13 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.84 (cleanup after v2.83):
+ *   - The List's "Shoreline Amphitheater Mountain View" matches Ticketmaster's
+ *     Shoreline listing (DEDUPE_VENUE_ALIASES), so those shows aren't doubled.
+ *   - A Ticketmaster event whose only act is a placeholder ("Movie") is listed
+ *     by its event name ("Movie Night: Kill Bill 1"), and "Movie Night:" titles
+ *     are typed as film, so they go to Bay Other.
+ *
  * CHANGES IN v2.83 (missing ticket links):
  *   - The Fillmore, The Independent (sold on TicketWeb, which Ticketmaster's API
  *     carries) and Uptown Theater Napa added to TM_VENUES. Their shows came from
@@ -509,7 +516,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.83';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.84';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -3356,6 +3363,7 @@ function fetchTicketmaster(){if(!TM_API_KEY)return[];var allEvents=[],packages=[
 
 function tmResolveVenueId(keyword){if(!keyword)return null;try{Utilities.sleep(300);var url=TM_API_BASE+'/venues.json?apikey='+TM_API_KEY+'&keyword='+encodeURIComponent(keyword)+'&size=5';var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200)return null;var data=JSON.parse(resp.getContentText());var venues=data._embedded&&data._embedded.venues||[];if(!venues.length)return null;var kwWords=keyword.toLowerCase().split(/\s+/).filter(function(w){return w.length>2;});for(var i=0;i<venues.length;i++){var name=(venues[i].name||'').toLowerCase();var matched=kwWords.filter(function(w){return name.indexOf(w)!==-1;}).length;if(matched>=Math.min(2,kwWords.length)){Logger.log('tmResolveVenueId: "'+keyword+'" → '+venues[i].id+' ('+venues[i].name+')');return venues[i].id;}}return null;}catch(e){Logger.log('tmResolveVenueId error "'+keyword+'": '+e);return null;}}
 
+var TM_PLACEHOLDER_ACT=/^(?:movies?|films?|movie night|film screening)$/i;
 function tmParseEvent(eventObj,venueConfig){
   if(!eventObj)return null;var dates=eventObj.dates||{},start=dates.start||{},iso=start.localDate||'';
   if(!iso||!/^\d{4}-\d{2}-\d{2}$/.test(iso))
@@ -3363,6 +3371,8 @@ function tmParseEvent(eventObj,venueConfig){
   if(start.localTime){var tp=start.localTime.substring(0,5),hr=parseInt(tp.split(':')[0],10),mn=tp.split(':')[1]||'00';var ampm=hr>=12?'pm':'am';hr=hr>12?hr-12:(hr===0?12:hr);timeStr=hr+(mn!=='00'?':'+mn:'')+ampm;}
   var attractions=eventObj._embedded&&eventObj._embedded.attractions||[];
   var bands=attractions.map(function(a){return(a.name||'').trim();}).filter(Boolean);
+  // v2.84: a placeholder act says nothing; the event name does.
+  if(bands.length&&eventObj.name&&bands.every(function(b){return TM_PLACEHOLDER_ACT.test(b);}))bands=[eventObj.name.trim()];
   if(!bands.length){bands=(eventObj.name||'').split(/\s*(?:,|&|with|feat\.?|vs\.?|\+)\s*/i).map(function(b){return b.trim();}).filter(Boolean);}
   if(!bands.length)
   return null;var ticketUrl=eventObj.url||'',price='';

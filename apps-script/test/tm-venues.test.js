@@ -70,3 +70,24 @@ test('multi-show ticket names', () => {
   for (const n of ['Honeydrops: Three (3) Show Ticket', 'Grateful Shred 2-Day Ticket', 'Two Gallants: Two-Day Pass', 'Wilco 5-Show Ticket']) assert.ok(g.tmIsPackage_(n), n);
   for (const n of ['French 79', 'Two Gallants', 'Three Dog Night', 'Thievery Corporation (2nd show)', undefined]) assert.ok(!g.tmIsPackage_(n), String(n));
 });
+
+test("The List's Shoreline name with the city matches Ticketmaster's (v2.84)", () => {
+  const r = fetchWith({ [idOf('shoreline')]: [
+    tmEvent('Kings of Leon', '2027-09-17', '19:00:00', U('KOL')),
+    tmEvent('Lynyrd Skynyrd', '2027-09-19', '18:30:00', U('LS')),
+  ] });
+  const V = 'Shoreline Amphitheater Mountain View';
+  const out = r.merge([list(V, '2027-09-17', ['Kings Of Leon'], '5:30pm/7pm'), list(V, '2027-09-19', ['Lynyrd Skynyrd', 'Foreigner'], '6:30pm')]);
+  assert.deepEqual(Array.from(out, (e) => e.lk), [U('KOL'), U('LS')]);
+  assert.equal(out[0]._id, 'riotlist-2027-09-17-shoreline-amphitheater-mountain-view', "The List's id is kept");
+});
+
+test('a placeholder act gives way to the event name (v2.84)', () => {
+  const r = fetchWith({ [idOf('uptownnapa')]: [
+    tmEvent('Movie', '2027-01-06', '19:00:00', U('M'), 'Movie Night: Kill Bill 1'),
+    tmEvent('The Movies', '2027-01-07', '19:00:00', U('N'), 'The Movies Live'),
+  ] });
+  assert.deepEqual(Array.from(r.tm, (e) => Array.from(e.bands)), [['Movie Night: Kill Bill 1'], ['The Movies']]);
+  assert.equal(r.g.screenEventType_(['Movie Night: Kill Bill 1'], 'Uptown Theater', {}), 'film');
+  assert.notEqual(r.g.screenEventType_(['Movie Night'], 'The Fillmore', {}), 'film', 'could be a band');
+});
