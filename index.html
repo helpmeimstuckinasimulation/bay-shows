@@ -168,7 +168,13 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.82
+// BAY SHOWS PWA  v19.83
+//
+// Changes vs v19.82: picking a genre MusicBrainz already has on the artist also
+//   casts the owner's vote for it there, without another tap (Darin). Undo, or
+//   removing the genre while the box is open, takes the vote back. Genres set
+//   earlier only get a "vote for it" link; ones MusicBrainz lacks keep the Add
+//   button. MbGenreOffer, mbAutoVotes (GENREPICK block).
 //
 // Changes vs v19.81: one genre control (Darin). "Set genre" picks from
 //   MusicBrainz's genres (type one, or browse) and files the artist under the
@@ -665,7 +671,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.82';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.83';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -2494,6 +2500,10 @@ function mbWantedGenres(fix, options) {
   return out;
 }
 const mbMissingGenres = (wanted, tags) => (wanted || []).filter(t => !(tags || []).includes(t));
+// Genres to vote for without asking: picked just now (`fresh`), still picked,
+// and already on the MusicBrainz artist. Not ones voted, undone or failed.
+const mbAutoVotes = (fresh, wanted, tags, voted, skip) => (fresh || []).filter((t, i, a) => a.indexOf(t) === i
+  && (wanted || []).includes(t) && (tags || []).includes(t) && !voted.includes(t) && !skip.includes(t));
 // Options whose name has every typed word start one of its words; exact first,
 // then names starting with the text, then shorter names.
 function searchGenres(q, options, max) {
@@ -5269,29 +5279,47 @@ const MB_ERRORS = {
 // v19.82: offers to add the hand-set genres MusicBrainz doesn't have on this
 // artist yet, as the owner's votes. info: undefined = checking, null = failed.
 // quiet (Fix links) shows nothing unless there is something to add.
-function MbGenreOffer({ mbid, info, wanted, quiet }) {
-  const [added, setAdded] = useState([]);
+// v19.83: a genre picked just now (fresh) that MusicBrainz already has gets the
+// owner's vote at once; dropping a genre voted for here takes the vote back.
+function MbGenreOffer({ mbid, info, wanted, fresh, quiet }) {
+  const [voted, setVoted] = useState([]);   // votes cast from this box
+  const [skip, setSkip] = useState([]);     // undone or failed: no automatic vote
   const [busy, setBusy] = useState(false);
   const [connect, setConnect] = useState(!!MB_CONNECT_RESULT && MB_CONNECT_RESULT !== 'connected');
   const [msg, setMsg] = useState(() => connect ? (MB_ERRORS[MB_CONNECT_RESULT] || 'MusicBrainz sign-in failed (' + MB_CONNECT_RESULT + ').') : '');
-  if (!wanted.length) return null;
-  const line = { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.5 };
-  const link = { fontSize: '10px', color: 'var(--text3)', textDecoration: 'underline' };
-  const primary = { ...S.actionBtn, fontSize: '11px', padding: '5px 9px', background: '#ba478f', color: '#fff', borderColor: '#ba478f', fontWeight: 700 };
-  if (info === undefined) return quiet ? null : React.createElement("div", { style: { ...line, marginBottom: '6px' } }, "Checking MusicBrainz\u2026");
   const tags = info && info.tags;
-  const missing = mbMissingGenres(wanted, (tags || []).concat(added));
-  if (quiet && !missing.length && !added.length) return null;
-  const names = a => a.map(t => '\u201c' + t + '\u201d').join(', ');
-  const vote = async (up, withdraw, after) => {
+  const vote = async (up, withdraw) => {
     setBusy(true); setMsg('');
-    try { await mbRetryBusy(() => mbApi('tag', { mbid, up, withdraw })); after(); }
-    catch (e) {
+    try {
+      await mbRetryBusy(() => mbApi('tag', { mbid, up, withdraw }));
+      setVoted(v => v.filter(t => !withdraw.includes(t)).concat(up.filter(t => !v.includes(t))));
+    } catch (e) {
       if (e.message === 'mb_connect') setConnect(true);
       else setMsg(MB_ERRORS[e.message] || ('Could not save (' + e.message + ').'));
     }
+    setSkip(k => k.concat(up, withdraw));
     setBusy(false);
   };
+  useEffect(() => {
+    if (busy) return;
+    const dropped = voted.filter(t => !wanted.includes(t) && !skip.includes('-' + t));
+    const up = mbAutoVotes(fresh, wanted, tags, voted, skip);
+    if (dropped.length) { setSkip(k => k.concat(dropped.map(t => '-' + t))); vote(up, dropped); return; }
+    if (up.length) { vote(up, []); return; }
+    // Picked again after being removed: starts over.
+    const keep = skip.filter(t => t[0] === '-' ? voted.includes(t.slice(1)) && !wanted.includes(t.slice(1)) : wanted.includes(t));
+    if (keep.length !== skip.length) setSkip(keep);
+  });
+  const line = { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.5 };
+  const flex = { ...line, display: 'flex', gap: '8px', flexWrap: 'wrap' };
+  const link = { fontSize: '10px', color: 'var(--text3)', textDecoration: 'underline' };
+  const primary = { ...S.actionBtn, fontSize: '11px', padding: '5px 9px', background: '#ba478f', color: '#fff', borderColor: '#ba478f', fontWeight: 700 };
+  if (!wanted.length && !voted.length && !msg) return null;
+  if (info === undefined) return quiet ? null : React.createElement("div", { style: { ...line, marginBottom: '6px' } }, "Checking MusicBrainz\u2026");
+  const missing = mbMissingGenres(wanted, (tags || []).concat(voted));
+  const there = wanted.filter(t => (tags || []).includes(t) && !voted.includes(t));
+  if (quiet && !missing.length && !voted.length) return null;
+  const names = a => a.map(t => '\u201c' + t + '\u201d').join(', ');
   const start = async () => {
     setBusy(true); setMsg('');
     try { const r = await mbApi('start'); if (r.url) window.location.href = r.url; else { setMsg('MusicBrainz sign-in isn\u2019t set up.'); setBusy(false); } }
@@ -5306,14 +5334,17 @@ function MbGenreOffer({ mbid, info, wanted, quiet }) {
     missing.length > 0 && connect && React.createElement("button", { style: primary, disabled: busy, onClick: start }, busy ? 'Opening\u2026' : 'Connect MusicBrainz to add ' + names(missing)),
     missing.length > 0 && !connect && React.createElement("button", {
       style: primary, disabled: busy, title: 'Adds your vote for this genre on the artist\u2019s MusicBrainz page',
-      onClick: () => vote(missing, [], () => setAdded(a => a.concat(missing)))
-    }, busy ? 'Adding\u2026' : 'Add ' + names(missing) + ' to MusicBrainz'),
+      onClick: () => vote(missing, [])
+    }, busy ? 'Saving\u2026' : 'Add ' + names(missing) + ' to MusicBrainz'),
     missing.length > 0 && !tags && React.createElement("div", { style: line }, "Couldn\u2019t check what MusicBrainz already has."),
-    added.length > 0 && React.createElement("div", { style: { ...line, display: 'flex', gap: '8px', flexWrap: 'wrap' } },
-      '\u2713 Added ' + names(added) + ' to MusicBrainz',
-      React.createElement("button", { style: link, disabled: busy, onClick: () => vote([], added, () => setAdded([])) }, "undo"),
+    voted.length > 0 && React.createElement("div", { style: flex },
+      '\u2713 Your vote for ' + names(voted) + ' is on MusicBrainz',
+      React.createElement("button", { style: link, disabled: busy, onClick: () => vote([], voted) }, "undo"),
       React.createElement("button", { style: link, disabled: busy, onClick: disconnect }, "disconnect")),
-    !missing.length && !added.length && React.createElement("div", { style: line }, "\u2713 MusicBrainz has " + names(wanted)),
+    there.length > 0 && React.createElement("div", { style: flex },
+      '\u2713 MusicBrainz has ' + names(there),
+      React.createElement("button", { style: link, disabled: busy, onClick: () => connect ? start() : vote(there, []) },
+        busy ? 'saving\u2026' : connect ? 'connect to vote' : 'vote for ' + (there.length > 1 ? 'them' : 'it'))),
     msg && React.createElement("div", { style: { ...line, color: 'var(--red)' } }, msg));
 }
 
@@ -5463,7 +5494,8 @@ function GenreFixEditor({ name, fix, auto, mbid, mbInfo, maybe, onSet }) {
   const [top, setTop] = useState(main);
   const [sub, setSub] = useState(() => (fix && fix.s && fix.s[0]) || '');
   const save = next => onSet(name, genreFixFromPicks(next));
-  const pick = p => { setQ(''); setTop(p.top); setSub(p.sub); save(toggleGenrePick(picks, p)); };
+  const [fresh, setFresh] = useState([]);   // MB genres picked since the box opened
+  const pick = p => { setQ(''); setTop(p.top); setSub(p.sub); if (p.mb && !isOn(p)) setFresh(f => f.concat([p.mb])); save(toggleGenrePick(picks, p)); };
   const box = { border: '1px dashed var(--border2)', borderRadius: '4px', padding: '8px', marginBottom: '10px', fontSize: '11px', color: 'var(--text2)' };
   const row = { display: 'flex', gap: '5px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '6px' };
   const note = { fontSize: '10px', color: 'var(--text3)', marginBottom: '6px', lineHeight: 1.5 };
@@ -5485,7 +5517,7 @@ function GenreFixEditor({ name, fix, auto, mbid, mbInfo, maybe, onSet }) {
       'In the app: ' + [labelOf(main)].concat((fix.s || []).join(', ') || []).join(' \u203a '),
       others.map(t => React.createElement("button", { key: t, style: { ...small, marginLeft: '6px' },
         onClick: () => save(picks.filter(p => p.top === t).concat(picks.filter(p => p.top !== t))) }, 'Use ' + labelOf(t) + ' instead'))),
-    mbid && React.createElement(MbGenreOffer, { mbid, info: mbInfo, wanted }),
+    mbid && React.createElement(MbGenreOffer, { key: mbid, mbid, info: mbInfo, wanted, fresh }),
     picks.length > 0 && !wanted.length && React.createElement("div", { style: note }, "Pick a more specific genre to add one to MusicBrainz."),
     wanted.length > 0 && !mbid && React.createElement("div", { style: note }, maybe
       ? "To add it to MusicBrainz too, confirm the match in Fix links."
