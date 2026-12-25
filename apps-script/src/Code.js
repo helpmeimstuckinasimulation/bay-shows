@@ -1,6 +1,10 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.87 (movie nights):
+ *   - Ticketmaster writes "MOVIE NIGHT KILL BILL 1" with no colon, so v2.84's film
+ *     rule missed it. Any title that goes on after "Movie Night" is now film.
+ *
  * CHANGES IN v2.86 (subgenre filter):
  *   - Feed taxonomy.tagSub {tag: subgenre} for the tags on current shows, so the
  *     app's House filter finds "tech house" (feedTagSubgenres_ in MbGenres.js).
@@ -532,7 +536,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.86';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.87';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
