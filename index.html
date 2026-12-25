@@ -168,7 +168,10 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.97
+// BAY SHOWS PWA  v19.98
+//
+// Changes vs v19.97 (Darin): "Add to calendar" uses its own event UID, not the
+//   starred calendar's, so iPhone can offer every calendar (calAddUid).
 //
 // Changes vs v19.96 (Darin): the edit card has "Sold out" (No / Yes), which sets or
 //   clears the SOLD OUT badge for everyone (sheet column so, Apps Script v2.90). A
@@ -733,7 +736,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.97';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.98';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -3840,6 +3843,11 @@ function icsFold(line) {
   return out.join('\r\n ');
 }
 const calUid = e => String(e.id || `${e.d}-${calTitle(e)}`).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120) + '@bay-shows';
+// The one-show .ics gets its own UID. Sharing the starred calendar's made iPhone
+// take a show already on that (read-only) subscription for the same entry and
+// offer only that calendar to save to. Same UID every time, so adding a show
+// again can still update the saved copy.
+const calAddUid = e => calUid(e).replace(/@bay-shows$/, '@add.bay-shows');
 function calUtcStamp(ms) {
   const t = new Date(ms);
   return `${t.getUTCFullYear()}${calPad(t.getUTCMonth() + 1)}${calPad(t.getUTCDate())}T${calPad(t.getUTCHours())}${calPad(t.getUTCMinutes())}${calPad(t.getUTCSeconds())}Z`;
@@ -3847,10 +3855,10 @@ function calUtcStamp(ms) {
 // One VEVENT as unfolded lines. `stamp` (DTSTAMP) is omitted for the subscribed
 // calendar, where the Worker adds it, so the pushed text only changes when the
 // show does. A cancelled show stays on the calendar, marked as such.
-function veventLines(e, tm, stamp) {
+function veventLines(e, tm, stamp, uid) {
   const r = calRange(e, tm);
   const link = calLink(e), loc = calLocation(e);
-  const lines = ['BEGIN:VEVENT', 'UID:' + calUid(e)];
+  const lines = ['BEGIN:VEVENT', 'UID:' + (uid || calUid(e))];
   if (stamp) lines.push('DTSTAMP:' + stamp);
   if (r.allDay) lines.push('DTSTART;VALUE=DATE:' + r.start, 'DTEND;VALUE=DATE:' + r.end);
   else lines.push(`DTSTART;TZID=${CAL_TZ}:${r.start}`, `DTEND;TZID=${CAL_TZ}:${r.end}`);
@@ -3866,7 +3874,7 @@ function buildIcs(e, tm, nowMs) {
   const r = calRange(e, tm);
   const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Bay Shows//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH'];
   if (!r.allDay) lines.push(...ICS_VTIMEZONE);
-  lines.push(...veventLines(e, tm, calUtcStamp(nowMs)), 'END:VCALENDAR');
+  lines.push(...veventLines(e, tm, calUtcStamp(nowMs), calAddUid(e)), 'END:VCALENDAR');
   return lines.map(icsFold).join('\r\n') + '\r\n';
 }
 // v19.9 subscribed calendar: one starred show as {u, d, t, v} for the Worker's
