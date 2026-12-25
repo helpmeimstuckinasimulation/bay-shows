@@ -4,7 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 25, 2026
 
-- **19.93** Behind the scenes: when correcting an artist's genre, typing any part of a genre's name finds it, so "gaze" finds shoegaze.
+- **19.94** Behind the scenes: when correcting an artist's genre, typing any part of a genre's name finds it, so "gaze" finds shoegaze.
 - **19.92** Behind the scenes: when an artist's Bandcamp link is corrected with an album or track page, the app saves the artist's main page instead.
 
 ## December 24, 2026
