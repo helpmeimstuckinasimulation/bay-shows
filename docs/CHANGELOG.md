@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 25, 2026
 
+- **Listings** A show sold by two ticket sellers at different times no longer appears twice, such as Hip Abduction at the Castro.
 - **19.99** More artists have an Apple Music link. If one is missing, the artist page asks Apple when you open it with Apple Music as your first choice, when the artist has no other listening link, or when you tap ▾.
 - **19.98** "Add to calendar" should now let you pick any calendar on your phone, even for a show that is already on your starred-shows calendar.
 - **19.97** You can mark a show as sold out, or clear a wrong SOLD OUT label, with "Sold out" on the edit form (⋯, then "Edit this show"). If the show's own listing changes later, the listing wins.
