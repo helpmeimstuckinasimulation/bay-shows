@@ -11,7 +11,7 @@ const m = html.match(/\/\/ SUBGENREFILTER_BEGIN[\s\S]*?\/\/ SUBGENREFILTER_END/)
 assert.ok(m, 'index.html is missing the SUBGENREFILTER block');
 const ctx = {};
 vm.createContext(ctx);
-vm.runInContext(m[0] + '\n;globalThis.__t = toggleGenrePick; globalThis.__p = genreFilterPasses; globalThis.__s = setTagSubgenres;', ctx);
+vm.runInContext(m[0] + '\n;globalThis.__t = toggleGenreFilter; globalThis.__p = genreFilterPasses; globalThis.__s = setTagSubgenres;', ctx);
 const SUBS = {
   Metal: ['Doom/Sludge/Stoner', 'Thrash'],
   'Indie/Alt': ['Indie Pop', 'Shoegaze/Dream Pop'],

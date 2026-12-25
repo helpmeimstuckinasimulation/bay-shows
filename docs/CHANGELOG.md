@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 24, 2026
 
+- **19.91** Behind the scenes: correcting an artist's genre works again. It stopped saving in 19.89.
 - **19.90** Subgenre filters also find narrower tags: House now includes tech house, deep house and afro house, and Bass includes dubstep and drum and bass.
 - **19.89** Filters can combine subgenres from different genres, such as Doom and Shoegaze. Pick the genres, then the subgenres you want under each; a genre with none picked shows everything in it.
 - **19.88** The main list and artist pages show only links to the show itself, such as tickets. The venue's website is on its venue page.
