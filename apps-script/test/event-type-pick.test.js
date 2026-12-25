@@ -95,3 +95,22 @@ test('an added show keeps its type; one without a type is sorted by the build', 
   assert.deepEqual([out[0].et, out[0].etSet], ['dance', true]);
   assert.deepEqual([out[1].et, out[1].etSet], ['comedy', undefined]);
 });
+
+test('sold out set in the edit form reaches the feed; a later change at the source wins', () => {
+  const s = server(), id = 'foopee-2026-12-30-x';   // posts are stamped 2026-12-22T20:00Z
+  const build = ev => { s.ctx.applyUserChanges([ev], s.ctx.loadUserChanges('2026-12-22').edits, {}); return ev; };
+  s.post({ type: 'edit', event: { event_id: id, so: 'yes' } });
+  assert.deepEqual(s.rows[0], [...COLS, 'so'], 'the sheet gets the column');
+  s.post({ type: 'edit', event: { event_id: id, p: '20' } });
+  let ev = build({ id, so: false });
+  assert.deepEqual([ev.so, ev.p, ev.sot], [true, '20', undefined], 'no sold-out time, so no alert');
+  assert.equal(plain(s.ctx.compactEventV2_(ev, null)).so, true, 'sent in the compact feed');
+  assert.equal(build({ id, so: false, ra: '2026-12-22T10:00:00Z' }).so, true);
+  assert.equal(build({ id, so: false, ra: '2026-12-23T10:00:00Z' }).so, false, 'tickets came back after the edit');
+  s.post({ type: 'edit', event: { event_id: id, so: 'no' } });
+  ev = build({ id, so: true, sot: '2026-12-21T10:00:00Z' });
+  assert.deepEqual([ev.so, ev.sot], [false, undefined]);
+  assert.equal(build({ id, so: true, sot: '2026-12-23T10:00:00Z' }).so, true, 'sold out after the edit');
+  s.post({ type: 'edit', event: { event_id: id, so: 'maybe' } });
+  assert.equal(build({ id, so: true }).so, false, 'an unknown value is ignored');
+});
