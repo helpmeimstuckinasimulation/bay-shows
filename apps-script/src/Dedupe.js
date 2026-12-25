@@ -141,11 +141,13 @@ function dedupeInfo(ev) {
   return info;
 }
 
-function dedupeSameShow(a, b) {
+function dedupeSameShow(a, b) { return dedupeTimesClose(a, b) && dedupeSameActs(a, b); }
+
+// Same night, venue and a shared act, whatever the times.
+function dedupeSameActs(a, b) {
   if (a.date !== b.date) return false;
   var ia = dedupeInfo(a), ib = dedupeInfo(b);
   if (!ia.vk || ia.vk !== ib.vk || DEDUPE_NO_VENUE[ia.vk]) return false;
-  if (!dedupeTimesClose(a, b)) return false;
   if (dedupePartsMatch(ia.parts, ib.parts)) return true;
   // v2.85: the act before a colon, only between The List and another source (two
   // listings from one seller can share a series name: "Fest: A", "Fest: B").

@@ -168,7 +168,11 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.94
+// BAY SHOWS PWA  v19.95
+//
+// Changes vs v19.94 (Darin): estimated end times allow for unlisted openers, room
+//   size and kind of event (an 8pm arena show ends ~11pm, was 9:30). A show with
+//   no start says "time not listed", not just a guessed end that read as a start.
 //
 // Changes vs v19.93 (Darin): the "Set genre" box finds any part of a genre's name
 //   ("gaze" finds shoegaze), after names and words that start with the text. Shows
@@ -722,7 +726,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.94';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.95';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -3288,6 +3292,7 @@ function eventTypeOf(event) {
 }
 // EVENT_TYPE_END
 
+// TIMES_BEGIN (tested by apps-script/test/times.test.js)
 // ── Time / end-time inference ─────────────────────────────────────
 const pad = n => String(n).padStart(2, '0');
 
@@ -3337,16 +3342,31 @@ function isWeekendDate(dateStr) {
   return dow === 5 || dow === 6;
 }
 
+// v19.95: estimated length when no end is listed. Listings often leave out the
+// opener, so one name doesn't mean one set; big rooms almost never have just one.
+const BIG_ROOM_RE = /chase center|warriors stadium|oakland arena|golden 1|sap center|levi'?s stadium|49'?ers stadium|shoreline amph|concord pavilion|greek theat|cow palace|bill graham civic|frost amph/i;
+const THEATER_ROOM_RE = /fox theat|masonic|warfield|paramount theat|uc theat|regency ballroom|castro theat|san jose civic|uptown theat|^(the )?fillmore$/i;
+const ONE_SET_ROOM_RE = /yoshi'?s|sfjazz|biscuits & blues|cobb'?s comedy|punch line/i;   // 90-minute seatings
+const TYPE_LENGTH = { comedy: 90, film: 120, theater: 150, dance: 120, sports: 150, karaoke: 180, happy_hour: 120, other: 120 };
+
 function inferEndMins(startMins, event) {
-  const numActs = Math.max(artistArray(event.a).length, 1);
-  const isWeekend = isWeekendDate(event.d);
-  const isDJ = event._isDJ;
-  if (isDJ) return startMins + (isWeekend ? 5 * 60 : 4 * 60);
   const h = Math.floor(startMins / 60) % 24;
-  if (h < 12) return startMins + Math.min(numActs * 45, 150);
-  if (h < 17) return startMins + Math.min(numActs * 50, 180);
-  if (h < 21) return startMins + Math.min(numActs * 60 + 30, isWeekend ? 240 : 210);
-  return startMins + Math.min(numActs * 60, isWeekend ? 300 : 240);
+  const venue = String(event.v || '');
+  if (event._isDJ) {
+    // Medians of the club nights that do list an end (2026-12): 5 h, or 4 h for
+    // early evenings and late weeknight starts.
+    const short = (h >= 17 && h < 20) || (h >= 22 && !isWeekendDate(event.d));
+    return startMins + (short ? 4 : 5) * 60;
+  }
+  if (event.et === 'sports' && /levi'?s stadium|49'?ers stadium/i.test(venue)) return startMins + 195;
+  const big = BIG_ROOM_RE.test(venue);
+  if (TYPE_LENGTH[event.et]) return startMins + (event.et === 'comedy' && big ? 120 : TYPE_LENGTH[event.et]);
+  if (ONE_SET_ROOM_RE.test(venue)) return startMins + 90;
+  const numActs = Math.max(artistArray(event.a).length, 1);
+  const byActs = Math.min(120 + (numActs - 1) * 45, h >= 5 && h < 17 ? 420 : 270);
+  const end = startMins + Math.max(byActs, big ? 180 : THEATER_ROOM_RE.test(venue) ? 150 : 0);
+  // Bars close at 2am; a show that starts after midnight still gets an hour.
+  return h >= 17 ? Math.max(Math.min(end, 26 * 60), startMins + 60) : end;
 }
 
 function eventTimings(event) {
@@ -3367,6 +3387,8 @@ function eventTimings(event) {
   }
   return { startMins, endMins, doorsMins, showMins, endExplicit, hasTime };
 }
+
+// TIMES_END
 
 function effectiveStartMins(event) {
   return eventTimings(event).startMins;
@@ -4602,6 +4624,8 @@ function EventCard({ event, fm, pick, showHidden, onUnhide, onUnmute, tags, tick
 
   const venueTimeParts = (() => {
     const { startMins, endMins, doorsMins, showMins, endExplicit, hasTime } = eventTimings(event);
+    // Without a start, an estimated end reads like a start time.
+    if (!hasTime && !endExplicit) return ['time not listed'];
     const parts = [];
     if (doorsMins !== null && showMins !== null && doorsMins !== showMins)
       parts.push(`doors ${minsToDisplay(doorsMins)}`);
