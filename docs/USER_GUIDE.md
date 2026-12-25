@@ -1,6 +1,6 @@
 # Bay Shows user guide
 
-Covers version 19.93. Newest changes: see the [change log](CHANGELOG.md).
+Covers version 19.94. Newest changes: see the [change log](CHANGELOG.md).
 
 Bay Shows lists live shows, club nights and other events around the Bay Area, gathered several times a day from venue sites, ticket sellers and local listings. It's free and has no ads. Open it at [helpmeimstuckinasimulation.github.io/bay-shows](https://helpmeimstuckinasimulation.github.io/bay-shows/).
 

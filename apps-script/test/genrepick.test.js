@@ -13,7 +13,7 @@ const m = html.match(/\/\/ GENREPICK_BEGIN[\s\S]*?\/\/ GENREPICK_END/);
 assert.ok(m, 'index.html is missing the GENREPICK block');
 const ctx = {};
 vm.createContext(ctx);
-vm.runInContext(m[0] + '\n;globalThis.__g = { genreOptions, genrePicksFromFix, genreFixFromPicks, toggleGenrePick, mbWantedGenres, mbMissingGenres, mbAutoVotes, searchGenres, genrePickLabel };', ctx);
+vm.runInContext(m[0] + '\n;globalThis.__g = { genreOptions, genrePicksFromFix, genreFixFromPicks, toggleGenrePick, mbWantedGenres, mbMissingGenres, mbAutoVotes, searchGenres, genreEnterPick, genrePickLabel };', ctx);
 const G = ctx.__g;
 const plain = o => JSON.parse(JSON.stringify(o));
 const O = G.genreOptions(['Punk/HC', 'Indie/Alt', 'Electronic'],
@@ -83,6 +83,25 @@ test('typing finds genres: exact first, any spelling, any word', () => {
   assert.deepEqual(f('dreampop')[0], 'dream pop');
   assert.deepEqual(f('zzz'), []);
   assert.deepEqual(f('  '), []);
+});
+
+test('typing finds any part of a word, after names and words that start with it', () => {
+  const o = ['shoegaze', 'metalcore', 'post-hardcore', 'hardcore punk', 'coregrind', 'dark core'].map(mb => ({ mb, top: 'X', sub: '' }));
+  const f = (q, max) => plain(G.searchGenres(q, o, max || 10).map(G.genrePickLabel));
+  assert.deepEqual(f('gaze'), ['shoegaze']);
+  assert.deepEqual(f('core'), ['coregrind', 'dark core', 'metalcore', 'hardcore punk', 'post-hardcore']);
+  assert.deepEqual(f('core pun'), ['hardcore punk'], 'every typed word must match');
+  assert.deepEqual(f('core', 2), ['coregrind', 'dark core'], 'inside-word matches never push out better ones');
+});
+
+test('Enter picks only an obvious first result', () => {
+  const o = ['doomgaze', 'shoegaze', 'punk', 'pop punk'].map(mb => ({ mb, top: 'X', sub: '' }));
+  const enter = q => G.genreEnterPick(q, G.searchGenres(q, o, 40));
+  assert.equal(enter('gaze'), false, 'two inside-word matches');
+  assert.equal(enter('shoeg'), true);
+  assert.equal(enter('hoeg'), true, 'the only match');
+  assert.equal(enter('Punk'), true);
+  assert.equal(enter('zzz'), false);
 });
 
 test('wired up: one control, no Tag genres button', () => {
