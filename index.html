@@ -4289,7 +4289,7 @@ function EventFormFields({ form, set, venueControl }) {
     ),
     formRow(
       // appearance none: iOS otherwise keeps date inputs at their own width.
-      formCell("Date", React.createElement("input", { type: 'date', style: { ...FORM_BOX, WebkitAppearance: 'none', appearance: 'none' }, value: form.d, onChange: set('d') })),
+      formCell("Date", React.createElement("input", { type: 'date', style: { ...FORM_BOX, WebkitAppearance: 'none', appearance: 'none' }, value: form.d, onChange: set('d') }), form.so !== undefined ? 1.6 : 1),
       text("Price", "p", "e.g. 15"),
       form.so !== undefined && formCell("Sold out", React.createElement("select", { style: FORM_BOX, value: form.so, onChange: set('so') },
         React.createElement("option", { value: 'no' }, "No"),
