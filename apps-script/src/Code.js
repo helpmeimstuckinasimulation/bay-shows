@@ -1,6 +1,11 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.89 (live shows that only 19hz lists):
+ *   - Such a show carries lv:1, and the app lists it under Shows instead of Club,
+ *     when 19hz gives it only non-electronic genres and 2+ of its acts have their
+ *     own genre, none electronic (liveActsOn19hz_ in EventTypes.js).
+ *
  * CHANGES IN v2.88 (start and end times):
  *   - A listing dropped as a copy passes its times to the kept one where that has
  *     none (copyTimes_): The List had Earth, Wind & Fire untimed, and only
@@ -2332,6 +2337,7 @@ var finalPrice = priceRef.value || price;
   var vDef=venueDefaultGenre_(venue,venueRegistry||{},overrides||{});
   if(vDef)out.vg=currentGenreNames_([vDef])[0];
   if(gInfo.fromVenue)out.gv=1;
+  if(source==='19hz'&&et==='live'&&!out.dj&&liveActsOn19hz_(dedupedTags,artists,mbCache,overrides,taxonomy||SG2G))out.lv=1;
   return ev._communityType?setUserEventType_(out,ev._communityType):out;}
 
 // ─── MB-derived subgenre ──────────────────────────────────────────────────────

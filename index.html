@@ -168,7 +168,10 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.95
+// BAY SHOWS PWA  v19.96
+//
+// Changes vs v19.95 (Darin): a show only 19hz lists goes to Shows, not Club, when
+//   the build finds its genres and its artists aren't electronic (feed `lv`).
 //
 // Changes vs v19.94 (Darin): estimated end times allow for unlisted openers, room
 //   size and kind of event (an 8pm arena show ends ~11pm, was 9:30). A show with
@@ -726,7 +729,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.95';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.96';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -3283,7 +3286,7 @@ function classifyDJ(event, djOverrides) {
   if (event.dj === true) return true;
   if (event.s && EB_DJ_SOURCES.has(event.s)) return true;
   if (event.et === 'dj') return true;
-  return event.s === '19hz';
+  return event.s === '19hz' && !event.lv;   // lv: the build found live acts (liveActsOn19hz_)
 }
 // The type a form shows for an event, in line with the tab it is listed on.
 function eventTypeOf(event) {

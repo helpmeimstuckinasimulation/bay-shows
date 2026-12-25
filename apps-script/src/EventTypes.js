@@ -108,6 +108,28 @@ function screenEventType_(artists, venue, ev) {
   return null;
 }
 
+// v2.89: a show only 19hz lists goes to Bay Club, since 19hz is a club calendar.
+// Not when its genres and its acts both say otherwise (Big Sean + Leon Thomas,
+// tagged hip-hop / R&B). Darin (2026-12-25) chose this narrow test: going by the
+// acts alone would have moved 53 club nights, nearly all wrongly, because DJs and
+// parties share names with bands. All of:
+//  - 19hz gives at least one genre we know, and none is electronic;
+//  - 2+ acts have their own (looked-up or hand-set) genre, and none is electronic.
+// The app reads the result as `lv` (classifyDJ in index.html).
+function liveActsOn19hz_(tags, artists, mbCache, overrides, tx) {
+  if (eventScreenOff_()) return false;
+  var electronic = function (g) { return !!ELECTRONIC_BUCKETS_[g] || currentGenreNames_([g])[0] === 'Electronic'; };
+  var listed = (tags || []).map(function (t) { return tagToBucket_(t, tx); }).filter(Boolean);
+  if (!listed.length || listed.some(electronic)) return false;
+  var own = {};
+  (artists || []).forEach(function (a) {
+    var g = a && artistOwnGenre_(a, mbCache || {}, overrides || {}, tx);
+    if (g) own[artistCacheKey(a)] = g;
+  });
+  var keys = Object.keys(own);
+  return keys.length >= 2 && !keys.some(function (k) { return electronic(own[k]); });
+}
+
 // An act named as a DJ ("dj Nate", "LETTUCE ROCK DJs", "DJ Huffy and D Unico").
 function isDjActName_(name) { return DJ_ACT_RE_.test(String(name || '').trim()); }
 

@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 25, 2026
 
+- **19.96** Some concerts that only a club calendar lists now appear under SHOWS instead of CLUB: those where neither the listed genres nor the artists are electronic, such as a hip-hop and R&B bill.
 - **19.95** Estimated end times are more realistic: an arena show that starts at 8pm now runs to about 11pm instead of 9:30pm. A show with no start time says "time not listed" instead of showing only a guessed end time.
 - **Listings** Shows whose start time was missing now use the one from their ticket listing when it has one, such as Earth, Wind & Fire at the Greek Theatre. When a ticket seller and another listing disagree on the start, the ticket seller's time is shown. Listed end times are used more often, and noon shows have the right time.
 - **19.94** Behind the scenes: when correcting an artist's genre, typing any part of a genre's name finds it, so "gaze" finds shoegaze.
