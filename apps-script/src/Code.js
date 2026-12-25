@@ -9,8 +9,11 @@
  *     impossible hours ("30pm") are dropped; doors listed after the show are swapped.
  *   - End times on The List ("9pm til 1am") were parsed but never used.
  *   - Eventim's 00:00 is a placeholder, not a midnight show.
- *   - _meta.time_diffs: up to 40 shows where Ticketmaster's start is neither the
- *     kept listing's doors nor its show time, to check by hand.
+ *   - The ticket seller's start beats The List's and 19hz's (Darin: it's what people
+ *     paying see). Sellers list the show time, not doors: 140 of 144 Eventim shows
+ *     already agreed with The List (2026-12-25). SeatGeek (resale) doesn't count.
+ *     A List show and its only ticket listing match up to 4 h apart, not 90 min.
+ *   - _meta.time_diffs: up to 40 shows whose start the ticket seller changed.
  *
  * CHANGES IN v2.87 (movie nights):
  *   - Ticketmaster writes "MOVIE NIGHT KILL BILL 1" with no colon, so v2.84's film
@@ -1854,7 +1857,7 @@ function mergeEvents(rlRaw,hzRaw,today,meta,allVenueRaw,communityRaw,fsStamp){
   var timeDiffs=[],dropped=[],stats={hzNorm:0,hzRec:0,venueNew:0,rlWholeVenue:0,sameTime:0},sameTimeOn=dedupeSameTimeOn_(),sameTimeUsed=new Set();
   // keep: the listing that stays; dup: its second copy; isNew: true when the
   // pre-v2.36 rules would have kept dup (it had an id clients may hold).
-  function absorb(keep,dup,isNew){copyTimes_(keep,dup);noteTimeDiff_(timeDiffs,keep,dup);if(!keep.lk&&dup.lk)keep.lk=dup.lk;if(ticketRawSoldOut_(dup))keep._soCopy=true;dropped.push({keep:keep,dup:dup,isNew:isNew});}
+  function absorb(keep,dup,isNew){copyTimes_(keep,dup);noteTicketTime_(keep,dup);if(!keep.lk&&dup.lk)keep.lk=dup.lk;if(ticketRawSoldOut_(dup))keep._soCopy=true;dropped.push({keep:keep,dup:dup,isNew:isNew});}
   var hzIndex={},hzNorm={};
   hzRaw.forEach(function(ev){
     const parsed=parse19hzTitle(ev.title);
@@ -1883,7 +1886,7 @@ function mergeEvents(rlRaw,hzRaw,today,meta,allVenueRaw,communityRaw,fsStamp){
   function addVenueEvent(ev){
     var key=ev.date+'|'+venueSlug(ev.venue)+'|'+slug((ev.bands||[''])[0]).substring(0,15);
     var rlSame=rlIndex[ev.date+'|'+venueSlug(ev.venue)];
-    var twin=dedupeFind(rlNorm,ev);
+    var twin=dedupeFind(rlNorm,ev)||ticketFarTwin_(rlNorm,ev,allVenueRaw);
     if(twin){absorb(twin,ev,!rlSame&&!hzIndex[key]&&!venueIndex[key]);return;}
     if(ev._linkOnly)return;   // v2.85: only there to give a listed show its link
     // v2.85: "Hopmonk" + town has another slug than the venue's own source.
@@ -1928,7 +1931,8 @@ function mergeEvents(rlRaw,hzRaw,today,meta,allVenueRaw,communityRaw,fsStamp){
   Logger.log('mergeEvents: v2.36 matching dropped '+newDrops.length+' more copies ('+stats.hzNorm+' 19hz vs The List, '+
              stats.hzRec+' 19hz recurring, '+stats.venueNew+' venue sources); '+akaCount+' old ids passed on as aka; '+
              stats.rlWholeVenue+' venue-source listings dropped by the whole-venue rule for The List; '+stats.sameTime+' venue listings merged into a 19hz listing at the same time (v2.65)');
-  if(timeDiffs.length)Logger.log('mergeEvents: '+timeDiffs.length+' start times differ from Ticketmaster: '+timeDiffs.slice(0,40).join('; '));
+  out.forEach(function(ev){ticketTimeWins_(ev,timeDiffs);});
+  if(timeDiffs.length)Logger.log('mergeEvents: '+timeDiffs.length+' start times taken from the ticket seller: '+timeDiffs.slice(0,40).join('; '));
   if(meta)LAST_TIME_DIFFS_=timeDiffs.slice(0,40);
   return out;
 }
@@ -1951,16 +1955,46 @@ function copyTimes_(keep,dup){
   if(c.t||c.te)keep._copyT=c;
 }
 
-// Shows whose Ticketmaster start is neither the doors nor the show time kept.
+// ── The ticket seller's start wins (v2.88) ──
+// A listing whose time comes from where the tickets are sold. 19hz rows can carry
+// a ticket link, but their time is 19hz's own. SeatGeek is resale.
+function isTicketListing_(ev){
+  if(ev.title!==undefined||ev._listOrigin||ev._source==='community')return false;
+  return ev._source==='yoshis'||(isTicketUrl(ev.lk)&&!/seatgeek|bandsintown/i.test(ev.lk));
+}
+function noteTicketTime_(keep,dup){
+  if(!isTicketListing_(dup))return;
+  var t=rawTimes_(dup).t;
+  if(t)(keep._tix=keep._tix||[]).push(t);
+}
+
+// The List show that ev (a ticket listing) is for when their times are too far
+// apart for dedupeFind: same venue, night and act, one listing on each side (two
+// would be an early and a late show), at most 4 h apart.
+function ticketFarTwin_(rlNorm,ev,all){
+  if(!isTicketListing_(ev))return null;
+  var vk=dedupeInfo(ev).vk,at=dedupeStartMins(ev);
+  if(at===null)return null;
+  var hits=(rlNorm[ev.date+'|'+vk]||[]).filter(function(l){return dedupeSameActs(l,ev);});
+  if(hits.length!==1||!dedupeTimesClose(hits[0],ev,240))return null;
+  var other=(all||[]).some(function(o){
+    return o!==ev&&o.date===ev.date&&isTicketListing_(o)&&dedupeStartMins(o)!==at&&dedupeSameActs(o,ev);
+  });
+  return other?null:hits[0];
+}
+
+// Sets _tixT where no seller agrees with the kept doors or show time. With several
+// sellers' times, the closest one to the kept start.
 var LAST_TIME_DIFFS_=[];
-function noteTimeDiff_(list,keep,dup){
-  if(!/ticketmaster|ticketweb|livenation/i.test(dup.lk||''))return;
-  var k=rawTimes_(keep),d=rawTimes_(dup);
-  if(!k.t||!d.t)return;
-  var at=rlTimeToMins(d.t);
-  if(at===rlTimeToMins(k.t)||(k.t_show&&at===rlTimeToMins(k.t_show)))return;
+function ticketTimeWins_(keep,diffs){
+  if(!keep._tix||(!keep._listOrigin&&keep.title===undefined))return;
+  var k=rawTimes_(keep);
+  if(!k.t)return;   // copyTimes_ already filled it in
+  var doors=rlTimeToMins(k.t),show=k.t_show?rlTimeToMins(k.t_show):doors;
+  if(keep._tix.some(function(t){var m=rlTimeToMins(t);return m===doors||m===show;}))return;
+  keep._tixT=keep._tix.slice().sort(function(a,b){return Math.abs(rlTimeToMins(a)-show)-Math.abs(rlTimeToMins(b)-show);})[0];
   var name=keep._parsed?(keep._parsed.artists||[])[0]:(keep.bands||[])[0];
-  list.push(keep.date+' '+(name||keep.title||'')+': '+k.t+(k.t_show?'/'+k.t_show:'')+' vs '+d.t);
+  diffs.push(keep.date+' '+(name||'')+': '+k.t+(k.t_show?'/'+k.t_show:'')+' -> '+keep._tixT);
 }
 
 // Meta key an event's first-seen stamp lives under (null: community add).
@@ -2220,6 +2254,11 @@ var timeEnd=isHz?(ev.time_end||''):(isCommunity?(ev.tEnd||''):rlTimes.te);
 const copyT=ev._copyT||{};   // v2.88: from a copy of this show (copyTimes_)
 if(!time&&copyT.t){time=copyT.t;t_show=copyT.t_show||'';}
 if(!timeEnd&&copyT.te)timeEnd=copyT.te;
+if(ev._tixT){   // v2.88: the ticket seller's start wins (ticketTimeWins_); earlier doors stay
+  const tixM=rlTimeToMins(ev._tixT),endM=rlTimeToMins(timeEnd);
+  if(t_show&&rlTimeToMins(time)<tixM)t_show=ev._tixT;else{time=ev._tixT;t_show='';}
+  if(endM!==null&&(endM-tixM+1440)%1440>720)timeEnd='';   // now ends before it starts
+}
 var priceRef = { value: price };
 var artists = cleanArtistNamesForVenue(
   isHz ? parsed.artists : (ev.bands || []),

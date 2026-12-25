@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { loadScript, plain } = require('./harness');
+const { loadScript } = require('./harness');
 
 const D = '2027-09-05';
 const build = () => loadScript({ now: '2026-12-25T20:00:00Z' });
@@ -49,24 +49,36 @@ test('an untimed show takes the start from its Ticketmaster copy', () => {
   assert.deepEqual(out, [{ t: '7pm', t_show: '', te: '', s: 'foopee' }]);
 });
 
-test('a listed time is kept, and a different act that night lends nothing', () => {
-  assert.equal(merge([list('Greek Theater', ['Remi Wolf'], '6pm/7pm')], [], [tm('Greek Theatre', ['Remi Wolf'], '7:30pm')])[0].t, '6pm');
+test("the ticket seller's start wins, and a different act that night lends nothing", () => {
+  const one = (rl, ...tix) => {
+    const out = merge([list('Greek Theater', ['Remi Wolf'], rl)], [], tix.map((t) => tm('Greek Theatre', ['Remi Wolf'], t)));
+    assert.equal(out.length, 1, rl + ' vs ' + tix);
+    return [out[0].t, out[0].t_show, out[0].te];
+  };
+  assert.deepEqual(one('6pm/7pm', '7:30pm'), ['6pm', '7:30pm', '']);     // doors stay
+  assert.deepEqual(one('7pm/8pm', '6pm'), ['6pm', '', '']);
+  assert.deepEqual(one('9pm', '8pm'), ['8pm', '', '']);
+  assert.deepEqual(one('8pm', '6pm'), ['6pm', '', '']);                  // Hip Abduction at the Castro, 2 h apart
+  assert.deepEqual(one('6pm/7pm', '7pm'), ['6pm', '7pm', '']);
+  assert.deepEqual(one('6pm/7pm', '6pm'), ['6pm', '7pm', '']);
+  assert.deepEqual(one('7pm', '7pm', '8pm'), ['7pm', '', '']);           // one seller agrees
+  assert.deepEqual(one('6pm til 9pm', '7pm'), ['7pm', '', '9pm']);
   assert.equal(merge([list('Greek Theater', ['Remi Wolf'], 'a/a')], [], [tm('Greek Theatre', ['Tove Lo'], '7pm')])[0].t, '');
+});
+
+test('early and late shows, 19hz and resale', () => {
+  const T = (meta, lk) => Object.assign(tm('Greek Theatre', ['Remi Wolf'], meta), lk ? { lk } : {});
+  // Two ticketed shows, one line on The List: the far one must not move it.
+  assert.equal(merge([list('Greek Theater', ['Remi Wolf'], '7pm')], [], [T('7pm'), T('10pm')])[0].t, '7pm');
+  assert.equal(merge([list('Greek Theater', ['Remi Wolf'], '8pm')], [], [T('7:30pm', 'https://seatgeek.com/x')])[0].t, '8pm');
+  const h = merge([], [hz('Remi Wolf @ Greek Theatre (Berkeley)', '8:00pm', '11:00pm')], [T('7:30pm')]);
+  assert.deepEqual([h.length, h[0].t, h[0].te], [1, '7:30pm', '11:00pm']);
 });
 
 test("19hz's end time carries over for the same show only", () => {
   const l = () => [list('Public Works', ['Some DJ'], '9pm')];
   assert.equal(merge(l(), [hz('Some DJ @ Public Works (San Francisco)', '9:00pm', '2:00am')], [])[0].te, '2:00am');
   assert.equal(merge(l(), [hz('Another Party @ Public Works (San Francisco)', '10:00pm', '4:00am')], [])[0].te, '');
-});
-
-test('Ticketmaster starts that disagree are noted, doors or show matches are not', () => {
-  const g = build(), out = [];
-  const note = (a, b) => g.noteTimeDiff_(out, list('Greek Theater', ['X'], a), tm('Greek Theatre', ['X'], b));
-  note('7pm/8pm', '8pm'); note('7pm/8pm', '7pm'); note('a/a', '7pm');
-  assert.equal(out.length, 0);
-  note('7pm/8pm', '7:30pm');
-  assert.deepEqual(plain(out), [D + ' X: 7pm/8pm vs 7:30pm']);
 });
 
 test("Eventim's midnight placeholder is not a start time", () => {
