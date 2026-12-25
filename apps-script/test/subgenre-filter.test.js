@@ -11,7 +11,7 @@ const m = html.match(/\/\/ SUBGENREFILTER_BEGIN[\s\S]*?\/\/ SUBGENREFILTER_END/)
 assert.ok(m, 'index.html is missing the SUBGENREFILTER block');
 const ctx = {};
 vm.createContext(ctx);
-vm.runInContext(m[0] + '\n;globalThis.__t = toggleGenrePick; globalThis.__p = genreFilterPasses;', ctx);
+vm.runInContext(m[0] + '\n;globalThis.__t = toggleGenrePick; globalThis.__p = genreFilterPasses; globalThis.__s = setTagSubgenres;', ctx);
 const SUBS = {
   Metal: ['Doom/Sludge/Stoner', 'Thrash'],
   'Indie/Alt': ['Indie Pop', 'Shoegaze/Dream Pop'],
@@ -49,4 +49,15 @@ test('no genre picked: everything passes; a subgenre without its genre is ignore
 test('adding a genre keeps picked subgenres; removing one drops only its own', () => {
   assert.deepEqual(toggle(['Metal'], ['Thrash'], 'Indie/Alt'), { genres: ['Metal', 'Indie/Alt'], subgenres: ['Thrash'] });
   assert.deepEqual(toggle(['Metal', 'Indie/Alt'], ['Thrash', 'Indie Pop'], 'Metal'), { genres: ['Indie/Alt'], subgenres: ['Indie Pop'] });
+});
+
+test('narrower tags count as their subgenre once the feed says so (v19.90)', () => {
+  assert.equal(passes('Electronic', ['tech house'], ['Electronic'], ['House']), false);   // older feed
+  ctx.__s({ 'tech house': 'House', bad: 3 });
+  assert.equal(passes('Electronic', ['Tech House'], ['Electronic'], ['House']), true);
+  assert.equal(passes('Electronic', ['tech house'], ['Electronic'], ['Techno']), false);
+  assert.equal(passes('Electronic', ['bad', 'constructor'], ['Electronic'], ['House']), false);
+  ctx.__s(undefined);
+  assert.equal(passes('Electronic', ['tech house'], ['Electronic'], ['House']), false);
+  assert.ok(html.includes('setTagSubgenres(taxonomy && taxonomy.tagSub)'));
 });

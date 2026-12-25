@@ -139,3 +139,12 @@ test('recent list from the Worker needs the feed secret', () => {
   assert.equal(plain(s2.mbRecentlyTagged_()).length, 1);
   assert.equal(auth, 'Bearer abc');
 });
+
+test('tagSub: listing tags on current shows map to their subgenre (v2.86)', () => {
+  const s = loadScript();
+  const tm = { tagToSub: { 'tech house': 'House', house: 'House', dubstep: 'Bass', odd: 'Gone' }, subToTop: {}, topOnly: { electronic: 'Electronic' } };
+  s.setActiveSubgenreMaps_(tm);
+  const evs = [{ sg: ['Tech House', 'house', 'electronic'] }, { sg: ['tribal house', 'top 40', 'odd'] }, { sg: [] }, {}];
+  assert.deepEqual(plain(s.feedTagSubgenres_(evs, tm, { Electronic: ['Bass', 'House'] })), { 'tech house': 'House', 'tribal house': 'House' });
+  assert.deepEqual(plain(s.feedTagSubgenres_(evs, null, {})), {});
+});
