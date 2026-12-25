@@ -168,7 +168,12 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.92
+// BAY SHOWS PWA  v19.93
+//
+// Changes vs v19.92 (Darin): the "Set genre" box finds any part of a genre's name
+//   ("gaze" finds shoegaze), after names and words that start with the text. Shows
+//   up to 40 matches (was 14). Enter no longer picks an inside-word match unless
+//   it is the only one.
 //
 // Changes vs v19.91 (Darin): Fix links trims a pasted Bandcamp album, track or merch
 //   page to the artist's page, and refuses bandcamp.com search / tag pages.
@@ -712,7 +717,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.92';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.93';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -2550,19 +2555,30 @@ const mbMissingGenres = (wanted, tags) => (wanted || []).filter(t => !(tags || [
 // and already on the MusicBrainz artist. Not ones voted, undone or failed.
 const mbAutoVotes = (fresh, wanted, tags, voted, skip) => (fresh || []).filter((t, i, a) => a.indexOf(t) === i
   && (wanted || []).includes(t) && (tags || []).includes(t) && !voted.includes(t) && !skip.includes(t));
-// Options whose name has every typed word start one of its words; exact first,
-// then names starting with the text, then shorter names.
+// Options whose name contains every typed word, anywhere ("gaze" finds
+// shoegaze). Exact first, then names starting with the text, then words starting
+// with it, then matches inside a word; shorter names first within each.
 function searchGenres(q, options, max) {
   const fold = x => String(x).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, ' and ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const f = fold(q);
   if (!f) return [];
   const words = f.split(' ');
   return (options || []).map(o => ({ o, n: fold(genrePickLabel(o)) }))
-    .filter(({ n }) => { const nw = n.split(' '); return n.replace(/ /g, '').startsWith(f.replace(/ /g, '')) || words.every(w => nw.some(x => x.startsWith(w))); })
-    .map(x => ({ ...x, r: x.n === f ? 0 : x.n.startsWith(f) ? 1 : 2 }))
+    .map(x => {
+      const nw = x.n.split(' ');
+      const r = x.n === f ? 0 : x.n.startsWith(f) ? 1
+        : x.n.replace(/ /g, '').startsWith(f.replace(/ /g, '')) || words.every(w => nw.some(y => y.startsWith(w))) ? 2
+        : words.every(w => x.n.includes(w)) ? 3 : -1;
+      return { ...x, r };
+    })
+    .filter(x => x.r >= 0)
     .sort((a, b) => a.r - b.r || a.n.length - b.n.length || (a.n < b.n ? -1 : 1))
     .slice(0, max).map(x => x.o);
 }
+// Enter saves the first result only when it is plainly the one meant: the only
+// one, or a name starting with the text. Not doomgaze for "gaze".
+const genreEnterPick = (q, found) => found.length === 1
+  || (found.length > 0 && genrePickLabel(found[0]).toLowerCase().startsWith(q.trim().toLowerCase()));
 // GENREPICK_END
 // PUSH_BEGIN: push alerts for followed artists (v19.23; tested by apps-script/test/push-client.test.js)
 // The Worker keeps this device's push subscription (POST /push, session auth)
@@ -5604,7 +5620,7 @@ function GenreFixEditor({ name, fix, auto, mbid, mbInfo, maybe, onSet }) {
   const chip = (p, where) => React.createElement("button", { key: p.mb + '|' + p.top + '|' + p.sub, style: pill(colorOf(p.top), isOn(p)), onClick: () => pick(p) },
     (isOn(p) ? '\u2713 ' : '+ ') + genrePickLabel(p),
     where && React.createElement("span", { style: { fontWeight: 400, opacity: 0.75 } }, ' \u00b7 ' + (p.sub && p.sub !== genrePickLabel(p) ? p.sub : labelOf(p.top))));
-  const found = q.trim() ? searchGenres(q, options, 14) : null;
+  const found = q.trim() ? searchGenres(q, options, 40) : null;
   const others = picks.map(p => p.top).filter((t, i, a) => t !== main && a.indexOf(t) === i);
   const wanted = mbWantedGenres(picks.length ? fix : null, options);
   return React.createElement("div", { style: box },
@@ -5622,7 +5638,7 @@ function GenreFixEditor({ name, fix, auto, mbid, mbInfo, maybe, onSet }) {
     React.createElement("input", {
       type: 'text', value: q, onChange: e => setQ(e.target.value), autoCapitalize: 'none', autoCorrect: 'off', spellCheck: false,
       placeholder: picks.length ? 'Add another genre' : 'Type a genre', 'aria-label': 'Find a genre',
-      onKeyDown: e => { if (e.key === 'Enter' && found && found[0] && !isOn(found[0])) pick(found[0]); },
+      onKeyDown: e => { if (e.key === 'Enter' && found && genreEnterPick(q, found) && !isOn(found[0])) pick(found[0]); },
       style: { width: '100%', boxSizing: 'border-box', fontSize: '16px', padding: '4px 6px', marginBottom: '6px', background: 'var(--bg2, transparent)', color: 'var(--text)', border: '1px solid var(--border2)', borderRadius: '3px' }
     }),
     found && (found.length
