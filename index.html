@@ -168,7 +168,12 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.89
+// BAY SHOWS PWA  v19.90
+//
+// Changes vs v19.89 (Darin): subgenre filters find narrower tags ("tech house" under
+//   House, "dubstep" under Bass). The feed says which subgenre each listing tag
+//   belongs to (taxonomy.tagSub, Apps Script v2.86, from the Tag Mapping sheet);
+//   an older feed without it still matches exact names. Cards keep the narrow tag.
 //
 // Changes vs v19.88 (Darin): subgenres can be picked under several genres at once
 //   (Doom + Shoegaze). Each picked genre gets its own row; one with no subgenre
@@ -700,7 +705,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.89';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.90';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -2987,6 +2992,7 @@ function applyFeedLists(taxonomy, regions) {
         tops.forEach(t => GENRE_KEYS_SET.add(t));
       }
     }
+    setTagSubgenres(taxonomy && taxonomy.tagSub);
     setMbTagChoices(taxonomy && taxonomy.mb, taxonomy && taxonomy.mbTop);
     if (Array.isArray(regions) && regions.length) {
       const feed = regions.filter(r => r && typeof r.id === 'string' && r.id);
@@ -5988,12 +5994,20 @@ function toggleGenrePick(genres, subgenres, g, subsByTop) {
     ? { genres: genres.filter(x => x !== g), subgenres: subgenres.filter(s => !own.includes(s)) }
     : { genres: [...genres, g], subgenres };
 }
+// Listing tag -> subgenre, from the feed (taxonomy.tagSub): "tech house" -> House.
+const TAG_SUBGENRES = new Map();
+function setTagSubgenres(raw) {
+  TAG_SUBGENRES.clear();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+  Object.keys(raw).forEach(t => { if (typeof raw[t] === 'string') TAG_SUBGENRES.set(t, raw[t].toLowerCase()); });
+}
 // Does a show pass? Any one picked genre is enough. A genre with subgenres picked
-// takes only shows tagged with one of them (whichever genre the show is filed
+// takes only shows tagged with one of them or a narrower tag of it (whichever genre the show is filed
 // under, since its card shows that tag); one without takes all its shows.
 function genreFilterPasses(genre, sg, genres, subgenres, subsByTop) {
   if (!genres || !genres.length) return true;
-  const tags = (Array.isArray(sg) ? sg : [sg]).map(s => String(s || '').toLowerCase());
+  const tags = (Array.isArray(sg) ? sg : [sg]).map(s => String(s || '').toLowerCase().trim());
+  tags.slice().forEach(t => { if (TAG_SUBGENRES.has(t)) tags.push(TAG_SUBGENRES.get(t)); });
   return genres.some(g => {
     const picked = (subsByTop[g] || []).filter(s => (subgenres || []).includes(s));
     return picked.length ? picked.some(s => tags.includes(s.toLowerCase())) : g === genre;

@@ -111,6 +111,29 @@ function mbTagChoices_(tagToSub, mbGenres) {
 // subgenre (v2.82). Sent as taxonomy.mbTop beside taxonomy.mb.
 function mbTopChoices_(topOnly, mbGenres) { return mbTagChoices_(topOnly, mbGenres); }
 
+// {tag: subgenre} for the app's subgenre filter (v2.86), sent as taxonomy.tagSub.
+// 19hz shows carry the listing's own tags ("tech house"), so the app needs to know
+// that is House. Only tags on this build's shows, lowercased; left out: tags that
+// are a subgenre's own name, and ones the sheet files under a genre alone. A tag
+// not in the sheet goes by the longest one in it ("tribal house" -> House), the
+// rule its genre already follows (tagToBucket_).
+function feedTagSubgenres_(events, tagMapping, subgenresByTop) {
+  var subs = {}, names = {}, tx = SUBGENRE_ACTIVE_ || TAG_TO_SUBGENRE;
+  var topOnly = (tagMapping && tagMapping.topOnly) || {}, out = {};
+  Object.keys(subgenresByTop || {}).forEach(function(top) {
+    subgenresByTop[top].forEach(function(s) { subs[s] = 1; names[s.toLowerCase()] = 1; });
+  });
+  (events || []).forEach(function(ev) {
+    (Array.isArray(ev.sg) ? ev.sg : [ev.sg]).forEach(function(raw) {
+      var t = String(raw || '').toLowerCase().trim();
+      if (!t || names[t] || topOnly[t] || out[t]) return;
+      var sub = tagToBucket_(t, tx);
+      if (sub && subs[sub]) out[t] = sub;
+    });
+  });
+  return out;
+}
+
 // ── Tags the user just added from the app ───────────────────────────────────
 // The Worker lists artists tagged through POST /mb (GET /mb/recent, same secret
 // as the feed push). The lookup backfill re-reads those artists' tags first,

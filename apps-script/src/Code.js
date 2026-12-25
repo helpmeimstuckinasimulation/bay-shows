@@ -1,6 +1,10 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.86 (subgenre filter):
+ *   - Feed taxonomy.tagSub {tag: subgenre} for the tags on current shows, so the
+ *     app's House filter finds "tech house" (feedTagSubgenres_ in MbGenres.js).
+ *
  * CHANGES IN v2.85 (missing Eventim links):
  *   - HopMonk Sebastopol, HopMonk Novato and Felton Music Hall added to
  *     EVENTIM_VENUES. The List writes both HopMonks as "Hopmonk" with a town, so
@@ -528,7 +532,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.85';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.86';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1676,6 +1680,11 @@ function buildBayShowsRun_() {
       var mbTops = mbTopChoices_(tagMapping.topOnly, mbGenreList);
       if (Object.keys(mbTops).length) taxonomyLists.mbTop = mbTops;
     } catch (e) { Logger.log('mbTagChoices_ failed (no MB tag picker this build): ' + e); }
+  }
+  // v2.86: which subgenre each listing tag belongs to, for the app's filter.
+  if (taxonomyLists) {
+    try { taxonomyLists.tagSub = feedTagSubgenres_(future, tagMapping, taxonomyLists.subgenresByTop); }
+    catch (e) { Logger.log('feedTagSubgenres_ failed (the subgenre filter matches exact names only): ' + e); }
   }
   const regionList = feedRegionList_(future);
 
