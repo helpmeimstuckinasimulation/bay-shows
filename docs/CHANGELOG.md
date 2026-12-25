@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 24, 2026
 
+- **19.89** Filters can combine subgenres from different genres, such as Doom and Shoegaze. Pick the genres, then the subgenres you want under each; a genre with none picked shows everything in it.
 - **19.88** The main list and artist pages show only links to the show itself, such as tickets. The venue's website is on its venue page.
 - **19.87** Shows without a ticket link now have a "venue" link that opens the venue's website.
 - **Listings** Shows at The Fillmore, The Independent and Napa's Uptown Theater now get ticket links, and shows there that only the ticket seller lists are added.

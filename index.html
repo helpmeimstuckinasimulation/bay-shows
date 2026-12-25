@@ -168,7 +168,11 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.88
+// BAY SHOWS PWA  v19.89
+//
+// Changes vs v19.88 (Darin): subgenres can be picked under several genres at once
+//   (Doom + Shoegaze). Each picked genre gets its own row; one with no subgenre
+//   picked shows everything in it. SUBGENREFILTER block, subgenre-filter.test.js.
 //
 // Changes vs v19.87 (Darin): the "venue" link is gone from cards and artist pages.
 //   Shows carry only their own ticket / info links; the venue's website stays at
@@ -696,7 +700,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.88';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.89';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -5974,6 +5978,29 @@ function filterChanges(before, after) {
 }
 // FILTERAPPLY_END
 
+// SUBGENREFILTER_BEGIN (v19.89; tested by apps-script/test/subgenre-filter.test.js)
+// Subgenres can be picked under any number of genres. prefs.subgenres stays one
+// flat list, as before: the taxonomy files each subgenre under exactly one genre.
+// Turning a genre off drops its own subgenres and leaves the others'.
+function toggleGenrePick(genres, subgenres, g, subsByTop) {
+  const own = subsByTop[g] || [];
+  return genres.includes(g)
+    ? { genres: genres.filter(x => x !== g), subgenres: subgenres.filter(s => !own.includes(s)) }
+    : { genres: [...genres, g], subgenres };
+}
+// Does a show pass? Any one picked genre is enough. A genre with subgenres picked
+// takes only shows tagged with one of them (whichever genre the show is filed
+// under, since its card shows that tag); one without takes all its shows.
+function genreFilterPasses(genre, sg, genres, subgenres, subsByTop) {
+  if (!genres || !genres.length) return true;
+  const tags = (Array.isArray(sg) ? sg : [sg]).map(s => String(s || '').toLowerCase());
+  return genres.some(g => {
+    const picked = (subsByTop[g] || []).filter(s => (subgenres || []).includes(s));
+    return picked.length ? picked.some(s => tags.includes(s.toLowerCase())) : g === genre;
+  });
+}
+// SUBGENREFILTER_END
+
 function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
   const [local, setLocal] = useState({
     ...prefs,
@@ -6018,13 +6045,7 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
   };
 
   const toggleGenre = g => {
-    const cur = local.genres || [];
-    const wasActive = cur.includes(g);
-    setLocal(p => ({
-      ...p,
-      genres: wasActive ? cur.filter(x => x !== g) : [...cur, g],
-      subgenres: wasActive ? [] : (cur.length === 0 ? (p.subgenres || []) : []),
-    }));
+    setLocal(p => ({ ...p, ...toggleGenrePick(p.genres || [], p.subgenres || [], g, SUBGENRES_BY_TOP) }));
   };
 
   const toggleSubgenre = sg => {
@@ -6122,9 +6143,7 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
     setLocal(p => ({ ...p, dateRange: w }));
   };
 
-  const singleGenre = local.genres && local.genres.length === 1 ? local.genres[0] : null;
-  const availableSubgenres = singleGenre && SUBGENRES_BY_TOP[singleGenre] ? SUBGENRES_BY_TOP[singleGenre] : [];
-  const genreColor = singleGenre && GENRES[singleGenre] ? GENRES[singleGenre].color : '#888899';
+  const subgenreRows = GENRE_KEYS.filter(g => (local.genres || []).includes(g) && (SUBGENRES_BY_TOP[g] || []).length);
 
   return React.createElement(React.Fragment, null,
     React.createElement("div", {
@@ -6155,17 +6174,22 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
       onClick: () => setLocal(p => ({ ...p, genres: [], subgenres: [] }))
     }, "clear genres"),
 
-    availableSubgenres.length > 0 && React.createElement("div", null,
+    subgenreRows.length > 0 && React.createElement("div", null,
       React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', letterSpacing: '0.1em', marginBottom: '5px', marginTop: '8px' } }, "SUBGENRE"),
-      React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '6px' } },
-        availableSubgenres.map(sg =>
-          React.createElement("button", {
-            key: sg,
-            style: sgChip(genreColor, (local.subgenres || []).includes(sg)),
-            onClick: () => toggleSubgenre(sg)
-          }, sg)
+      subgenreRows.length > 1 && React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', marginBottom: '6px' } }, "A genre with none picked shows everything in it."),
+      subgenreRows.map(g => React.createElement("div", { key: g, role: 'group', 'aria-label': `${GENRES[g].label} subgenres`, style: { marginBottom: '8px' } },
+        subgenreRows.length > 1 && React.createElement("div", { style: { fontSize: '10px', color: ink(GENRES[g].color), marginBottom: '4px' } }, GENRES[g].label),
+        React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap' } },
+          SUBGENRES_BY_TOP[g].map(sg =>
+            React.createElement("button", {
+              key: sg,
+              style: sgChip(GENRES[g].color, (local.subgenres || []).includes(sg)),
+              'aria-pressed': (local.subgenres || []).includes(sg),
+              onClick: () => toggleSubgenre(sg)
+            }, sg)
+          )
         )
-      ),
+      )),
       (local.subgenres || []).length > 0 && React.createElement("button", {
         style: { fontSize: '10px', color: 'var(--text3)', textDecoration: 'underline', marginBottom: '4px', display: 'block' },
         onClick: () => setLocal(p => ({ ...p, subgenres: [] }))
@@ -8144,11 +8168,7 @@ function App() {
       if (effectivePrefs.showTickets && !tickets[e.id]) return false;
       if (effectivePrefs.showStarredNoTicket && !(isTagged(e, tags, tagIndex) && !tickets[e.id])) return false;
       if (effectivePrefs.regions && effectivePrefs.regions.length > 0 && !effectivePrefs.regions.includes(e.r)) return false;
-      if (effectivePrefs.genres && effectivePrefs.genres.length > 0 && !effectivePrefs.genres.includes(resolveGenre(e.g))) return false;
-      if (effectivePrefs.subgenres && effectivePrefs.subgenres.length > 0) {
-        const evSgs = Array.isArray(e.sg) ? e.sg : [e.sg || ''];
-        if (!effectivePrefs.subgenres.some(sg => evSgs.some(s => s === sg || s.toLowerCase() === sg.toLowerCase()))) return false;
-      }
+      if (!genreFilterPasses(resolveGenre(e.g), e.sg, effectivePrefs.genres, effectivePrefs.subgenres, SUBGENRES_BY_TOP)) return false;
       if (effectivePrefs.timeBuckets && effectivePrefs.timeBuckets.length > 0) {
         if (!effectivePrefs.timeBuckets.includes(timeBucket(e))) return false;
       }
