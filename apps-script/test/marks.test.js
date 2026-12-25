@@ -101,6 +101,8 @@ test('edited times go to the sheet columns doPost stores', () => {
   assert.deepEqual(plain(m.editForSheet({ t_doors: '7pm', t_show: '8pm', te: '11pm', p: '5', lk: 'https://x', links: { ticket: 'https://x' } })),
     { p: '5', lk: 'https://x', t: '7pm', tStart: '8pm', tEnd: '11pm' });
   assert.deepEqual(plain(m.editForSheet({ a: ['X'] })), { a: ['X'] });
+  assert.deepEqual(plain(m.editForSheet({ so: true, soAt: 5 })), { so: 'yes' });
+  assert.deepEqual(plain(m.editForSheet({ so: false, soAt: 5 })), { so: 'no' });
 });
 
 test('build: rows editing one show are joined, then applied with their times', () => {

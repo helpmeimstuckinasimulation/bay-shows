@@ -1,6 +1,13 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.90 (sold out, set by hand):
+ *   - The app's edit form (PWA v19.97) sends so = yes/no, kept in a new last column
+ *     of bay_shows_user_changes (the header is added on the first such edit). It sets
+ *     or clears the SOLD OUT badge. Applied after ticketTrack_, so it is never taken
+ *     for a change at the source: it sends no alert, and if the source sells out or
+ *     gets tickets back after the edit, the source wins.
+ *
  * CHANGES IN v2.89 (live shows that only 19hz lists):
  *   - Such a show carries lv:1, and the app lists it under Shows instead of Club,
  *     when 19hz gives it only non-electronic genres and 2+ of its acts have their
@@ -711,11 +718,12 @@ const ALLOWLIST_SHEET_NAME  = 'bay_shows_allowlist';
 const USER_CHANGES_SHEET_NAME = 'bay_shows_user_changes';
 const USER_CHANGES_COLS = [
   'type','event_id','d','v','a','t','tStart','tEnd','g','p','age','lk','n',
-  'submittedBy','submittedAt','approved','rebuilt','et'
+  'submittedBy','submittedAt','approved','rebuilt','et','so'
 ];
 // Types a person can choose; index.html EVENT_TYPES must match.
 const USER_EVENT_TYPES = ['live','dj','comedy','theater','dance','film','sports','karaoke','happy_hour','other'];
 function userEventType_(v){v=String(v||'').toLowerCase().trim();return USER_EVENT_TYPES.indexOf(v)===-1?'':v;}
+function userSoldOut_(v){v=String(v===undefined||v===null?'':v).toLowerCase().trim();return v==='yes'||v==='true'?'yes':v==='no'||v==='false'?'no':'';}
 function setUserEventType_(out,et){out.et=et;out.etSet=true;out.dj=et==='dj';return out;}
 
 const RL_URL         = 'https://riotlist.com/sf/';
@@ -1385,7 +1393,7 @@ const OUT_OF_AREA_REGION = 'Out of Area';
 // ─── Web App endpoints ────────────────────────────────────────────────────────
 function doGet(e){try{if(e&&e.parameter&&e.parameter.docs==='sync')return jsonResponse(publicDocsRequest_());const docName=feedDocForRequest_(e&&e.parameter);let text=readJsonFile(docName);if(!text&&docName!==OUTPUT_DOC_NAME)text=readJsonFile(OUTPUT_DOC_NAME);if(!text)return ContentService.createTextOutput(JSON.stringify({error:'bay_shows_merged not found'})).setMimeType(ContentService.MimeType.JSON);return ContentService.createTextOutput(text).setMimeType(ContentService.MimeType.JSON);}catch(err){return ContentService.createTextOutput(JSON.stringify({error:err.toString()})).setMimeType(ContentService.MimeType.JSON);}}
 
-function doPost(e){try{var body;try{body=JSON.parse(e.postData.contents);}catch(pe){return jsonResponse({ok:false,error:'Invalid JSON'});}var token=body.token;if(!token)return jsonResponse({ok:false,error:'Missing auth token'});var tokenRes;try{tokenRes=UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?access_token='+encodeURIComponent(token),{muteHttpExceptions:true});}catch(fe){return jsonResponse({ok:false,error:'Token verification failed'});}if(tokenRes.getResponseCode()!==200)return jsonResponse({ok:false,error:'Invalid or expired token'});var tokenInfo;try{tokenInfo=JSON.parse(tokenRes.getContentText());}catch(te){return jsonResponse({ok:false,error:'Token parse error'});}var submitterEmail=(tokenInfo.email||'').toLowerCase().trim();if(!submitterEmail)return jsonResponse({ok:false,error:'Could not determine submitter email'});if(!isEmailAllowed(submitterEmail))return jsonResponse({ok:false,error:'Not authorized.'});var type=(body.type||'add').toLowerCase().trim();if(['add','edit','cancel'].indexOf(type)===-1)return jsonResponse({ok:false,error:'Invalid type: must be add, edit, or cancel'});var ev=body.event||{};if(type==='add'&&!ev.d&&(!ev.a&&!ev.v))return jsonResponse({ok:false,error:'Missing required fields for add: date + artist or venue'});if((type==='edit'||type==='cancel')&&!ev.event_id)return jsonResponse({ok:false,error:'Missing event_id for '+type});var id='uc-'+type+'-'+formatLocalDate(new Date())+'-'+Utilities.getUuid().substring(0,8);if(type==='add'&&/^uc-add-\d{4}-\d{2}-\d{2}-[0-9a-f]{8}$/.test(String(body.id||'')))id=body.id;var now=new Date().toISOString();var added=appendUserChange({type:type,event_id:type==='add'?id:String(ev.event_id||'').trim(),d:String(ev.d||'').trim(),v:String(ev.v||'').trim(),a:String(ev.a||'').trim(),t:String(ev.t||'').trim(),tStart:String(ev.tStart||'').trim(),tEnd:String(ev.tEnd||'').trim(),g:String(ev.g||'').trim(),p:String(ev.p||'').trim(),age:String(ev.age||'').trim(),lk:String(ev.lk||'').trim(),n:String(ev.n||'').trim().substring(0,500),submittedBy:submitterEmail,submittedAt:now,approved:'TRUE',rebuilt:'',et:userEventType_(ev.et)});if(!added)return jsonResponse({ok:true,id:id,type:type,duplicate:true});Logger.log('doPost: '+type+' from '+submitterEmail+(type==='add'?' id='+id:' target='+ev.event_id)+(ev.a?' artist='+ev.a:'')+(ev.v?' venue='+ev.v:''));return jsonResponse({ok:true,id:id,type:type,submittedBy:submitterEmail});}catch(globalErr){Logger.log('doPost: unexpected error: '+globalErr);return jsonResponse({ok:false,error:'Server error: '+globalErr.message});}}
+function doPost(e){try{var body;try{body=JSON.parse(e.postData.contents);}catch(pe){return jsonResponse({ok:false,error:'Invalid JSON'});}var token=body.token;if(!token)return jsonResponse({ok:false,error:'Missing auth token'});var tokenRes;try{tokenRes=UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?access_token='+encodeURIComponent(token),{muteHttpExceptions:true});}catch(fe){return jsonResponse({ok:false,error:'Token verification failed'});}if(tokenRes.getResponseCode()!==200)return jsonResponse({ok:false,error:'Invalid or expired token'});var tokenInfo;try{tokenInfo=JSON.parse(tokenRes.getContentText());}catch(te){return jsonResponse({ok:false,error:'Token parse error'});}var submitterEmail=(tokenInfo.email||'').toLowerCase().trim();if(!submitterEmail)return jsonResponse({ok:false,error:'Could not determine submitter email'});if(!isEmailAllowed(submitterEmail))return jsonResponse({ok:false,error:'Not authorized.'});var type=(body.type||'add').toLowerCase().trim();if(['add','edit','cancel'].indexOf(type)===-1)return jsonResponse({ok:false,error:'Invalid type: must be add, edit, or cancel'});var ev=body.event||{};if(type==='add'&&!ev.d&&(!ev.a&&!ev.v))return jsonResponse({ok:false,error:'Missing required fields for add: date + artist or venue'});if((type==='edit'||type==='cancel')&&!ev.event_id)return jsonResponse({ok:false,error:'Missing event_id for '+type});var id='uc-'+type+'-'+formatLocalDate(new Date())+'-'+Utilities.getUuid().substring(0,8);if(type==='add'&&/^uc-add-\d{4}-\d{2}-\d{2}-[0-9a-f]{8}$/.test(String(body.id||'')))id=body.id;var now=new Date().toISOString();var added=appendUserChange({type:type,event_id:type==='add'?id:String(ev.event_id||'').trim(),d:String(ev.d||'').trim(),v:String(ev.v||'').trim(),a:String(ev.a||'').trim(),t:String(ev.t||'').trim(),tStart:String(ev.tStart||'').trim(),tEnd:String(ev.tEnd||'').trim(),g:String(ev.g||'').trim(),p:String(ev.p||'').trim(),age:String(ev.age||'').trim(),lk:String(ev.lk||'').trim(),n:String(ev.n||'').trim().substring(0,500),submittedBy:submitterEmail,submittedAt:now,approved:'TRUE',rebuilt:'',et:userEventType_(ev.et),so:userSoldOut_(ev.so)});if(!added)return jsonResponse({ok:true,id:id,type:type,duplicate:true});Logger.log('doPost: '+type+' from '+submitterEmail+(type==='add'?' id='+id:' target='+ev.event_id)+(ev.a?' artist='+ev.a:'')+(ev.v?' venue='+ev.v:''));return jsonResponse({ok:true,id:id,type:type,submittedBy:submitterEmail});}catch(globalErr){Logger.log('doPost: unexpected error: '+globalErr);return jsonResponse({ok:false,error:'Server error: '+globalErr.message});}}
 
 function jsonResponse(obj){return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);}
 
@@ -1406,8 +1414,8 @@ function appendUserChange(ev){
       var ti=head.indexOf('type'),ii=head.indexOf('event_id');
       if(data.slice(1).some(function(row){return String(row[ti]||'add').trim().toLowerCase()==='add'&&String(row[ii]).trim()===ev.event_id;})){Logger.log('appendUserChange: '+ev.event_id+' is already in the sheet, skipped');return false;}
     }
-    // Sheets made before v2.71 have no 'et' column.
-    if(head.indexOf('et')===-1){sheet.getRange(1,head.length+1).setValue('et');head.push('et');}
+    // Sheets made before v2.71 have no 'et' column, before v2.90 no 'so'.
+    ['et','so'].forEach(function(col){if(ev[col]&&head.indexOf(col)===-1){sheet.getRange(1,head.length+1).setValue(col);head.push(col);}});
     sheet.appendRow(head.map(function(col){return ev[col]!==undefined?ev[col]:'';}));
     SpreadsheetApp.flush();
     return true;
@@ -1443,7 +1451,7 @@ function sheetTime(val){return sheetCellTime_(val,ssTz);}
     var idDateM = eid.match(/-(\d{4}-\d{2}-\d{2})-/);
     if (idDateM && idDateM[1] < today) { skippedPast++; continue; }
   }
-  var fields={};var fmap={d:'d',v:'v',a:'a',t:'t',tStart:'tStart',tEnd:'tEnd',g:'g',p:'p',age:'age',lk:'lk',n:'n'};Object.keys(fmap).forEach(function(col){var val=row[idxOf(col)];var str=(col==='t'||col==='tStart'||col==='tEnd')?sheetTime(val):(col==='d'?sheetDate(val):String(val||'').trim());if(str)fields[fmap[col]]=str;});var userEt=userEventType_(row[idxOf('et')]);if(userEt)fields.et=userEt;if(Object.keys(fields).length===0)continue;if(edits[eid])fields=Object.assign({},edits[eid].fields,fields);edits[eid]={fields:fields,submittedBy:submittedBy,submittedAt:submittedAt,rowIndex:i+1,pending:pending};
+  var fields={};var fmap={d:'d',v:'v',a:'a',t:'t',tStart:'tStart',tEnd:'tEnd',g:'g',p:'p',age:'age',lk:'lk',n:'n'};Object.keys(fmap).forEach(function(col){var val=row[idxOf(col)];var str=(col==='t'||col==='tStart'||col==='tEnd')?sheetTime(val):(col==='d'?sheetDate(val):String(val||'').trim());if(str)fields[fmap[col]]=str;});var userEt=userEventType_(row[idxOf('et')]);if(userEt)fields.et=userEt;var userSo=userSoldOut_(row[idxOf('so')]);if(userSo){fields.so=userSo;fields.soAt=submittedAt;}if(Object.keys(fields).length===0)continue;if(edits[eid])fields=Object.assign({},edits[eid].fields,fields);edits[eid]={fields:fields,submittedBy:submittedBy,submittedAt:submittedAt,rowIndex:i+1,pending:pending};
   } else if (type === 'cancel') {
   var cid = String(row[idxOf('event_id')]||'').trim();
   if (!cid) continue;
@@ -1486,6 +1494,11 @@ function applyUserChanges(appEvents, edits, cancels) {
       if (f.lk)  ev.lk     = f.lk;
       if (f.n)   ev.n      = [f.n];
       if (f.et)  setUserEventType_(ev, f.et);
+      // Unless the source sold out / got tickets back after the edit (index.html withSoldOutMark).
+      if (f.so && !(Date.parse((f.so === 'yes' ? ev.ra : ev.sot) || '') > Date.parse(f.soAt))) {
+        ev.so = f.so === 'yes';
+        if (ev.so) delete ev.ra; else delete ev.sot;
+      }
       ev._edited    = true;
       ev._editedBy  = edits[id].submittedBy;
       ev._editPending = edits[id].pending;

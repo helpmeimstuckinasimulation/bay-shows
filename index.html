@@ -168,7 +168,11 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.96
+// BAY SHOWS PWA  v19.97
+//
+// Changes vs v19.96 (Darin): the edit card has "Sold out" (No / Yes), which sets or
+//   clears the SOLD OUT badge for everyone (sheet column so, Apps Script v2.90). A
+//   change the listing itself reports after the edit wins over it (withSoldOutMark).
 //
 // Changes vs v19.95 (Darin): a show only 19hz lists goes to Shows, not Club, when
 //   the build finds its genres and its artists aren't electronic (feed `lv`).
@@ -729,7 +733,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.96';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.97';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1165,12 +1169,14 @@ function syncMarksWithDrive(token) {
   _marksSyncChain = p.catch(() => {});
   return p;
 }
-// An edit as the shared sheet's columns: t = doors, tStart = show, tEnd = end.
+// An edit as the shared sheet's columns: t = doors, tStart = show, tEnd = end,
+// so = yes/no (words, because a sheet cell holding FALSE reads back as empty).
 function editForSheet(fields) {
-  const { t_doors, t_show, te, links, ...rest } = fields || {};
+  const { t_doors, t_show, te, links, so, soAt, ...rest } = fields || {};
   if (t_doors !== undefined) rest.t = t_doors;
   if (t_show !== undefined) rest.tStart = t_show;
   if (te !== undefined) rest.tEnd = te;
+  if (typeof so === 'boolean') rest.so = so ? 'yes' : 'no';
   return rest;
 }
 // MARKS_END
@@ -1285,6 +1291,16 @@ function ticketPriceChange(e, nowMs) {
   const a = num(e.pp), b = num(e.p);
   if (a === null || b === null || a === b) return null;
   return { from: String(e.pp).replace(/^\$+/, ''), up: b > a };
+}
+// v19.97: an edit's fields {so: bool, soAt: ms} as they apply to feed show e. The
+// mark is dropped when the source sold out (sot) or got tickets back (ra) after it
+// was made; applyUserChanges in Code.js has the same rule.
+function withSoldOutMark(fields, e) {
+  const { soAt, ...rest } = fields || {};
+  if (typeof rest.so !== 'boolean') return rest;
+  const seen = Date.parse((e && (rest.so ? e.ra : e.sot)) || '');
+  if (seen > soAt) delete rest.so;
+  return rest;
 }
 // TICKETS_END
 // STARS_BEGIN: star sync between devices (v19.9; tested by apps-script/test/stars.test.js)
@@ -4253,7 +4269,7 @@ function EventFormSheet({ title, onClose, children }) {
 }
 
 // venueControl replaces the plain venue box. Genre only applies to music, so it
-// is off for the types listed on the Other tab.
+// is off for the types listed on the Other tab. Only the edit form has form.so.
 function EventFormFields({ form, set, venueControl }) {
   const text = (label, key, placeholder, flex) =>
     formCell(label, React.createElement("input", { style: FORM_BOX, value: form[key], onChange: set(key), placeholder: placeholder || '' }), flex);
@@ -4273,8 +4289,12 @@ function EventFormFields({ form, set, venueControl }) {
     ),
     formRow(
       // appearance none: iOS otherwise keeps date inputs at their own width.
-      formCell("Date", React.createElement("input", { type: 'date', style: { ...FORM_BOX, WebkitAppearance: 'none', appearance: 'none' }, value: form.d, onChange: set('d') })),
-      text("Price", "p", "e.g. 15")
+      formCell("Date", React.createElement("input", { type: 'date', style: { ...FORM_BOX, WebkitAppearance: 'none', appearance: 'none' }, value: form.d, onChange: set('d') }), form.so !== undefined ? 1.6 : 1),
+      text("Price", "p", "e.g. 15"),
+      form.so !== undefined && formCell("Sold out", React.createElement("select", { style: FORM_BOX, value: form.so, onChange: set('so') },
+        React.createElement("option", { value: 'no' }, "No"),
+        React.createElement("option", { value: 'yes' }, "Yes")
+      ))
     ),
     formRow(text("Doors", "tDoors", "19:00"), text("Show", "tShow", "20:00"), text("End", "tEnd", "23:00")),
     formRow(
@@ -4307,6 +4327,7 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onClose }) {
     et:     eventTypeOf(event),
     g:      resolveGenre(event.g) || 'other',
     p:      event.p !== undefined && event.p !== null ? String(event.p) : '',
+    so:     event.so === true ? 'yes' : 'no',
     age:    toStr(event.age),
     lk:     toStr(event.lk),
     n:      Array.isArray(event.n) ? event.n.join(' ') : toStr(event.n),
@@ -4335,6 +4356,7 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onClose }) {
     if (form.et            !== orig.et)     changed.et      = form.et;
     if (form.g !== orig.g && !OTHER_ET_TYPES.has(form.et)) changed.g = form.g;
     if (form.p.trim()      !== orig.p)      changed.p       = form.p.trim();
+    if (form.so            !== orig.so)     { changed.so = form.so === 'yes'; changed.soAt = Date.now(); }
     if (form.age           !== orig.age)    changed.age     = form.age;
     if (form.lk.trim()     !== orig.lk)     { changed.lk = form.lk.trim(); if (form.lk.trim()) { changed.links = { ...(event.links || {}), ticket: form.lk.trim() }; } }
     if (form.n.trim()      !== orig.n)      changed.n       = form.n.trim();
@@ -8116,7 +8138,7 @@ function App() {
       if (editMap[e.id]) {
         const ed = editMap[e.id];
         const nonEmpty = Object.fromEntries(
-          Object.entries(ed.fields || {}).filter(([, v]) => v !== '' && v !== null && v !== undefined)
+          Object.entries(withSoldOutMark(ed.fields, e)).filter(([, v]) => v !== '' && v !== null && v !== undefined)
         );
         if (nonEmpty.lk && !nonEmpty.links) nonEmpty.links = { ...(out.links || {}), ticket: nonEmpty.lk };
         if (nonEmpty.et) nonEmpty.etSet = true;
