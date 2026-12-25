@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 25, 2026
 
+- **19.98** "Add to calendar" should now let you pick any calendar on your phone, even for a show that is already on your starred-shows calendar.
 - **19.97** You can mark a show as sold out, or clear a wrong SOLD OUT label, with "Sold out" on the edit form (⋯, then "Edit this show"). If the show's own listing changes later, the listing wins.
 - **19.96** Some concerts that only a club calendar lists now appear under SHOWS instead of CLUB: those where neither the listed genres nor the artists are electronic, such as a hip-hop and R&B bill.
 - **19.95** Estimated end times are more realistic: an arena show that starts at 8pm now runs to about 11pm instead of 9:30pm. A show with no start time says "time not listed" instead of showing only a guessed end time.

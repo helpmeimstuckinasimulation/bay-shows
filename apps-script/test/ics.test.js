@@ -19,7 +19,7 @@ function loadClient() {
   assert.ok(m, 'index.html is missing the ICS_BEGIN/END block');
   const ctx = { URLSearchParams, TextEncoder, btoa };
   vm.createContext(ctx);
-  vm.runInContext(m[0] + '\n;globalThis.__c = { buildIcs, gcalUrl, calRange, icsFileName, icsFold, b64url };', ctx);
+  vm.runInContext(m[0] + '\n;globalThis.__c = { buildIcs, subEvent, gcalUrl, calRange, icsFileName, icsFold, b64url };', ctx);
   return ctx.__c;
 }
 
@@ -45,8 +45,17 @@ test('timed show: LA wall-clock times with VTIMEZONE, escaped text, ticket URL',
   assert.match(u, /\r\nLOCATION:Bottom of the Hill\\, 1233 17th St\\, San Francisco\\, CA\r\n/);
   assert.match(u, /\r\nURL:https:\/\/example.com\/t\?id=1&x=2\r\n/);
   assert.match(u, /DESCRIPTION:.*Doors 7:30pm · Show 8pm\\n\(End time is an estimate.\)\\n\$20 · All ages\\nhttps/);
-  assert.match(u, /\r\nUID:riotlist-abc123@bay-shows\r\n/);
+  assert.match(u, /\r\nUID:riotlist-abc123@add.bay-shows\r\n/);
   assert.match(u, /\r\nDTSTAMP:20261206T220000Z\r\n/);
+});
+
+test('one-show file never shares a UID with the starred calendar, and keeps its own', () => {
+  const c = loadClient();
+  const uid = ics => unfold(ics).match(/UID:(.*?)(?:\r\n|$)/)[1];
+  const starred = uid(c.subEvent(ev, tm, NOW).v);
+  assert.equal(starred, 'riotlist-abc123@bay-shows');
+  assert.notEqual(uid(c.buildIcs(ev, tm, NOW)), starred);
+  assert.equal(uid(c.buildIcs(ev, tm, NOW)), uid(c.buildIcs(ev, tm, NOW + 60000)));
 });
 
 test('late show rolls its end past midnight into the next day', () => {

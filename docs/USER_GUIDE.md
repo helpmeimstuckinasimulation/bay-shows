@@ -1,6 +1,6 @@
 # Bay Shows user guide
 
-Covers version 19.97. Newest changes: see the [change log](CHANGELOG.md).
+Covers version 19.98. Newest changes: see the [change log](CHANGELOG.md).
 
 Bay Shows lists live shows, club nights and other events around the Bay Area, gathered several times a day from venue sites, ticket sellers and local listings. It's free and has no ads. Open it at [helpmeimstuckinasimulation.github.io/bay-shows](https://helpmeimstuckinasimulation.github.io/bay-shows/).
 
@@ -54,7 +54,7 @@ Tap ⌖ for a map of the shows in your list, and ☰ to go back. Pins show the n
 
 ## Calendar
 
-- **One show:** ⋯, then "Add to calendar".
+- **One show:** ⋯, then "Add to calendar", and choose which of your calendars to save it to. "Google Calendar" in the same menu opens the show there instead.
 - **All your starred shows:** tap ↑, then "Subscribe to starred shows". Your calendar then updates itself, and includes shows by artists you follow. Anyone with the link can see that calendar, so keep it private; you can reset the link in the same place.
 - Calendar apps check for changes on their own schedule. Google Calendar can take up to a day.
 
