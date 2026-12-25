@@ -47,6 +47,17 @@ test('pasted links: kind from the host, Spotify artist ids only, tracking droppe
   assert.equal(L.linkFixParse('https://user:pw@example.com/'), null);
 });
 
+test('pasted Bandcamp release pages are trimmed to the artist page', () => {
+  const want = { kind: 'bandcamp', url: 'https://sunblind.bandcamp.com/' };
+  for (const s of ['https://sunblind.bandcamp.com/album/some-record', 'https://sunblind.bandcamp.com/track/a-song?from=search&search_item_id=1#lyrics',
+    'http://www.sunblind.bandcamp.com/music', 'Sunblind.bandcamp.com/merch/shirt', 'https://sunblind.bandcamp.com/']) {
+    assert.deepEqual(plain(L.linkFixParse(s)), want, s);
+  }
+  for (const s of ['https://bandcamp.com/search?q=sunblind&item_type=b', 'https://bandcamp.com/tag/shoegaze', 'https://www.bandcamp.com/', 'https://daily.bandcamp.com/features/x']) {
+    assert.equal(L.linkFixParse(s), null, s + ' is not an artist');
+  }
+});
+
 test('the app key matches the build key (artistCacheKey) and the artist page', () => {
   const s = loadScript({ now: '2026-12-20T12:00:00Z' });
   for (const n of ['Too Short', 'Too $hort', '  Sigur Rós ', 'Mø', 'Björk', 'Łona', 'E-40', 'DJ Caro']) {

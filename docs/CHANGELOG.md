@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. How everything works: see the [user guide](USER_GUIDE.md). "Listings" entries improve the show information itself and reach everyone without an app update.
 
+## December 25, 2026
+
+- **19.92** Behind the scenes: when an artist's Bandcamp link is corrected with an album or track page, the app saves the artist's main page instead.
+
 ## December 24, 2026
 
 - **19.91** Behind the scenes: correcting an artist's genre works again. It stopped saving in 19.89.

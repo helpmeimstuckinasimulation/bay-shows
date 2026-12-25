@@ -168,7 +168,10 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.91
+// BAY SHOWS PWA  v19.92
+//
+// Changes vs v19.91 (Darin): Fix links trims a pasted Bandcamp album, track or merch
+//   page to the artist's page, and refuses bandcamp.com search / tag pages.
 //
 // Changes vs v19.90 (Darin): "Set genre" on artist pages saves picks again. v19.89
 //   added a second function named toggleGenrePick, which replaced the picker's; the
@@ -709,7 +712,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.91';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.92';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1499,6 +1502,10 @@ function linkFixKey(name) {
 }
 // A pasted link -> {kind, url}, or null. Accepts spotify:artist: URIs and bare
 // hosts ("foo.bandcamp.com"); drops Spotify/Instagram share tracking (?si=, ?igsh=).
+// v19.92: any page on an artist's Bandcamp (album, track, merch) becomes the
+// artist page; bandcamp.com itself (search, tags, fans) and Bandcamp's own
+// subdomains aren't an artist.
+const BANDCAMP_OWN_HOSTS = /^(bandcamp|(daily|blog|get|help|support|status)\.bandcamp)\.com$/;
 function linkFixParse(raw) {
   let s = String(raw || '').trim();
   if (!s) return null;
@@ -1526,7 +1533,8 @@ function linkFixParse(raw) {
     return { kind, url: 'https://open.spotify.com/artist/' + m[1] };
   }
   if (kind === 'musicbrainz' && !/\/artist\/[0-9a-f-]{36}/i.test(u.pathname)) return null;
-  if (kind === 'instagram' || kind === 'soundcloud' || kind === 'bandcamp') u.search = '';
+  if (kind === 'bandcamp') return BANDCAMP_OWN_HOSTS.test(h) ? null : { kind, url: `https://${h}/` };
+  if (kind === 'instagram' || kind === 'soundcloud') u.search = '';
   u.hash = '';
   const url = u.toString();
   return url.length <= 400 ? { kind, url } : null;
@@ -5519,7 +5527,7 @@ function LinkFixEditor({ onListen, name, links, fix, onSet }) {
   const save = patch => onSet(name, { l: own, ...(wrong ? { x: true } : {}), ...patch });
   const add = () => {
     const p = linkFixParse(text);
-    if (!p) { setErr('That isn\u2019t a link I can use. For Spotify, use the artist page link.'); return; }
+    if (!p) { setErr('That isn\u2019t a link I can use. For Spotify or Bandcamp, use a page that belongs to the artist.'); return; }
     setErr(''); setText('');
     save({ l: { ...own, [p.kind]: p.url } });
   };
