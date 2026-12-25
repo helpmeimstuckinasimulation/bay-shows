@@ -5,7 +5,7 @@
  *   - Apple refused every search from here and from the Worker (none answered
  *     between 2026-12-21 and 12-25, v2.75's waits included), so backfillMusicBrainz
  *     skips them. The app looks the link up from the artist page instead (PWA
- *     v19.98). Script Property APPLE_LOOKUP_ON=1 brings the searches back.
+ *     v19.99). Script Property APPLE_LOOKUP_ON=1 brings the searches back.
  *
  * CHANGES IN v2.90 (sold out, set by hand):
  *   - The app's edit form (PWA v19.97) sends so = yes/no, kept in a new last column

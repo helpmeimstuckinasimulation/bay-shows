@@ -1,5 +1,5 @@
 'use strict';
-// Apple Music links looked up from the artist page (PWA v19.98 APPLEFIND block).
+// Apple Music links looked up from the artist page (PWA v19.99 APPLEFIND block).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
