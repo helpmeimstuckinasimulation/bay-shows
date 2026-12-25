@@ -153,3 +153,60 @@ test('Add links: checked through the Worker first; a failed check is labelled, n
   assert.ok(html.includes("mbApi('urlrels', { mbid: id })"));
   assert.ok(html.includes("'Add links on MusicBrainz (unchecked) ↗'"));
 });
+
+// v19.93: mbWatchArtistInfo with a fake page, clock and MusicBrainz.
+function watchHarness(results) {
+  const html = fs.readFileSync(path.join(__dirname, '..', '..', 'index.html'), 'utf8');
+  const on = {};
+  const target = { addEventListener: (k, f) => { on[k] = f; }, removeEventListener: (k, f) => { if (on[k] === f) delete on[k]; } };
+  const h = { on, now: 1e6, timers: [], reads: 0, shown: [], pending: false, document: { ...target, visibilityState: 'visible' } };
+  const ctx = {
+    URLSearchParams, URL, document: h.document, window: target, Date: { now: () => h.now },
+    setTimeout: (f, ms) => { h.timers.push({ f, ms }); return h.timers.length; }, clearTimeout: id => { if (id) h.timers[id - 1] = null; },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(html.match(/\/\/ MBTAG_BEGIN[\s\S]*?\/\/ MBTAG_END/)[0] + '\n;globalThis.__w = mbWatchArtistInfo;', ctx);
+  h.stop = ctx.__w(() => Promise.resolve(results[h.reads++]), v => h.shown.push(v), () => h.pending);
+  h.flush = () => new Promise(r => setImmediate(r));
+  h.leaveAndReturn = async () => {
+    h.document.visibilityState = 'hidden'; on.visibilitychange();
+    h.now += 30000;
+    h.document.visibilityState = 'visible'; on.visibilitychange(); on.focus();
+    await h.flush();
+  };
+  h.fire = async () => { const t = h.timers.findLast(Boolean); h.timers = h.timers.map(() => null); await t.f(); await h.flush(); return t.ms; };
+  return h;
+}
+
+test('coming back to the app rechecks MusicBrainz once, and a failed recheck keeps what was shown (v19.93)', async () => {
+  const h = watchHarness(['old', 'new', null]);
+  await h.flush();
+  await h.leaveAndReturn();
+  assert.deepEqual([h.reads, h.shown], [2, ['old', 'new']]);
+  await h.leaveAndReturn();
+  assert.deepEqual([h.reads, h.shown], [3, ['old', 'new']]);
+  h.stop();
+  assert.deepEqual(Object.keys(h.on), []);
+});
+
+test('a first check that fails says so, then a return can fix it (v19.93)', async () => {
+  const h = watchHarness([null, 'ok']);
+  await h.flush();
+  await h.leaveAndReturn();
+  assert.deepEqual(h.shown, [null, 'ok']);
+});
+
+test('after going to add links, looks again at 5 s and 20 s only while some are missing (v19.93)', async () => {
+  const h = watchHarness(['a', 'a', 'a', 'b']);
+  await h.flush();
+  h.pending = true;
+  await h.leaveAndReturn();
+  assert.equal(await h.fire(), 5000);
+  assert.equal(await h.fire(), 15000);
+  assert.deepEqual([h.reads, h.shown.at(-1), h.timers.some(Boolean)], [4, 'b', false]);
+  const q = watchHarness(['a', 'b']);
+  await q.flush();
+  await q.leaveAndReturn();
+  await q.fire();
+  assert.equal(q.reads, 2, 'nothing pending: no extra reads');
+});
