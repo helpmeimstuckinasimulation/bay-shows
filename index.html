@@ -168,7 +168,11 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.90
+// BAY SHOWS PWA  v19.91
+//
+// Changes vs v19.90 (Darin): "Set genre" on artist pages saves picks again. v19.89
+//   added a second function named toggleGenrePick, which replaced the picker's; the
+//   filter one is now toggleGenreFilter. toplevel-names.test.js fails on a repeat.
 //
 // Changes vs v19.89 (Darin): subgenre filters find narrower tags ("tech house" under
 //   House, "dubstep" under Bass). The feed says which subgenre each listing tag
@@ -705,7 +709,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.90';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.91';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -5988,7 +5992,7 @@ function filterChanges(before, after) {
 // Subgenres can be picked under any number of genres. prefs.subgenres stays one
 // flat list, as before: the taxonomy files each subgenre under exactly one genre.
 // Turning a genre off drops its own subgenres and leaves the others'.
-function toggleGenrePick(genres, subgenres, g, subsByTop) {
+function toggleGenreFilter(genres, subgenres, g, subsByTop) {
   const own = subsByTop[g] || [];
   return genres.includes(g)
     ? { genres: genres.filter(x => x !== g), subgenres: subgenres.filter(s => !own.includes(s)) }
@@ -6059,7 +6063,7 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
   };
 
   const toggleGenre = g => {
-    setLocal(p => ({ ...p, ...toggleGenrePick(p.genres || [], p.subgenres || [], g, SUBGENRES_BY_TOP) }));
+    setLocal(p => ({ ...p, ...toggleGenreFilter(p.genres || [], p.subgenres || [], g, SUBGENRES_BY_TOP) }));
   };
 
   const toggleSubgenre = sg => {
