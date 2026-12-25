@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 25, 2026
 
+- **19.93** Behind the scenes: after an artist's links are added on MusicBrainz, the app notices when you come back to it and stops offering to add them.
 - **19.92** Behind the scenes: when an artist's Bandcamp link is corrected with an album or track page, the app saves the artist's main page instead.
 
 ## December 24, 2026
