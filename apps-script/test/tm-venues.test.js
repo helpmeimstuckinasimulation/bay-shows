@@ -89,5 +89,6 @@ test('a placeholder act gives way to the event name (v2.84)', () => {
   ] });
   assert.deepEqual(Array.from(r.tm, (e) => Array.from(e.bands)), [['Movie Night: Kill Bill 1'], ['The Movies']]);
   assert.equal(r.g.screenEventType_(['Movie Night: Kill Bill 1'], 'Uptown Theater', {}), 'film');
+  assert.equal(r.g.screenEventType_(['MOVIE NIGHT KILL BILL 1'], 'Uptown Theater', {}), 'film', 'as Ticketmaster writes it (v2.87)');
   assert.notEqual(r.g.screenEventType_(['Movie Night'], 'The Fillmore', {}), 'film', 'could be a band');
 });
