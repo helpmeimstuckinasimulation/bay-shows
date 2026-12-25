@@ -1,6 +1,13 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.92 (ticket times, follow-up to v2.88):
+ *   - Two sellers with different times for one List show no longer leave a second
+ *     listing (Hip Abduction at the Castro: Ticketmaster 8pm, Eventim 6pm). Only
+ *     two times from the SAME seller mean an early and a late show.
+ *   - A seller's start within 5 minutes of the listed one changes nothing
+ *     (Ticketmaster's 8:01pm for an 8pm show).
+ *
  * CHANGES IN v2.91 (no nightly Apple Music searches):
  *   - Apple refused every search from here and from the Worker (none answered
  *     between 2026-12-21 and 12-25, v2.75's waits included), so backfillMusicBrainz
@@ -568,7 +575,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.91';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.92';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1993,7 +2000,7 @@ function noteTicketTime_(keep,dup){
 }
 
 // The List show that ev (a ticket listing) is for when their times are too far
-// apart for dedupeFind: same venue, night and act, one listing on each side (two
+// apart for dedupeFind: same venue, night and act, one listing on The List and one from this seller (two
 // would be an early and a late show), at most 4 h apart.
 function ticketFarTwin_(rlNorm,ev,all){
   if(!isTicketListing_(ev))return null;
@@ -2002,7 +2009,7 @@ function ticketFarTwin_(rlNorm,ev,all){
   var hits=(rlNorm[ev.date+'|'+vk]||[]).filter(function(l){return dedupeSameActs(l,ev);});
   if(hits.length!==1||!dedupeTimesClose(hits[0],ev,240))return null;
   var other=(all||[]).some(function(o){
-    return o!==ev&&o.date===ev.date&&isTicketListing_(o)&&dedupeStartMins(o)!==at&&dedupeSameActs(o,ev);
+    return o!==ev&&o.date===ev.date&&o._source===ev._source&&isTicketListing_(o)&&dedupeStartMins(o)!==at&&dedupeSameActs(o,ev);
   });
   return other?null:hits[0];
 }
@@ -2015,7 +2022,7 @@ function ticketTimeWins_(keep,diffs){
   var k=rawTimes_(keep);
   if(!k.t)return;   // copyTimes_ already filled it in
   var doors=rlTimeToMins(k.t),show=k.t_show?rlTimeToMins(k.t_show):doors;
-  if(keep._tix.some(function(t){var m=rlTimeToMins(t);return m===doors||m===show;}))return;
+  if(keep._tix.some(function(t){var m=rlTimeToMins(t);return Math.abs(m-doors)<5||Math.abs(m-show)<5;}))return;
   keep._tixT=keep._tix.slice().sort(function(a,b){return Math.abs(rlTimeToMins(a)-show)-Math.abs(rlTimeToMins(b)-show);})[0];
   var name=keep._parsed?(keep._parsed.artists||[])[0]:(keep.bands||[])[0];
   diffs.push(keep.date+' '+(name||'')+': '+k.t+(k.t_show?'/'+k.t_show:'')+' -> '+keep._tixT);
