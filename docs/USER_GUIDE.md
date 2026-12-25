@@ -1,6 +1,6 @@
 # Bay Shows user guide
 
-Covers version 19.94. Newest changes: see the [change log](CHANGELOG.md).
+Covers version 19.95. Newest changes: see the [change log](CHANGELOG.md).
 
 Bay Shows lists live shows, club nights and other events around the Bay Area, gathered several times a day from venue sites, ticket sellers and local listings. It's free and has no ads. Open it at [helpmeimstuckinasimulation.github.io/bay-shows](https://helpmeimstuckinasimulation.github.io/bay-shows/).
 
@@ -23,7 +23,7 @@ Bay Shows lists live shows, club nights and other events around the Bay Area, ga
 
 - **SOLD OUT** means the source lists the show as sold out. **▲** or **▼** by a price means it changed in the last 7 days.
 - **♥** marks an artist or venue you follow.
-- A time with **~** is an estimated end time.
+- A time with **~** is an estimated end time, based on the kind of show, the size of the venue and how many acts are listed. **time not listed** means no source gives a start time yet.
 - Tap an artist or venue name to open its page. Tap outside the page to go back to the one before it, or × to close them all.
 
 ## Do something with a show

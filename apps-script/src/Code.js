@@ -1,6 +1,17 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.88 (start and end times):
+ *   - A listing dropped as a copy passes its times to the kept one where that has
+ *     none (copyTimes_): The List had Earth, Wind & Fire untimed, and only
+ *     Ticketmaster's link was kept, not its 7pm. 19hz's end times carry over too.
+ *   - parseRlTimes: "$5 noon" was read as "5noon" and "$30.87 noon/1pm" as "87noon";
+ *     impossible hours ("30pm") are dropped; doors listed after the show are swapped.
+ *   - End times on The List ("9pm til 1am") were parsed but never used.
+ *   - Eventim's 00:00 is a placeholder, not a midnight show.
+ *   - _meta.time_diffs: up to 40 shows where Ticketmaster's start is neither the
+ *     kept listing's doors nor its show time, to check by hand.
+ *
  * CHANGES IN v2.87 (movie nights):
  *   - Ticketmaster writes "MOVIE NIGHT KILL BILL 1" with no colon, so v2.84's film
  *     rule missed it. Any title that goes on after "Movie Night" is now film.
@@ -536,7 +547,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.87';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.88';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1701,6 +1712,7 @@ function buildBayShowsRun_() {
       rl_raw:           rlRaw.length,
       hz_raw:           hzRaw.length,
       hz_recurring:     recurringExpanded.length,
+      time_diffs:       LAST_TIME_DIFFS_,
       yoshis_raw:       yoshisRaw.length,
       paramount_raw:    paramountRaw.length,
       ticketmaster_raw: tmRaw.length,
@@ -1839,10 +1851,10 @@ function mergeEvents(rlRaw,hzRaw,today,meta,allVenueRaw,communityRaw,fsStamp){
   const rlIndex={},rlNorm={};
   rlRaw.forEach(function(ev){rlIndex[ev.date+'|'+venueSlug(ev.venue)]=ev;dedupeIndexAdd(rlNorm,ev);updateMeta(meta,metaKey('rl',ev),ev,today,fsStamp);});
   const out=rlRaw.slice();
-  var dropped=[],stats={hzNorm:0,hzRec:0,venueNew:0,rlWholeVenue:0,sameTime:0},sameTimeOn=dedupeSameTimeOn_(),sameTimeUsed=new Set();
+  var timeDiffs=[],dropped=[],stats={hzNorm:0,hzRec:0,venueNew:0,rlWholeVenue:0,sameTime:0},sameTimeOn=dedupeSameTimeOn_(),sameTimeUsed=new Set();
   // keep: the listing that stays; dup: its second copy; isNew: true when the
   // pre-v2.36 rules would have kept dup (it had an id clients may hold).
-  function absorb(keep,dup,isNew){if(!keep.lk&&dup.lk)keep.lk=dup.lk;if(ticketRawSoldOut_(dup))keep._soCopy=true;dropped.push({keep:keep,dup:dup,isNew:isNew});}
+  function absorb(keep,dup,isNew){copyTimes_(keep,dup);noteTimeDiff_(timeDiffs,keep,dup);if(!keep.lk&&dup.lk)keep.lk=dup.lk;if(ticketRawSoldOut_(dup))keep._soCopy=true;dropped.push({keep:keep,dup:dup,isNew:isNew});}
   var hzIndex={},hzNorm={};
   hzRaw.forEach(function(ev){
     const parsed=parse19hzTitle(ev.title);
@@ -1863,6 +1875,7 @@ function mergeEvents(rlRaw,hzRaw,today,meta,allVenueRaw,communityRaw,fsStamp){
       if(!rlEv._hzPromoter&&(ev.promoter||ev.area))rlEv._hzPromoter=ev.promoter||ev.area;
       if(!rlEv._hzTags&&parsed.genres&&parsed.genres.length)rlEv._hzTags=parsed.genres;
       if(isNew)absorb(rlEv,ev,true);
+      else if(dedupeSameShow(rlEv,ev))copyTimes_(rlEv,ev);   // same venue alone could be a late club night
     }
     updateMeta(meta,metaKey('hz',ev),ev,today,fsStamp);
   });
@@ -1915,7 +1928,39 @@ function mergeEvents(rlRaw,hzRaw,today,meta,allVenueRaw,communityRaw,fsStamp){
   Logger.log('mergeEvents: v2.36 matching dropped '+newDrops.length+' more copies ('+stats.hzNorm+' 19hz vs The List, '+
              stats.hzRec+' 19hz recurring, '+stats.venueNew+' venue sources); '+akaCount+' old ids passed on as aka; '+
              stats.rlWholeVenue+' venue-source listings dropped by the whole-venue rule for The List; '+stats.sameTime+' venue listings merged into a 19hz listing at the same time (v2.65)');
+  if(timeDiffs.length)Logger.log('mergeEvents: '+timeDiffs.length+' start times differ from Ticketmaster: '+timeDiffs.slice(0,40).join('; '));
+  if(meta)LAST_TIME_DIFFS_=timeDiffs.slice(0,40);
   return out;
+}
+
+// v2.88: times on a raw (pre-classify) listing: {t, t_show, te}, '' when absent.
+function rawTimes_(ev){
+  if(ev.title!==undefined)return{t:ev.time_start||'',t_show:'',te:ev.time_end||''};
+  return parseRlTimes(ev.meta||'');
+}
+
+// The kept listing takes a dropped copy's times where it has none. They go on
+// _copyT, not into meta, so matching and first-seen keys don't change. The first
+// copy with a start wins; an end only fills in when the kept listing has a start
+// or the same copy gave it one.
+function copyTimes_(keep,dup){
+  var k=rawTimes_(keep),d=rawTimes_(dup),c=keep._copyT||{};
+  var hasStart=!!(k.t||c.t);
+  if(!hasStart&&d.t){c.t=d.t;c.t_show=d.t_show;hasStart=true;}
+  if(hasStart&&!k.te&&!c.te&&d.te)c.te=d.te;
+  if(c.t||c.te)keep._copyT=c;
+}
+
+// Shows whose Ticketmaster start is neither the doors nor the show time kept.
+var LAST_TIME_DIFFS_=[];
+function noteTimeDiff_(list,keep,dup){
+  if(!/ticketmaster|ticketweb|livenation/i.test(dup.lk||''))return;
+  var k=rawTimes_(keep),d=rawTimes_(dup);
+  if(!k.t||!d.t)return;
+  var at=rlTimeToMins(d.t);
+  if(at===rlTimeToMins(k.t)||(k.t_show&&at===rlTimeToMins(k.t_show)))return;
+  var name=keep._parsed?(keep._parsed.artists||[])[0]:(keep.bands||[])[0];
+  list.push(keep.date+' '+(name||keep.title||'')+': '+k.t+(k.t_show?'/'+k.t_show:'')+' vs '+d.t);
 }
 
 // Meta key an event's first-seen stamp lives under (null: community add).
@@ -2170,8 +2215,11 @@ const price=isHz?parseHzPrice(ev.area||ev.venue||''):(isCommunity?(ev.meta?ev.me
 const age=isHz?parseHzAge(ev.area||ev.venue||''):(isCommunity?(ev.meta?ev.meta.match(/(\d+\+|all ages)/i)?.[1]||'':''):parseRlAge(ev.meta||''));
 const rlTimes=(isHz||isCommunity)?null:parseRlTimes(ev.meta||'');
 var time=isHz?(ev.time_start||''):(isCommunity?(ev.t||ev.tStart||''):rlTimes.t);
-const t_show=(isHz||isCommunity)?(isCommunity?(ev.tStart||''):''):rlTimes.t_show;
-const timeEnd=isHz?(ev.time_end||''):(isCommunity?(ev.tEnd||''):'');
+var t_show=(isHz||isCommunity)?(isCommunity?(ev.tStart||''):''):rlTimes.t_show;
+var timeEnd=isHz?(ev.time_end||''):(isCommunity?(ev.tEnd||''):rlTimes.te);
+const copyT=ev._copyT||{};   // v2.88: from a copy of this show (copyTimes_)
+if(!time&&copyT.t){time=copyT.t;t_show=copyT.t_show||'';}
+if(!timeEnd&&copyT.te)timeEnd=copyT.te;
 var priceRef = { value: price };
 var artists = cleanArtistNamesForVenue(
   isHz ? parsed.artists : (ev.bands || []),
@@ -2771,17 +2819,27 @@ function parseRlAge(meta){if(!meta)return'';if(/\ba\/a\b|all.ages/i.test(meta))r
 
 // v2.25: adds a 24h fallback. Several feeds riotlist now merges use "18:00",
 // which the am/pm-only regexes never matched (→ blank time → PWA's ~8:30pm guess).
+// v2.88: "noon"/"midnight" stand alone (the number before one is a price), "6.30pm"
+// is 6:30pm, and only real clock hours count.
 function parseRlTimes(meta){
   if(!meta)return{t:'',t_show:'',te:''};
-  const TIME='(\\d{1,2}(?::\\d{2})?\\s*(?:am|pm|midnight|noon))';
-  var t='',t_show='',te='';
-  var full=meta.match(new RegExp(TIME+'\\s*/\\s*'+TIME+'(?:\\s+(?:til|until|to|-|–)\\s*'+TIME+')?','i'));
-  if(full){t=full[1].toLowerCase().replace(/\s+/g,'');t_show=full[2].toLowerCase().replace(/\s+/g,'');te=full[3]?full[3].toLowerCase().replace(/\s+/g,''):'';return{t:t,t_show:t_show,te:te};}
-  var til=meta.match(new RegExp(TIME+'\\s+(?:til|until|to)\\s+'+TIME,'i'));
-  if(til){t=til[1].toLowerCase().replace(/\s+/g,'');te=til[2].toLowerCase().replace(/\s+/g,'');return{t:t,t_show:'',te:te};}
-  var single=meta.match(new RegExp('\\b'+TIME+'\\b','i'));
-  if(single){t=single[1].toLowerCase().replace(/\s+/g,'');return{t:t,t_show:'',te:''};}
-  var h24=meta.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b(?!\s*(?:am|pm))/i);
+  const TIME='\\b((?:1[0-2]|0?[1-9])(?::[0-5]\\d)?\\s*(?:am|pm))\\b';
+  const clean=function(x){return x?x.toLowerCase().replace(/\s+/g,'').replace(/^0/,''):'';};
+  var text=String(meta)
+    .replace(/(^|[^$\d.:])12(?::00)?\s*(noon|midnight)\b/gi,'$1$2')
+    .replace(/(^|[^$\d.])(\d{1,2})[.;]([0-5]\d)(?=\s*(?:am|pm)\b)/gi,'$1$2:$3')
+    .replace(/\bnoon\b/gi,'12pm').replace(/\bmidnight\b/gi,'12am');
+  var full=text.match(new RegExp(TIME+'\\s*/\\s*'+TIME+'(?:\\s+(?:til|until|to|-|–)\\s*'+TIME+')?','i'));
+  if(full){
+    var doors=clean(full[1]),show=clean(full[2]),gap=rlTimeToMins(doors)-rlTimeToMins(show);
+    if(gap>0&&gap<=180){var x=doors;doors=show;show=x;}   // "7pm/6pm": written the wrong way round
+    return{t:doors,t_show:show,te:clean(full[3])};
+  }
+  var til=text.match(new RegExp(TIME+'\\s+(?:til|until|to)\\s+'+TIME,'i'));
+  if(til)return{t:clean(til[1]),t_show:'',te:clean(til[2])};
+  var single=text.match(new RegExp(TIME,'i'));
+  if(single)return{t:clean(single[1]),t_show:'',te:''};
+  var t='',h24=text.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b(?!\s*(?:am|pm))/i);
   if(h24){
     var hh=parseInt(h24[1],10),mm=h24[2],ap=hh>=12?'pm':'am',h12=hh%12||12;
     t=h12+(mm!=='00'?':'+mm:'')+ap;
@@ -2955,7 +3013,7 @@ function eventimParseEvent(product, productGroup, venueOverride) {
   // Some US Eventim venues carry wrong offsets (e.g. -04:00 for a Pacific venue);
   // the local wall-clock time digits are always correct.
   var timeStr = '';
-  if (startStr.length >= 16) {
+  if (startStr.length >= 16 && startStr.substring(11, 16) !== '00:00') {   // v2.88: 00:00 = no time given
     var tp = startStr.substring(11, 16);
     var hr = parseInt(tp.split(':')[0], 10), mn = tp.split(':')[1] || '00';
     var ampm = hr >= 12 ? 'pm' : 'am';
