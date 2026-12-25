@@ -1,0 +1,92 @@
+'use strict';
+// Apple Music links looked up from the artist page (PWA v19.99 APPLEFIND block).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { loadScript, plain } = require('./harness');
+
+const html = fs.readFileSync(path.join(__dirname, '..', '..', 'index.html'), 'utf8');
+const block = n => html.match(new RegExp(`// ${n}_BEGIN[\\s\\S]*?// ${n}_END`))[0];
+function loadApp(answer) {
+  const ls = {}, calls = [], clock = { now: 1e12 };
+  const ctx = {
+    URL, AbortController, setTimeout, clearTimeout, console: { warn() {} },
+    Date: { now: () => clock.now },
+    lsGet: (k, d) => (k in ls ? JSON.parse(ls[k]) : d), lsSet: (k, v) => { ls[k] = JSON.stringify(v); },
+    fetch: async (url, opts) => { calls.push({ url, opts }); return answer(url); },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(block('LINKFIX') + '\n' + block('APPLEFIND') + '\n;globalThis.a = { findAppleMusic, appleWorthAsking, applePick, appleNameKey, appleSave, linkFixKey, APPLE_NOT_ACT, APPLE_KEEP_MAX };', ctx);
+  return { ...ctx.a, ls, calls, clock };
+}
+const art = (artistName, artistId) => ({ wrapperType: 'artist', artistName, artistId });
+const ok = results => ({ ok: true, status: 200, json: async () => ({ resultCount: results.length, results }) });
+const worth = (A, name, links, fix, other) => A.appleWorthAsking(name, A.linkFixKey(name), links, fix, !!other);
+
+test('one exact same-name Apple artist, or nothing', () => {
+  const A = loadApp(() => ok([]));
+  const pick = (name, list) => A.applePick({ results: list }, A.linkFixKey(name));
+  assert.equal(pick('Pearl & The Oysters', [art('Pearl and the Oysters', 5), art('Pearl', 6)]), 'https://music.apple.com/us/artist/5');
+  assert.equal(pick('Stiff', [art('Stiff', 1), art('STIFF', 2)]), '', 'two artists share the name');
+  assert.equal(pick('Stiff', [art('Stiff', 1), art('Stiff', 1)]), 'https://music.apple.com/us/artist/1');
+  assert.equal(pick('Stiff', [{ ...art('Stiff', 1), wrapperType: 'track' }, art('Stiff Little Fingers', 3)]), '');
+  assert.equal(pick('Stiff', [art('Stiff', 'javascript:1')]), '', 'the id must be a number');
+});
+
+test('same name rules as the build', () => {
+  const A = loadApp(() => ok([])), s = loadScript({ now: '2026-12-25T12:00:00Z' });
+  const names = ['The Beatles', 'Too $hort', 'Pearl & The Oysters', 'Beyoncé', "Guns N' Roses", 'R', '+', 'Band', 'The Band', 'The Live Band', 'his band', 'DJ', 'TBA', 'Special Guests',
+    'A w/ B', 'X presents: Y', 'A b2b B', 'Karaoke Night', 'Funhouse Tour 2: Rizo', 'Mark feat. Ana', 'Night Party', 'Ásgeir', 'x'.repeat(46)];
+  for (const n of names) {
+    assert.equal(A.appleNameKey(A.linkFixKey(n)), s.artistMatchKey_(n), n);
+    assert.equal(!worth(A, n, {}), s.looksLikeEventTitle_(n), 'event title: ' + n);
+  }
+});
+
+test('skips artists that have a link, a wrong-artist mark, only a guess, or no music', () => {
+  const A = loadApp(() => ok([]));
+  assert.ok(worth(A, 'Sunblind', {}));
+  assert.ok(worth(A, 'Sunblind', { spotify: 'https://s', mw: 'id' }));
+  assert.ok(!worth(A, 'Sunblind', { apple_music: 'https://a' }));
+  assert.ok(!worth(A, 'Sunblind', {}, { x: true }));
+  assert.ok(!worth(A, 'Stiff', { mw: 'id', g: 'Rock', gs: ['Punk'] }));
+  assert.ok(!worth(A, 'Golden State Warriors', {}, null, true));
+});
+
+test('asks once, remembers the answer, and sends nothing but the name', async () => {
+  const A = loadApp(() => ok([art('Sunblind', 7)]));
+  const [a, b] = await Promise.all([A.findAppleMusic('Sunblind'), A.findAppleMusic('sunblind')]);
+  assert.equal(a, 'https://music.apple.com/us/artist/7'); assert.equal(b, a);
+  assert.equal(await A.findAppleMusic('Sunblind'), a);
+  assert.equal(A.calls.length, 1);
+  assert.equal(A.calls[0].url, 'https://itunes.apple.com/search?entity=musicArtist&country=US&limit=10&term=Sunblind');
+  assert.ok(!/media=/.test(A.calls[0].url), 'media=music redirects iPhones to the Music app');
+  assert.equal(A.calls[0].opts.credentials, 'omit'); assert.equal(A.calls[0].opts.referrerPolicy, 'no-referrer');
+  A.clock.now += 91 * 864e5;
+  await A.findAppleMusic('Sunblind');
+  assert.equal(A.calls.length, 2, 'asked again after 90 days');
+});
+
+test('no match is remembered for 30 days; a refusal is not, and pauses the searches', async () => {
+  const A = loadApp(() => ok([]));
+  assert.equal(await A.findAppleMusic('Nobody'), ''); assert.equal(await A.findAppleMusic('Nobody'), '');
+  assert.equal(A.calls.length, 1);
+  let up = false;
+  const B = loadApp(() => (up ? ok([art('Sunblind', 7)]) : { ok: false, status: 403 }));
+  assert.equal(await B.findAppleMusic('Sunblind'), null);
+  assert.equal(await B.findAppleMusic('Other Act'), null);
+  assert.equal(B.calls.length, 1, 'paused'); assert.deepEqual(plain(B.ls), {});
+  up = true; B.clock.now += 6 * 60000;
+  assert.equal(await B.findAppleMusic('Sunblind'), 'https://music.apple.com/us/artist/7');
+});
+
+test('the saved list stays small, and the page wires it in', () => {
+  const A = loadApp(() => ok([]));
+  let st = {};
+  for (let i = 0; i < A.APPLE_KEEP_MAX + 5; i++) st = A.appleSave(st, 'k' + i, '', i);
+  assert.equal(Object.keys(st).length, A.APPLE_KEEP_MAX); assert.ok(!('k0' in st));
+  assert.ok(html.includes('links: listenLinks, onSheet: askApple'));
+  assert.ok(fs.readFileSync(path.join(__dirname, '..', '..', 'sw.js'), 'utf8').includes("url.hostname === 'itunes.apple.com'"));
+});

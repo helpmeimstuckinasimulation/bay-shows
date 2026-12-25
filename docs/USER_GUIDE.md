@@ -1,6 +1,6 @@
 # Bay Shows user guide
 
-Covers version 19.98. Newest changes: see the [change log](CHANGELOG.md).
+Covers version 19.99. Newest changes: see the [change log](CHANGELOG.md).
 
 Bay Shows lists live shows, club nights and other events around the Bay Area, gathered several times a day from venue sites, ticket sellers and local listings. It's free and has no ads. Open it at [helpmeimstuckinasimulation.github.io/bay-shows](https://helpmeimstuckinasimulation.github.io/bay-shows/).
 
@@ -35,7 +35,7 @@ Bay Shows lists live shows, club nights and other events around the Bay Area, ga
 
 ## Artists and venues
 
-- **Artist pages** list upcoming shows, each with its venue and the other artists on the bill; tap a name to open that page. They also have a ▶ Listen button when there's a link. Tap ▾ beside it to choose another service or set the one that opens first.
+- **Artist pages** list upcoming shows, each with its venue and the other artists on the bill; tap a name to open that page. They also have a ▶ Listen button when there's a link. Tap ▾ beside it to choose another service or set the one that opens first. A missing Apple Music link is looked up while you're on the page, so it can take a moment to appear.
 - **Venue pages** have the address, directions, website and upcoming shows. The genre next to the name is what the venue usually books; a show lists its own genre only when it comes from the artists or the listing. If a venue has more than one kind of event, tap All, Live, Club or Other to choose; the page starts with the kind on the tab you're on. Shows you hid and artists you set to Not following are treated as they are in the main list.
 - **Follow** an artist or venue from its page. Set one to **Not following** to gray out or hide its shows.
 - **The ♥ button** opens everything you follow. From there you can show only shows with those artists or venues, browse all artists and venues, or see suggestions.
