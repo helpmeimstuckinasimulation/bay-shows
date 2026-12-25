@@ -168,7 +168,12 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.97
+// BAY SHOWS PWA  v19.98
+//
+// Changes vs v19.97 (Darin): a missing Apple Music link is looked up from the
+//   artist page itself (APPLEFIND block): on opening it when Apple Music opens
+//   first or there is no listening link, else when ▾ is opened. Apple refuses the
+//   build's shared servers (403 / 429). Answers are kept on this device only.
 //
 // Changes vs v19.96 (Darin): the edit card has "Sold out" (No / Yes), which sets or
 //   clears the SOLD OUT badge for everyone (sheet column so, Apps Script v2.90). A
@@ -733,7 +738,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.97';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.98';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1734,6 +1739,75 @@ function streamerHref(key, url) {
   return key === 'apple_music' ? appleMusicUrl(url) : url;
 }
 // STREAMERS_END
+// APPLEFIND_BEGIN: Apple Music links looked up from the artist page (v19.98; apps-script/test/applefind.test.js)
+// Apple's free search, asked by the person's own browser. Same rule as the build's
+// lookup (ArtistLookup.js): exactly one Apple artist with exactly this name.
+// No `media=music`: with it, Apple answers an iPhone with a redirect to the Music
+// app (musics://) instead of data.
+const APPLE_SEARCH = 'https://itunes.apple.com/search?entity=musicArtist&country=US&limit=10&term=';
+const APPLE_FOUND_KEY = 'bay-apple-links-v1';   // this device: {<artist key>: {t, u: url or ''}}
+const APPLE_KEEP_FOUND_MS = 90 * 864e5, APPLE_KEEP_NONE_MS = 30 * 864e5, APPLE_KEEP_MAX = 500;
+const APPLE_PAUSE_MS = 5 * 60000;   // after a refusal or a failed request
+// = the build's artistMatchKey_ (key = linkFixKey(name)).
+function appleNameKey(key) {
+  return String(key || '').replace(/&/g, ' and ').replace(/[‘’'`".]/g, '').replace(/[^a-z0-9]+/g, ' ').trim().replace(/^the\s+/, '');
+}
+// = the build's looksLikeEventTitle_: a whole bill or an event, not one act.
+const APPLE_NOT_ACT = [
+  /\bw\/|\swith\s/i, /\bpresents?\b|\bpres\.\s/i, /\bb2b\b|\sb\s?2\s?b\s|\svs\.?\s/i, /\|/,
+  /\bdance\s+party\b|\bkaraoke\b|\bopen\s+mic\b|\bshowcase\b|\banniversary\b|\bhappy\s+hour\b|\bafter\s?party\b/i,
+  /:/, /\bfeat\.?\s|\bft\.?\s/i, /\bdoors\s+\d|\$\d/i,
+  /^(?:(?:a|his|her|their)\s+)?(?:(?:live|full|house)\s+)?band$|^the\s+(?:live|full|house)\s+band$|^(?:live\s+)?djs?$|^(?:special\s+)?guests?$|^support$|^tb[ad]$/i,
+];
+// Worth a search? Not when there is a link, the person hid the found links
+// ("wrong artist"), the only match is an unconfirmed guess (mw), or the name
+// isn't a music act (all its events are comedy, sports, film...).
+function appleWorthAsking(name, key, links, fix, onlyOther) {
+  const l = links || {}, s = String(name || '').trim();
+  if (l.apple_music || onlyOther || (fix && fix.x)) return false;
+  if (l.mw && !Object.keys(l).some(k => k !== 'mw' && k !== 'g' && k !== 'gs')) return false;
+  return s.length <= 45 && appleNameKey(key).replace(/\s/g, '').length >= 2 && !APPLE_NOT_ACT.some(re => re.test(s));
+}
+function applePick(json, key) {
+  const want = appleNameKey(key), ids = new Set();
+  for (const a of (json && Array.isArray(json.results) ? json.results : [])) {
+    if (a && a.wrapperType === 'artist' && /^\d+$/.test(String(a.artistId)) && appleNameKey(linkFixKey(a.artistName)) === want) ids.add(String(a.artistId));
+  }
+  return ids.size === 1 ? 'https://music.apple.com/us/artist/' + [...ids][0] : '';
+}
+// The saved answer for this artist: a url, '' (looked, none), or undefined (ask).
+function appleSaved(store, key, now) {
+  const r = (store || {})[key];
+  if (!r || typeof r.u !== 'string' || !(now - r.t < (r.u ? APPLE_KEEP_FOUND_MS : APPLE_KEEP_NONE_MS))) return undefined;
+  return r.u;
+}
+function appleSave(store, key, u, now) {
+  const all = Object.entries({ ...(store || {}), [key]: { t: now, u } });
+  return Object.fromEntries(all.sort((a, b) => b[1].t - a[1].t).slice(0, APPLE_KEEP_MAX));
+}
+let applePausedUntil = 0;
+const appleAsking = {};
+// -> url, '' (no single match), or null (couldn't ask; nothing is saved).
+function findAppleMusic(name) {
+  const key = linkFixKey(name);
+  const saved = appleSaved(lsGet(APPLE_FOUND_KEY, {}), key, Date.now());
+  if (saved !== undefined) return Promise.resolve(saved);
+  if (appleAsking[key]) return appleAsking[key];
+  if (Date.now() < applePausedUntil) return Promise.resolve(null);
+  const ac = new AbortController(), timer = setTimeout(() => ac.abort(), 8000);
+  const p = fetch(APPLE_SEARCH + encodeURIComponent(String(name).trim()), { credentials: 'omit', referrerPolicy: 'no-referrer', signal: ac.signal })
+    .then(r => { if (!r.ok) throw new Error('Apple search HTTP ' + r.status); return r.json(); })
+    .then(j => {
+      if (!j || !Array.isArray(j.results)) throw new Error('Apple search: unexpected answer');
+      const u = applePick(j, key);
+      lsSet(APPLE_FOUND_KEY, appleSave(lsGet(APPLE_FOUND_KEY, {}), key, u, Date.now()));
+      return u;
+    })
+    .catch(e => { applePausedUntil = Date.now() + APPLE_PAUSE_MS; console.warn('Apple Music lookup:', e && e.message); return null; })
+    .finally(() => { clearTimeout(timer); delete appleAsking[key]; });
+  return (appleAsking[key] = p);
+}
+// APPLEFIND_END
 // DIRECTORY_BEGIN: browse all artists / all venues with show counts (v19.41; tested by apps-script/test/directory.test.js)
 // Rows are grouped by the same name key that following uses (followNameKey),
 // so a row's Follow / Not following is the record its shows are matched on.
@@ -5562,7 +5636,7 @@ function MbGenreOffer({ mbid, info, wanted, fresh, quiet }) {
 // v19.45: the artist page's one Listen button (STREAMERS block). Tap opens the
 // preferred streamer (or the next one with a link); "▾" or a long press lists
 // every streamer the artist has and sets which one opens first.
-function ListenButton({ links, streamer, onListen, onSetStreamer, spotifyApp, onToggleSpotifyApp, coarse }) {
+function ListenButton({ links, streamer, onListen, onSetStreamer, spotifyApp, onToggleSpotifyApp, coarse, onSheet, checking }) {
   const [sheet, setSheet] = useState(false);
   const hold = useRef(null);
   const held = useRef(false);
@@ -5570,7 +5644,7 @@ function ListenButton({ links, streamer, onListen, onSetStreamer, spotifyApp, on
   if (!avail.length) return null;
   const first = STREAMER_BY_KEY[avail[0]];
   const cancelHold = () => { if (hold.current) { clearTimeout(hold.current.t); hold.current = null; } };
-  const openSheet = () => { held.current = true; cancelHold(); setSheet(true); try { navigator.vibrate && navigator.vibrate(10); } catch (_) {} };
+  const openSheet = () => { held.current = true; cancelHold(); setSheet(true); if (onSheet) onSheet(); try { navigator.vibrate && navigator.vibrate(10); } catch (_) {} };
   const linkProps = key => key === 'spotify'
     ? spotifyLinkProps(links.spotify, spotifyApp, coarse)
     : { href: streamerHref(key, links[key]), target: '_blank', rel: 'noopener' };
@@ -5608,6 +5682,7 @@ function ListenButton({ links, streamer, onListen, onSetStreamer, spotifyApp, on
             key: k, ...linkProps(k), style: { ...item, color: ink(STREAMER_BY_KEY[k].color) },
             onClick: () => { held.current = false; setSheet(false); onListen(k); },
           }, STREAMER_BY_KEY[k].label + (k === avail[0] ? '  ·  opens first' : ''))),
+          checking && React.createElement("div", { style: { ...item, color: 'var(--text3)' } }, "Checking Apple Music…"),
           React.createElement("label", { style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '12px', fontSize: '13px', color: 'var(--text2)' } },
             "Open first:",
             React.createElement("select", {
@@ -5778,6 +5853,22 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
   const mbAddTapped = useRef(false);      // went to MusicBrainz to add links
   const mbStillMissing = useRef(false);
   const mbId = mbArtistId(mbLinks.musicbrainz);
+  // v19.98: Apple Music link looked up from here (APPLEFIND). Only the Listen
+  // button uses it: it isn't offered to MusicBrainz or saved with Fix links.
+  const [appleUrl, setAppleUrl] = useState('');
+  const [appleChecking, setAppleChecking] = useState(false);
+  const appleOk = appleWorthAsking(artistName, linkFixKey(artistName), mbLinks, linkFix,
+    artistEvents.length > 0 && artistEvents.every(e => OTHER_ET_TYPES.has(e.et)));
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const askApple = () => {
+    if (!appleOk || !artistLinks || appleUrl || appleChecking) return;
+    setAppleChecking(true);
+    findAppleMusic(artistName).then(u => { if (alive.current) { setAppleUrl(u || ''); setAppleChecking(false); } });
+  };
+  const appleNow = appleOk && !!artistLinks && Object.keys(artistLinks).length > 0 && (streamer === 'apple_music' || !pickStreamers(mbLinks, streamer).length);
+  useEffect(() => { if (appleNow) askApple(); }, [appleNow]);
+  const listenLinks = appleOk && appleUrl ? { ...mbLinks, apple_music: appleUrl } : mbLinks;
   const ownerBoxOpen = fixOpen || genreOpen;
   useEffect(() => {
     setMbInfo(undefined);
@@ -5828,7 +5919,7 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
       // Website / Instagram. Discogs, MusicBrainz, Last.fm and the MusicBrainz
       // tools are lookup plumbing: only in the owner's Fix links box.
       React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '10px' } },
-        React.createElement(ListenButton, { onListen: listened, links: mbLinks, streamer, onSetStreamer: onSetStreamer || (() => {}), spotifyApp, onToggleSpotifyApp: toggleSpotifyApp, coarse }),
+        React.createElement(ListenButton, { onListen: listened, links: listenLinks, onSheet: askApple, checking: appleChecking, streamer, onSetStreamer: onSetStreamer || (() => {}), spotifyApp, onToggleSpotifyApp: toggleSpotifyApp, coarse }),
         ...ARTIST_OTHER_LINKS.filter(({ key }) => mbLinks[key]).map(({ key, label, color }) =>
           React.createElement("a", {
             key, href: mbLinks[key], target: '_blank', rel: 'noopener',

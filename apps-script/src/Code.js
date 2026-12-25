@@ -1,6 +1,12 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.91 (no nightly Apple Music searches):
+ *   - Apple refused every search from here and from the Worker (none answered
+ *     between 2026-12-21 and 12-25, v2.75's waits included), so backfillMusicBrainz
+ *     skips them. The app looks the link up from the artist page instead (PWA
+ *     v19.98). Script Property APPLE_LOOKUP_ON=1 brings the searches back.
+ *
  * CHANGES IN v2.90 (sold out, set by hand):
  *   - The app's edit form (PWA v19.97) sends so = yes/no, kept in a new last column
  *     of bay_shows_user_changes (the header is added on the first such edit). It sets
@@ -562,7 +568,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.88';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.91';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -2678,8 +2684,9 @@ function backfillMusicBrainzRun_() {
     });
   }
   // v2.58: Apple Music via the iTunes Search API (no key), after Spotify.
-  var amTried = 0, amFound = 0;
-  Object.keys(allArtists).forEach(function(k) {
+  // v2.91: only with APPLE_LOOKUP_ON=1 (Apple refuses these servers).
+  var amTried = 0, amFound = 0, amOn = PropertiesService.getScriptProperties().getProperty('APPLE_LOOKUP_ON') === '1';
+  if (amOn) Object.keys(allArtists).forEach(function(k) {
     if (isTitle[k] || spotifyTimeUp() || appleState_.stopped) return;
     var e = mbCache[k];
     if (!e) return;
@@ -2690,7 +2697,7 @@ function backfillMusicBrainzRun_() {
              relinked + ' relinked, ' + rechecked + ' rechecked (' + replaced + ' replaced), ' + appTagged + ' tagged in the app re-read, ' +
              tagFresh + ' newly tagged (' + tagDue.length + ' untagged due, ' + tagCalls + ' calls), ' + transient + ' MB busy (retry next run), ' +
              (mbTooBusy_() ? 'MB stopped early (busy), ' : '') + 'Spotify ' + (spotifyOn ? spFound + '/' + spTried + ' found' + (spotifyState_.stopped ? ' (' + spotifyState_.stopReason + ')' : '') : 'off (no key)') +
-             ', Apple Music ' + amFound + '/' + amTried + ' found' + (appleState_.stopped ? ' (' + appleState_.stopReason + ')' : ''));
+             ', Apple Music ' + (amOn ? amFound + '/' + amTried + ' found' + (appleState_.stopped ? ' (' + appleState_.stopReason + ')' : '') : 'off'));
 
   mbCache = pruneMbCache(mbCache, allArtists);
   saveMbCache(mbCache);
