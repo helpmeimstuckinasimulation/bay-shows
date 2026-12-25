@@ -59,6 +59,12 @@ test('without a choice, sources are sorted as before; a later DJ/live mark still
   assert.deepEqual(plain(tabs({ id: 'x', et: 'dj', etSet: true }, { x: 'live' })), ['shows']);
 });
 
+test('a show only 19hz lists goes to Shows when the build marked it live (lv)', () => {
+  assert.deepEqual(plain(tabs({ id: 'x', et: 'live', s: '19hz', lv: 1 })), ['shows']);
+  assert.deepEqual(plain(tabs({ id: 'x', et: 'live', s: '19hz', lv: 1 }, { x: 'dj' })), ['club'], 'a hand mark wins');
+  assert.deepEqual(plain(tabs({ id: 'x', et: 'dj', etSet: true, s: '19hz', lv: 1 })), ['club'], 'so does a chosen type');
+});
+
 test('the form opens on the type of the tab the show is on', () => {
   assert.equal(eventTypeOf({ et: 'live', _isDJ: true }), 'dj');
   assert.equal(eventTypeOf({ et: 'dj', _isDJ: false }), 'live');

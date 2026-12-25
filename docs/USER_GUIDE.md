@@ -1,6 +1,6 @@
 # Bay Shows user guide
 
-Covers version 19.95. Newest changes: see the [change log](CHANGELOG.md).
+Covers version 19.96. Newest changes: see the [change log](CHANGELOG.md).
 
 Bay Shows lists live shows, club nights and other events around the Bay Area, gathered several times a day from venue sites, ticket sellers and local listings. It's free and has no ads. Open it at [helpmeimstuckinasimulation.github.io/bay-shows](https://helpmeimstuckinasimulation.github.io/bay-shows/).
 
@@ -12,7 +12,7 @@ Bay Shows lists live shows, club nights and other events around the Bay Area, ga
 
 ## Find a show
 
-- **Switch tabs.** Tap the second word of the title to move through SHOWS (live music), CLUB (DJ and club nights), OTHER (comedy, film, sports, karaoke and more) and EVENTS (everything).
+- **Switch tabs.** Tap the second word of the title to move through SHOWS (live music), CLUB (DJ and club nights), OTHER (comedy, film, sports, karaoke and more) and EVENTS (everything). Shows found only on a club calendar go under CLUB, unless their genres and artists show they are something else.
 - **Switch areas.** Tap the first word: BAY (everywhere), SF, EB (East Bay), SB (Peninsula and South Bay), NB (North Bay) and SC (Santa Cruz).
 - **Search.** Type any words in any order: artist, venue, genre or city. If other tabs have matches too, "Also in" appears under the box; tap it to go there.
 - **Filters.** Narrow by genre, region, date, time of day, when a show was added, free, all ages, and more. Pick one or more genres to see their subgenres, and mix subgenres from different genres if you like; a genre with none picked shows everything in it. A subgenre includes narrower tags, so House also finds tech house. Tap outside the filters to apply them. The ✕ next to Filters clears everything.
