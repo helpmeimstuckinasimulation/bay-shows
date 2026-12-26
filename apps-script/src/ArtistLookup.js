@@ -389,7 +389,7 @@ function spotifyEnrichEntry_(entry, name, today) {
   var r = spotifySearchArtist_(name);
   if (r.status === 'stopped' || r.status === 'later' || r.status === 'error') return r.status === 'error';
   entry.spAt = today;
-  if (r.status === 'found') { entry.links = entry.links || {}; entry.links.spotify = r.url; }
+  if (r.status === 'found' && !(entry.notSp && spotifyIdFromUrl_(r.url) === entry.notSp)) { entry.links = entry.links || {}; entry.links.spotify = r.url; }
   return true;
 }
 
@@ -805,10 +805,10 @@ function overrideHasLinks_(ov) {
 // fixes null (file unreadable) changes nothing. Returns {pinned, cleared,
 // unpinned, pending}; pending = MB calls that failed (tried again next run).
 var MB_PIN_MAX_PER_RUN = 15;
-function mbPinFromAppFixes_(mbCache, fixes, today) {
-  var out = { pinned: 0, cleared: 0, unpinned: 0, pending: 0 };
-  if (!mbCache || !fixes || typeof fixes !== 'object' || Array.isArray(fixes)) return out;
+// {artist key: the MB id its cache entry should be pinned to, or 'none'}.
+function mbWantedPins_(fixes) {
   var want = {};
+  if (!fixes || typeof fixes !== 'object' || Array.isArray(fixes)) return want;
   Object.keys(fixes).forEach(function(raw) {
     var r = fixes[raw];
     if (!r || typeof r !== 'object') return;
@@ -818,14 +818,51 @@ function mbPinFromAppFixes_(mbCache, fixes, today) {
     if (id) want[key] = id;
     else if (r.x === true) want[key] = 'none';
   });
+  return want;
+}
+// v2.93: a build that runs after a fix but before the backfill pins it must not
+// use the wrong artist's links and tags (it put the new MB link on top of the
+// old artist's Spotify, website, ...). Empties those entries in the build's own
+// copy of the cache, which is never saved. An entry with no MB match keeps its
+// links: they came from a name search, not from the artist that was replaced.
+function mbDropReplaced_(mbCache, fixes) {
+  var want = mbWantedPins_(fixes), n = 0;
+  Object.keys(want).forEach(function(key) {
+    var e = mbCache && mbCache[key];
+    if (!e || e.pin === want[key]) return;
+    var has = mbIdFromEntry_(e);
+    if (want[key] !== 'none' && (!has || String(has).toLowerCase() === want[key])) return;
+    mbCache[key] = { tags: [], links: {}, ts: e.ts, score: null, manual: !!e.manual, v: e.v };
+    n++;
+  });
+  return n;
+}
+function spotifyIdFromUrl_(u) {
+  var m = String(u || '').match(/spotify\.com\/(?:intl-[a-z-]+\/)?artist\/([A-Za-z0-9]+)/i);
+  return m ? m[1] : '';
+}
+// The replaced MB artist's own Spotify id (kept as notSp on the pinned entry), so
+// the name search can't bring it back. A link with spAt came from that search
+// rather than from MusicBrainz, so it isn't tied to the wrong artist.
+function mbReplacedSpotify_(old, id) {
+  if (!old) return '';
+  var was = mbIdFromEntry_(old);
+  if (was && String(was).toLowerCase() !== id && !old.spAt) return spotifyIdFromUrl_(old.links && old.links.spotify) || old.notSp || '';
+  return old.notSp || '';
+}
+function mbPinFromAppFixes_(mbCache, fixes, today) {
+  var out = { pinned: 0, cleared: 0, unpinned: 0, pending: 0 };
+  if (!mbCache || !fixes || typeof fixes !== 'object' || Array.isArray(fixes)) return out;
+  var want = mbWantedPins_(fixes);
   var calls = 0;
   Object.keys(want).forEach(function(key) {
     var id = want[key], old = mbCache[key];
     if (old && old.pin === id) return;
-    var keep = old && old.spAt;
+    var keep = old && old.spAt, notSp = mbReplacedSpotify_(old, id);
     if (id === 'none') {
       mbCache[key] = { tags: [], links: {}, ts: today, score: null, manual: false, v: ARTIST_LOOKUP_VERSION, pin: 'none' };
       if (keep) mbCache[key].spAt = keep;
+      if (notSp) mbCache[key].notSp = notSp;
       out.cleared++;
       return;
     }
@@ -844,6 +881,7 @@ function mbPinFromAppFixes_(mbCache, fixes, today) {
                      v: ARTIST_LOOKUP_VERSION, mbid: id, mbName: String(r.data.name || ''), pin: id, tagAt: today };
     // A Spotify link from MB stands; otherwise keep the last Spotify search date.
     if (keep && !links.spotify) mbCache[key].spAt = keep;
+    if (notSp && spotifyIdFromUrl_(links.spotify) !== notSp) mbCache[key].notSp = notSp;
     out.pinned++;
   });
   Object.keys(mbCache).forEach(function(key) {

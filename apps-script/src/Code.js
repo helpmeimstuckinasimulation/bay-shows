@@ -1,6 +1,13 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.93 (links left over from a wrong MusicBrainz match):
+ *   - A MusicBrainz link or "wrong artist" set in Fix links takes the old match's
+ *     links and tags out of the very next build, not only after a backfill has
+ *     pinned the new artist (mbDropReplaced_, ArtistLookup.js). Lucrecia kept the
+ *     other Lucrecia's Spotify, website and Discogs.
+ *   - The Spotify name search can't bring back the replaced artist's link (notSp).
+ *
  * CHANGES IN v2.92 (ticket times, follow-up to v2.88):
  *   - Two sellers with different times for one List show no longer leave a second
  *     listing (Hip Abduction at the Castro: Ticketmaster 8pm, Eventim 6pm). Only
@@ -575,7 +582,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.92';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.93';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1635,7 +1642,11 @@ function buildBayShowsRun_() {
   const recurringStore = loadRecurring();
   const overrides      = loadOverrides();
   // v2.57: links fixed in the app (owner's Drive) go on top of the sheet's.
-  try { var nFix = applyAppLinkFixes_(overrides, readOwnerJson_(ARTIST_FIXES_FILE)); if (nFix) Logger.log('App link fixes: ' + nFix + ' artists'); }
+  try {
+    var appFixes = readOwnerJson_(ARTIST_FIXES_FILE), nFix = applyAppLinkFixes_(overrides, appFixes);
+    var nOld = mbDropReplaced_(mbCache, appFixes);  // v2.93
+    if (nFix) Logger.log('App link fixes: ' + nFix + ' artists, ' + nOld + ' replaced matches dropped');
+  }
   catch (e) { Logger.log('App link fixes not read: ' + e); }
   const taxonomy       = loadTaxonomy();
   // v2.56: subgenre chips also use the Tag Mapping sheet (MbGenres.js).

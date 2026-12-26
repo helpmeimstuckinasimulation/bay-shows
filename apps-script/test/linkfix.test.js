@@ -304,6 +304,57 @@ test('build: an app MusicBrainz link pins the cache entry to that MB artist', ()
   assert.equal(cache['too short'].pin, id);
 });
 
+test('app: a corrected MusicBrainz link drops the wrong artist\'s links', () => {
+  const { applyLinkFix } = L;
+  const base = { spotify: 'https://open.spotify.com/artist/wrong', homepage: 'http://www.wrong.com/', discogs: 'https://www.discogs.com/artist/1', musicbrainz: MB(1), g: 'Latin' };
+  const own = { spotify: 'https://open.spotify.com/artist/right', musicbrainz: MB(2) };
+  assert.deepEqual(plain(applyLinkFix(base, { t: 1, l: own })), { g: 'Latin', ...own });
+  // Same MusicBrainz artist (confirmed, or the build has caught up): links stay.
+  assert.equal(applyLinkFix(base, { t: 1, l: { musicbrainz: MB(1).toUpperCase().replace('HTTPS://MUSICBRAINZ.ORG/ARTIST', 'https://musicbrainz.org/artist') } }).homepage, base.homepage);
+  // Other fixes, and links found by name with no MusicBrainz match: unchanged.
+  assert.equal(applyLinkFix(base, { t: 1, l: { spotify: own.spotify } }).homepage, base.homepage);
+  assert.equal(applyLinkFix({ spotify: base.spotify }, { t: 1, l: { musicbrainz: MB(2) } }).spotify, base.spotify);
+});
+
+test('build: a replaced match is dropped before the backfill pins the new one', () => {
+  const s = loadScript({ now: '2026-12-26T12:00:00Z' });
+  const wrong = n => ({ tags: [{ name: 'salsa', count: 1 }], links: { spotify: 'https://open.spotify.com/artist/wrong', homepage: 'http://www.wrong.com/', musicbrainz: MB(n) }, ts: '2026-12-06', mbid: MB(n).slice(-36) });
+  const cache = { lucrecia: wrong(1), same: wrong(3), stiff: wrong(4), byname: { tags: [], links: { spotify: 'https://open.spotify.com/artist/ok' }, ts: '2026-12-06' }, other: wrong(5) };
+  const fixes = {
+    lucrecia: { t: 1, l: { musicbrainz: MB(2) } }, same: { t: 1, l: { musicbrainz: MB(3) } },
+    stiff: { t: 1, l: {}, x: true }, byname: { t: 1, l: { musicbrainz: MB(6) } },
+  };
+  assert.equal(s.mbDropReplaced_(cache, fixes), 2);
+  assert.deepEqual(plain(cache.stiff.tags), []);
+  assert.ok(cache.same.links.homepage && cache.byname.links.spotify && cache.other.links.homepage);
+  const ov = { artists: {}, venues: {} };
+  s.applyAppLinkFixes_(ov, fixes);
+  const map = plain(s.buildArtistLinksMap(cache, [{ a: ['Lucrecia'] }], ov, {}));
+  assert.deepEqual(map.lucrecia, { musicbrainz: MB(2) });
+  assert.equal(s.mbDropReplaced_(cache, null), 0, 'unreadable fixes file changes nothing');
+  // Once pinned, the entry is left alone.
+  assert.equal(s.mbDropReplaced_({ a: { ...wrong(2), pin: MB(2).slice(-36) } }, { a: { t: 1, l: { musicbrainz: MB(2) } } }), 0);
+});
+
+test('backfill: the Spotify name search can\'t bring back the replaced artist\'s link', () => {
+  const s = loadScript({ now: '2026-12-26T12:00:00Z' });
+  s.Utilities.sleep = () => {};
+  s.mbFetchJson_ = () => ({ ok: true, data: { name: 'Lucrecia', relations: [], tags: [] } });
+  let found = 'wrong';
+  s.spotifySearchArtist_ = () => ({ status: 'found', url: 'https://open.spotify.com/artist/' + found });
+  const entry = extra => ({ tags: [], links: { spotify: 'https://open.spotify.com/artist/wrong', musicbrainz: MB(1) }, ts: '2026-12-06', mbid: MB(1).slice(-36), ...extra });
+  const fixes = { a: { t: 1, l: { musicbrainz: MB(2) } }, b: { t: 1, l: { musicbrainz: MB(2) } } };
+  const cache = { a: entry(), b: entry({ spAt: '2026-12-01' }) };
+  s.mbPinFromAppFixes_(cache, fixes, '2026-12-26');
+  assert.equal(cache.a.notSp, 'wrong');
+  assert.equal(cache.b.notSp, undefined, 'found by name, not through the wrong artist');
+  s.spotifyEnrichEntry_(cache.a, 'Lucrecia', '2026-12-26');
+  assert.equal(cache.a.links.spotify, undefined);
+  delete cache.a.spAt; found = 'right';
+  s.spotifyEnrichEntry_(cache.a, 'Lucrecia', '2026-12-26');
+  assert.equal(cache.a.links.spotify, 'https://open.spotify.com/artist/right');
+});
+
 test('build: a failed MB call leaves the entry for the next run', () => {
   const s = loadScript({ now: '2026-12-21T12:00:00Z' });
   s.Utilities.sleep = () => {};
