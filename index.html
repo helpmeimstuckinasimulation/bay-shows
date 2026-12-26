@@ -168,7 +168,12 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.102
+// BAY SHOWS PWA  v19.103
+//
+// Changes vs v19.102 (Darin): opening Fix links also runs the Apple Music
+//   lookup and shows the match with "Use this link". Tapping it saves the link
+//   as if pasted, so it syncs and "Add links on MusicBrainz" includes it. An
+//   unconfirmed match still isn't offered to MusicBrainz: it's a name match only.
 //
 // Changes vs v19.100 (Darin): "Find on Instagram" and "Find on Apple Music"
 //   are Google searches of those sites. Their iPhone apps take over the sites'
@@ -750,7 +755,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.102';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.103';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -5729,7 +5734,7 @@ function ListenButton({ links, streamer, onListen, onSetStreamer, spotifyApp, on
 }
 
 // v19.42: owner-only "Fix links" box on the artist page (LINKFIX block).
-function LinkFixEditor({ onListen, name, links, fix, onSet }) {
+function LinkFixEditor({ onListen, name, links, fix, onSet, appleMatch, appleChecking }) {
   const [text, setText] = useState('');
   const [err, setErr] = useState('');
   const own = (fix && fix.l) || {};
@@ -5760,6 +5765,12 @@ function LinkFixEditor({ onListen, name, links, fix, onSet }) {
       React.createElement("a", { href: `https://bandcamp.com/search?q=${q}&item_type=b`, target: '_blank', rel: 'noopener', style: small, onClick: () => onListen('bandcamp') }, "Find on Bandcamp \u2197"),
       React.createElement("a", { href: `https://www.google.com/search?q=site%3Ainstagram.com+${q}`, target: '_blank', rel: 'noopener', style: small }, "Find on Instagram \u2197"),
       React.createElement("a", { href: `https://musicbrainz.org/search?query=${q}&type=artist&method=indexed`, target: '_blank', rel: 'noopener', style: small }, "Find on MusicBrainz \u2197")
+    ),
+    // v19.103: the page's own Apple Music lookup (APPLEFIND), saved only on a tap.
+    appleChecking && React.createElement("div", { style: { color: 'var(--text3)', fontSize: '10px', marginBottom: '6px' } }, "Checking Apple Music\u2026"),
+    appleMatch && React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginBottom: '6px' } },
+      React.createElement("a", { href: appleMatch, target: '_blank', rel: 'noopener', onClick: () => onListen('apple_music'), title: 'Matched by name only. Check that it is this artist.', style: { ...small, border: 'none', padding: '3px 0', color: ink(STREAMER_BY_KEY.apple_music.color) } }, "Same name on Apple Music: check it \u2197"),
+      React.createElement("button", { onClick: () => save({ l: { ...own, apple_music: appleMatch } }), title: 'Saves this Apple Music link for the artist', style: { ...small, color: 'var(--text)' } }, "Use this link")
     ),
     // v19.49: a MusicBrainz link here also re-points the nightly lookup (genre,
     // tags and the other links come from that MB artist after the next backfill).
@@ -5877,8 +5888,9 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
   const mbAddTapped = useRef(false);      // went to MusicBrainz to add links
   const mbStillMissing = useRef(false);
   const mbId = mbArtistId(mbLinks.musicbrainz);
-  // v19.99: Apple Music link looked up from here (APPLEFIND). Only the Listen
-  // button uses it: it isn't offered to MusicBrainz or saved with Fix links.
+  // v19.99: Apple Music link looked up from here (APPLEFIND). The Listen
+  // button uses it as is; Fix links offers it ("Use this link", v19.103), and
+  // only then is it saved and offered to MusicBrainz.
   const [appleUrl, setAppleUrl] = useState('');
   const [appleChecking, setAppleChecking] = useState(false);
   const appleOk = appleWorthAsking(artistName, linkFixKey(artistName), mbLinks, linkFix,
@@ -5890,8 +5902,8 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
     setAppleChecking(true);
     findAppleMusic(artistName).then(u => { if (alive.current) { setAppleUrl(u || ''); setAppleChecking(false); } });
   };
-  const appleNow = appleOk && !!artistLinks && Object.keys(artistLinks).length > 0 && (streamer === 'apple_music' || !pickStreamers(mbLinks, streamer).length);
-  useEffect(() => { if (appleNow) askApple(); }, [appleNow]);
+  const appleNow = appleOk && !!artistLinks && Object.keys(artistLinks).length > 0 && (streamer === 'apple_music' || !pickStreamers(mbLinks, streamer).length || (fixOpen && isOwner));
+  useEffect(() => { if (appleNow) askApple(); }, [appleNow, fixOpen]);
   const listenLinks = appleOk && appleUrl ? { ...mbLinks, apple_music: appleUrl } : mbLinks;
   const ownerBoxOpen = fixOpen || genreOpen;
   useEffect(() => {
@@ -6014,7 +6026,7 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
         })()
         // v19.62: no Last.fm button (Darin): Last.fm only feeds the build in the background.
       ),
-      fixOpen && isOwner && onSetLinkFix && React.createElement(LinkFixEditor, { onListen: listened, name: artistName, links: mbLinks, fix: linkFix, onSet: onSetLinkFix }),
+      fixOpen && isOwner && onSetLinkFix && React.createElement(LinkFixEditor, { onListen: listened, name: artistName, links: mbLinks, fix: linkFix, onSet: onSetLinkFix, appleMatch: appleOk ? appleUrl : '', appleChecking: appleOk && appleChecking }),
       fixOpen && isOwner && mbId && genreFixActive(linkFix) && React.createElement(MbGenreOffer, {
         key: mbId, mbid: mbId, info: mbInfo, quiet: true,
         wanted: mbWantedGenres(linkFix, genreOptions(GENRE_KEYS, SUBGENRES_BY_TOP, MB_TAG_CHOICES, MB_TOP_CHOICES))
