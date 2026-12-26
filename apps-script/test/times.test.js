@@ -62,8 +62,15 @@ test("the ticket seller's start wins, and a different act that night lends nothi
   assert.deepEqual(one('6pm/7pm', '7pm'), ['6pm', '7pm', '']);
   assert.deepEqual(one('6pm/7pm', '6pm'), ['6pm', '7pm', '']);
   assert.deepEqual(one('7pm', '7pm', '8pm'), ['7pm', '', '']);           // one seller agrees
+  assert.deepEqual(one('7:30pm/8pm', '8:01pm'), ['7:30pm', '8pm', '']);
   assert.deepEqual(one('6pm til 9pm', '7pm'), ['7pm', '', '9pm']);
   assert.equal(merge([list('Greek Theater', ['Remi Wolf'], 'a/a')], [], [tm('Greek Theatre', ['Tove Lo'], '7pm')])[0].t, '');
+});
+
+test('two sellers with different times for one show leave one listing', () => {
+  const eventim = Object.assign(tm('Greek Theatre', ['Remi Wolf at the Greek'], '6pm'), { _source: 'eventim', lk: 'https://www.eventim.com/event/1/' });
+  const out = merge([list('Greek Theater', ['Remi Wolf'], '8pm')], [], [tm('Greek Theatre', ['Remi Wolf'], '8pm'), eventim]);
+  assert.deepEqual([out.length, out[0].t], [1, '8pm']);
 });
 
 test('early and late shows, 19hz and resale', () => {
