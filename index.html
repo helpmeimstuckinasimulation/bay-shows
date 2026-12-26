@@ -168,7 +168,7 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.101
+// BAY SHOWS PWA  v19.102
 //
 // Changes vs v19.100 (Darin): "Find on Instagram" and "Find on Apple Music"
 //   are Google searches of those sites. Their iPhone apps take over the sites'
@@ -750,7 +750,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.101';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.102';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -4281,8 +4281,9 @@ const S = {
   installBanner: { padding: '10px 16px', background: 'var(--bg3)', borderBottom: '1px solid var(--border)', fontSize: '11px', color: 'var(--text2)', display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 },
   hdrBtn: { fontSize: '10px', color: 'var(--text2)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '6px 8px', letterSpacing: '0.04em', whiteSpace: 'nowrap', flexShrink: 0 },
   searchWrap: { position: 'relative', display: 'flex', alignItems: 'center' },
-  searchInput: { width: '100%', background: 'var(--bg3)', border: '1px solid var(--border)', borderRadius: '20px', color: 'var(--text)', fontSize: '16px', padding: '5px 32px 5px 12px', outline: 'none', fontFamily: 'var(--mono)' },
-  searchClear: { position: 'absolute', right: '10px', fontSize: '14px', color: 'var(--text3)', lineHeight: 1, padding: '2px 4px', cursor: 'pointer' },
+  searchInput: { width: '100%', background: 'var(--bg3)', border: '1px solid var(--border)', borderRadius: '20px', color: 'var(--text)', fontSize: '16px', padding: '5px 38px 5px 12px', outline: 'none', fontFamily: 'var(--mono)' },
+  // 44px wide and 6px taller than the box each way, so a thumb can hit it; the × itself sits near the right edge.
+  searchClear: { position: 'absolute', right: 0, top: '-6px', bottom: '-6px', width: '44px', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', padding: '0 12px 0 0', fontSize: '22px', color: 'var(--text2)', lineHeight: 1, cursor: 'pointer', touchAction: 'manipulation' },
   searchElsewhere: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginTop: '5px', fontSize: '10px', color: 'var(--text3)', fontFamily: 'var(--mono)', letterSpacing: '0.04em' },
   searchElsewhereBtn: { fontSize: '10px', color: 'var(--accent)', border: '1px solid var(--border)', borderRadius: '10px', padding: '1px 8px', background: 'none', cursor: 'pointer', fontFamily: 'var(--mono)', letterSpacing: '0.04em' },
   moreFiltersPanel: { position: 'fixed', left: '50%', transform: 'translateX(-50%)', bottom: 0, zIndex: 200, background: 'var(--bg2)', borderRadius: '14px 14px 0 0', border: '1px solid var(--border)', borderBottom: 'none', padding: '16px 16px calc(16px + var(--safe-bottom))', maxHeight: 'calc(var(--app-h) * 0.8)', overflowY: 'auto', boxShadow: '0 -4px 32px rgba(0,0,0,0.5)', width: '100%', maxWidth: '860px' },
