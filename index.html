@@ -168,7 +168,11 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.99
+// BAY SHOWS PWA  v19.100
+//
+// Changes vs v19.99 (Darin): Fix links has "Find on Apple Music" and "Find on
+//   Instagram". A pasted Instagram or Apple Music search page is refused, since
+//   it isn't the artist's page.
 //
 // Changes vs v19.98 (Darin): a missing Apple Music link is looked up from the
 //   artist page itself (APPLEFIND block): on opening it when Apple Music opens
@@ -741,7 +745,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.99';   // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.100';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1575,6 +1579,9 @@ function linkFixParse(raw) {
   }
   if (kind === 'musicbrainz' && !/\/artist\/[0-9a-f-]{36}/i.test(u.pathname)) return null;
   if (kind === 'bandcamp') return BANDCAMP_OWN_HOSTS.test(h) ? null : { kind, url: `https://${h}/` };
+  // v19.100: the page a "Find on ..." button opens isn't the artist's page.
+  if (kind === 'instagram' && /^\/explore(\/|$)/i.test(u.pathname)) return null;
+  if (kind === 'apple_music' && /^\/([a-z]{2}\/)?search(\/|$)/i.test(u.pathname)) return null;
   if (kind === 'instagram' || kind === 'soundcloud') u.search = '';
   u.hash = '';
   const url = u.toString();
@@ -5723,7 +5730,7 @@ function LinkFixEditor({ onListen, name, links, fix, onSet }) {
   const save = patch => onSet(name, { l: own, ...(wrong ? { x: true } : {}), ...patch });
   const add = () => {
     const p = linkFixParse(text);
-    if (!p) { setErr('That isn\u2019t a link I can use. For Spotify or Bandcamp, use a page that belongs to the artist.'); return; }
+    if (!p) { setErr('That isn\u2019t a link I can use. Use a page that belongs to the artist, not a search.'); return; }
     setErr(''); setText('');
     save({ l: { ...own, [p.kind]: p.url } });
   };
@@ -5742,7 +5749,9 @@ function LinkFixEditor({ onListen, name, links, fix, onSet }) {
     err && React.createElement("div", { style: { color: ink('#ff6b6b'), marginBottom: '6px' } }, err),
     React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '6px' } },
       React.createElement("a", { href: `https://open.spotify.com/search/${q}`, target: '_blank', rel: 'noopener', style: small, onClick: () => onListen('spotify') }, "Find on Spotify \u2197"),
+      React.createElement("a", { href: `https://music.apple.com/us/search?term=${q}`, target: '_blank', rel: 'noopener', style: small, onClick: () => onListen('apple_music') }, "Find on Apple Music \u2197"),
       React.createElement("a", { href: `https://bandcamp.com/search?q=${q}&item_type=b`, target: '_blank', rel: 'noopener', style: small, onClick: () => onListen('bandcamp') }, "Find on Bandcamp \u2197"),
+      React.createElement("a", { href: `https://www.instagram.com/explore/search/keyword/?q=${q}`, target: '_blank', rel: 'noopener', style: small }, "Find on Instagram \u2197"),
       React.createElement("a", { href: `https://musicbrainz.org/search?query=${q}&type=artist&method=indexed`, target: '_blank', rel: 'noopener', style: small }, "Find on MusicBrainz \u2197")
     ),
     // v19.49: a MusicBrainz link here also re-points the nightly lookup (genre,
