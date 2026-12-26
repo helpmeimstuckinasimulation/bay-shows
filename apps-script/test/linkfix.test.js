@@ -41,6 +41,10 @@ test('pasted links: kind from the host, Spotify artist ids only, tracking droppe
   assert.equal(L.linkFixParse('https://m.youtube.com/@band').kind, 'youtube');
   assert.equal(L.linkFixParse('https://musicbrainz.org/artist/' + MBID).kind, 'musicbrainz');
   assert.equal(L.linkFixParse('https://musicbrainz.org/search?query=x'), null);
+  // v19.100: the pages "Find on Instagram" / "Find on Apple Music" open.
+  assert.equal(L.linkFixParse('https://www.instagram.com/explore/search/keyword/?q=x'), null);
+  assert.equal(L.linkFixParse('https://music.apple.com/us/search?term=x'), null);
+  assert.equal(L.linkFixParse('https://music.apple.com/us/artist/x/123').kind, 'apple_music');
   assert.equal(L.linkFixParse('javascript:alert(1)'), null);
   assert.equal(L.linkFixParse('not a link'), null);
   assert.equal(L.linkFixParse(''), null);
@@ -237,6 +241,9 @@ test('the artist page offers Fix links to the owner only, and syncs them as kind
   // v19.43: the iOS Spotify app searched for "artists" when the link ended in /artists.
   assert.ok(html.includes("href: `https://open.spotify.com/search/${q}`"));
   assert.ok(!html.includes('open.spotify.com/search/${q}/'));
+  // v19.100
+  assert.ok(html.includes("href: `https://music.apple.com/us/search?term=${q}`"));
+  assert.ok(html.includes("href: `https://www.instagram.com/explore/search/keyword/?q=${q}`"));
   // v19.44: iOS zooms into inputs/selects under 16px.
   for (const m of html.matchAll(/createElement\("(?:input|select|textarea)",\s*\{[^]*?style:\s*\{([^}]*)\}/g)) {
     const fs = /fontSize:\s*'(\d+)px'/.exec(m[1]);

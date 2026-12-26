@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. How everything works: see the [user guide](USER_GUIDE.md). "Listings" entries improve the show information itself and reach everyone without an app update.
 
+## December 26, 2026
+
+- **19.100** Behind the scenes: when correcting an artist's links, there are now buttons to look the artist up on Apple Music and Instagram.
+
 ## December 25, 2026
 
 - **Listings** A show sold by two ticket sellers at different times no longer appears twice, such as Hip Abduction at the Castro.
