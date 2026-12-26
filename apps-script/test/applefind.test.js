@@ -88,5 +88,9 @@ test('the saved list stays small, and the page wires it in', () => {
   for (let i = 0; i < A.APPLE_KEEP_MAX + 5; i++) st = A.appleSave(st, 'k' + i, '', i);
   assert.equal(Object.keys(st).length, A.APPLE_KEEP_MAX); assert.ok(!('k0' in st));
   assert.ok(html.includes('links: listenLinks, onSheet: askApple'));
+  // v19.103: Fix links offers the match; it reaches MusicBrainz only once saved.
+  assert.ok(html.includes("appleMatch: appleOk ? appleUrl : ''"));
+  assert.ok(html.includes('apple_music: appleMatch }'));
+  assert.ok(!/mbMissingLinks\((listenLinks|appleUrl)/.test(html));
   assert.ok(fs.readFileSync(path.join(__dirname, '..', '..', 'sw.js'), 'utf8').includes("url.hostname === 'itunes.apple.com'"));
 });
