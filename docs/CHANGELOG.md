@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 26, 2026
 
+- **19.101** Behind the scenes: the buttons that look an artist up on Apple Music and Instagram now search for the artist's name. On iPhone they only opened the apps.
 - **19.100** Behind the scenes: when correcting an artist's links, there are now buttons to look the artist up on Apple Music and Instagram.
 
 ## December 25, 2026
