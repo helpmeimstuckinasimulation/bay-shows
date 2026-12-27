@@ -2,6 +2,11 @@
 
 What changed in each version, newest first. How everything works: see the [user guide](USER_GUIDE.md). "Listings" entries improve the show information itself and reach everyone without an app update.
 
+## December 27, 2026
+
+- **Listings** Names that a venue types in capital letters are now shown in normal heading case, such as at The Knockout and Halcyon, and small words inside a name are lower case, as in "Book of Love". Short names that may be written that way on purpose, such as GVBE, stay as they are.
+- **Listings** A name with "ft", "feat" or "with" inside a word is no longer split into two artists, such as Heavy Lifter at The Knockout.
+
 ## December 26, 2026
 
 - **Listings** More artists get links and genres: lookups on MusicBrainz, the open music encyclopedia, no longer miss names written without their apostrophe or artists from outside the US whose Spotify page confirms them, and artists it couldn't match before are being checked again.

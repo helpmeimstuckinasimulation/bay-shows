@@ -76,7 +76,7 @@ Tap ⌖ for a map of the shows in your list, and ☰ to go back. Pins show the n
 - **The list looks old:** tap the version number at the bottom to see when it was last updated, then "Reload app".
 - **Stars or follows differ between devices:** make sure you're signed in to the same Google account on each. A red ! on the Drive icon means that device isn't syncing; tap it.
 - **A show has disappeared:** check for active filters, or turn on "Show hidden & muted" in Filters.
-- **Before you buy or travel:** check the venue or ticket page. Listings come from other sites and can be wrong or out of date.
+- **Before you buy or travel:** check the venue or ticket page. Listings come from other sites and can be wrong or out of date. Names a site types in capital letters are shown in normal heading case, except short ones that may be written that way on purpose.
 
 ## Privacy
 
