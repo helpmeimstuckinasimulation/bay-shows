@@ -420,3 +420,19 @@ test('links saved as Website before move to their own kind, in the app and the b
   assert.equal(map.band.linkpage, 'http://linktr.ee/band');
   assert.equal(map.band.homepage, undefined);
 });
+
+test('click tracking is dropped from pasted and saved links, nothing else (v19.110)', () => {
+  const cases = {
+    'https://www.band.example/?utm_content=link_in_bio&fbclid=PAdG_aem_x-1&utm_source=ig&utm_medium=social': 'https://www.band.example/',
+    'https://band.example/?page_id=7&utm_source=linktree&lang=en%20us': 'https://band.example/?page_id=7&lang=en%20us',
+    'https://band.example/shows?id=3&ref=home': 'https://band.example/shows?id=3&ref=home',
+    'https://www.youtube.com/@band?si=hb5PyrDg&feature=shared': 'https://www.youtube.com/@band',
+    'https://www.youtube.com/playlist?list=PL1&si=x': 'https://www.youtube.com/playlist?list=PL1',
+    'https://music.apple.com/us/artist/x/123?uo=4&itsct=y&ls=1': 'https://music.apple.com/us/artist/x/123',
+    'https://linktr.ee/band?utm_source=linktree_profile_share&ltsid=abc': 'https://linktr.ee/band',
+  };
+  for (const u in cases) assert.equal(L.linkFixParse(u).url, cases[u], u);
+  const [homepage] = Object.keys(cases);
+  const l = { homepage, youtube: 'https://www.youtube.com/@band?si=x' };
+  assert.deepEqual(plain(L.mergeLinkFixes({ x: { t: 1, n: 'X', l } }, null)).x.l, { homepage: cases[homepage], youtube: 'https://www.youtube.com/@band' });
+});
