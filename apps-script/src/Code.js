@@ -1,6 +1,12 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.96 (act names in caps, NameCase.js):
+ *   - Names a source types in caps are shown in heading case, and small words
+ *     inside a name in lower case ("Book of Love").
+ *   - DICE, Ticketmaster and SeatGeek titles are split at "ft" / "feat" / "with" /
+ *     "vs" only as whole words ("HEAVY LIFTER" became "HEAVY LI" and "ER").
+ *
  * CHANGES IN v2.95 (MusicBrainz matching too strict, too slow):
  *   - The only same-name artist, refused for being foreign or barely tagged, is now
  *     kept as an unconfirmed match (entry and feed `mw`, the app's "MusicBrainz?")
@@ -603,7 +609,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.95';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.96';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1713,6 +1719,10 @@ function buildBayShowsRun_() {
   // 7. Persist metadata + recurring store
   pruneAndSaveMeta(meta);
   saveRecurring(recurringStore);
+
+  // 7a. Act names in caps -> heading case (v2.96, NameCase.js). Before user edits,
+  //     so names people typed stay as typed. Never throws.
+  applyNameCase_(appEvents, mbCache);
 
   // 7b. Apply user edits and cancellations
   applyUserChanges(appEvents, userChanges.edits, userChanges.cancels);
@@ -3429,7 +3439,7 @@ function diceParseEvent(item, venueConfig, today) {
   if (!bands.length) {
     var name = (item.name || '').trim();
     if (name) {
-      var nb = name.split(/\s*(?:,|\/|\+|w\/|feat\.?|ft\.?|with|&)\s*/i).map(function(b){return b.trim();}).filter(function(b){return b.length>1;});
+      var nb = name.split(/\s*(?:,|\/|\+|\bw\/|\b(?:feat|ft|with)\b\.?|&)\s*/i).map(function(b){return b.trim();}).filter(function(b){return b.length>1;});
       bands = nb.length ? nb : [name];
     }
   }
@@ -3609,7 +3619,7 @@ function fetchSeatgeek(){if(!SG_API_KEY)return[];var allEvents=[],today=new Date
 
 function sgResolveVenueId(keyword){if(!keyword)return null;try{Utilities.sleep(300);var url=SG_API_BASE+'/venues?client_id='+SG_API_KEY+'&q='+encodeURIComponent(keyword)+'&per_page=5';var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200)return null;var data=JSON.parse(resp.getContentText()),venues=data.venues||[];if(!venues.length)return null;var kwWords=keyword.toLowerCase().split(/\s+/).filter(function(w){return w.length>2;});for(var i=0;i<venues.length;i++){var name=(venues[i].name||'').toLowerCase();var matched=kwWords.filter(function(w){return name.indexOf(w)!==-1;}).length;if(matched>=Math.min(2,kwWords.length)){Logger.log('sgResolveVenueId: "'+keyword+'" → '+venues[i].id+' ('+venues[i].name+')');return venues[i].id;}}return null;}catch(e){Logger.log('sgResolveVenueId error "'+keyword+'": '+e);return null;}}
 
-function sgParseEvent(eventObj,venueConfig){if(!eventObj)return null;var dt=eventObj.datetime_local||eventObj.datetime_utc||'';if(!dt)return null;var iso=dt.substring(0,10);if(!/^\d{4}-\d{2}-\d{2}$/.test(iso))return null;var timeStr='';if(dt.length>=16){var tp=dt.substring(11,16),hr=parseInt(tp.split(':')[0],10),mn=tp.split(':')[1]||'00';var ampm=hr>=12?'pm':'am';hr=hr>12?hr-12:(hr===0?12:hr);timeStr=hr+(mn!=='00'?':'+mn:'')+ampm;}var bands=(eventObj.performers||[]).map(function(p){return(p.name||'').trim();}).filter(Boolean);if(!bands.length){var title=eventObj.title||eventObj.short_title||'';bands=title.split(/\s*(?:,|&|with|feat\.?|vs\.?|\+)\s*/i).map(function(b){return b.trim();}).filter(Boolean);}if(!bands.length)return null;var ticketUrl=eventObj.url||'',price='';if(eventObj.stats){var lp=eventObj.stats.lowest_price;if(lp&&lp>0)price='$'+lp;}var sgTag=null;if(eventObj.taxonomies&&eventObj.taxonomies.length){var top=eventObj.taxonomies[0].name||'';
+function sgParseEvent(eventObj,venueConfig){if(!eventObj)return null;var dt=eventObj.datetime_local||eventObj.datetime_utc||'';if(!dt)return null;var iso=dt.substring(0,10);if(!/^\d{4}-\d{2}-\d{2}$/.test(iso))return null;var timeStr='';if(dt.length>=16){var tp=dt.substring(11,16),hr=parseInt(tp.split(':')[0],10),mn=tp.split(':')[1]||'00';var ampm=hr>=12?'pm':'am';hr=hr>12?hr-12:(hr===0?12:hr);timeStr=hr+(mn!=='00'?':'+mn:'')+ampm;}var bands=(eventObj.performers||[]).map(function(p){return(p.name||'').trim();}).filter(Boolean);if(!bands.length){var title=eventObj.title||eventObj.short_title||'';bands=title.split(/\s*(?:,|&|\b(?:with|feat|vs)\b\.?|\+)\s*/i).map(function(b){return b.trim();}).filter(Boolean);}if(!bands.length)return null;var ticketUrl=eventObj.url||'',price='';if(eventObj.stats){var lp=eventObj.stats.lowest_price;if(lp&&lp>0)price='$'+lp;}var sgTag=null;if(eventObj.taxonomies&&eventObj.taxonomies.length){var top=eventObj.taxonomies[0].name||'';
 if(TM_GENRE_MAP[top]&&TM_GENRE_MAP[top].sg)sgTag=TM_GENRE_MAP[top].sg.toLowerCase();}
 var isSports = (eventObj.taxonomies && eventObj.taxonomies.length &&
   (eventObj.taxonomies[0].name || '').toLowerCase() === 'sports');
@@ -3632,7 +3642,7 @@ function tmParseEvent(eventObj,venueConfig){
   var bands=attractions.map(function(a){return(a.name||'').trim();}).filter(Boolean);
   // v2.84: a placeholder act says nothing; the event name does.
   if(bands.length&&eventObj.name&&bands.every(function(b){return TM_PLACEHOLDER_ACT.test(b);}))bands=[eventObj.name.trim()];
-  if(!bands.length){bands=(eventObj.name||'').split(/\s*(?:,|&|with|feat\.?|vs\.?|\+)\s*/i).map(function(b){return b.trim();}).filter(Boolean);}
+  if(!bands.length){bands=(eventObj.name||'').split(/\s*(?:,|&|\b(?:with|feat|vs)\b\.?|\+)\s*/i).map(function(b){return b.trim();}).filter(Boolean);}
   if(!bands.length)
   return null;var ticketUrl=eventObj.url||'',price='';
   if(eventObj.priceRanges&&eventObj.priceRanges.length){var pr=eventObj.priceRanges[0];if(pr.min)price='$'+pr.min;}var tmSg=null;if(eventObj.classifications&&eventObj.classifications.length){var cls=eventObj.classifications[0],genreName=(cls.genre&&cls.genre.name)||'';
@@ -3704,7 +3714,7 @@ function parseParamount(html){
   return events;
 }
 
-function fetchDnaLounge(){var url='https://www.dnalounge.com/calendar/ical.ics';try{var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200){Logger.log('fetchDnaLounge: HTTP '+resp.getResponseCode());return[];}var ics=resp.getContentText();var events=[],eventBlocks=ics.split('BEGIN:VEVENT');eventBlocks.slice(1).forEach(function(block){var endIdx=block.indexOf('END:VEVENT');if(endIdx>0)block=block.substring(0,endIdx);var summary=(block.match(/SUMMARY:([^\r\n]+)/)||[])[1]||'';var dtstart=(block.match(/DTSTART(?:;[^:]+)?:([^\r\n]+)/)||[])[1]||'';var url=(block.match(/URL:([^\r\n]+)/)||[])[1]||'';if(!summary||!dtstart)return;var iso=dtstart.length>=8?(dtstart.substring(0,4)+'-'+dtstart.substring(4,6)+'-'+dtstart.substring(6,8)):'';if(!iso)return;var bands=summary.split(/\s*(?:,|&|with|feat\.?|vs\.?|\+)\s*/i).map(function(b){return b.trim();}).filter(Boolean);
+function fetchDnaLounge(){var url='https://www.dnalounge.com/calendar/ical.ics';try{var resp=UrlFetchApp.fetch(url,{muteHttpExceptions:true});if(resp.getResponseCode()!==200){Logger.log('fetchDnaLounge: HTTP '+resp.getResponseCode());return[];}var ics=resp.getContentText();var events=[],eventBlocks=ics.split('BEGIN:VEVENT');eventBlocks.slice(1).forEach(function(block){var endIdx=block.indexOf('END:VEVENT');if(endIdx>0)block=block.substring(0,endIdx);var summary=(block.match(/SUMMARY:([^\r\n]+)/)||[])[1]||'';var dtstart=(block.match(/DTSTART(?:;[^:]+)?:([^\r\n]+)/)||[])[1]||'';var url=(block.match(/URL:([^\r\n]+)/)||[])[1]||'';if(!summary||!dtstart)return;var iso=dtstart.length>=8?(dtstart.substring(0,4)+'-'+dtstart.substring(4,6)+'-'+dtstart.substring(6,8)):'';if(!iso)return;var bands=summary.split(/\s*(?:,|&|\b(?:with|feat|vs)\b\.?|\+)\s*/i).map(function(b){return b.trim();}).filter(Boolean);
 events.push({date:iso,venue:'DNA Lounge',maps_url:'https://maps.google.com/?q=375+Eleventh+St+San+Francisco+CA+94103',_city:'San Francisco',meta:'',bands:bands,lk:url,so:false,_source:'dnalounge'});
 });Logger.log('fetchDnaLounge: '+events.length+' events');return events;}catch(e){Logger.log('fetchDnaLounge error: '+e);return[];}}
 
