@@ -168,7 +168,12 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.106
+// BAY SHOWS PWA  v19.107
+//
+// Changes vs v19.106 (Darin): a MusicBrainz link added in Fix links brings that
+//   artist's other links onto the page at once (mbPulled* in MBTAG), instead of
+//   after the next lookup run and build. Kept on this device for 3 days, by when
+//   the build has them for everyone. The genre still waits for the build.
 //
 // Changes vs v19.105 (Darin, owner only): the A–Z sheet has a third tab,
 //   MUSICBRAINZ: acts on upcoming shows with no MusicBrainz link (MBTRIAGE block).
@@ -772,7 +777,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.106';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.107';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1605,7 +1610,10 @@ function linkFixParse(raw) {
     if (!m) return null;   // a track or album link isn't the artist
     return { kind, url: 'https://open.spotify.com/artist/' + m[1] };
   }
-  if (kind === 'musicbrainz' && !/\/artist\/[0-9a-f-]{36}/i.test(u.pathname)) return null;
+  if (kind === 'musicbrainz') {   // v19.107: any of the artist's tabs (/relationships, /tags) -> the artist
+    const m = u.pathname.match(/\/artist\/([0-9a-f-]{36})(?:\/|$)/i);
+    return m ? { kind, url: MB_ARTIST_URL + m[1].toLowerCase() } : null;
+  }
   if (kind === 'bandcamp') return BANDCAMP_OWN_HOSTS.test(h) ? null : { kind, url: `https://${h}/` };
   // v19.100: the page a "Find on ..." button opens isn't the artist's page.
   if (h === 'google.com' && u.pathname === '/search') return null;
@@ -2713,6 +2721,35 @@ async function mbFetchArtistInfo(id) {
     };
   } catch (e) { return null; }
 }
+
+// v19.107: a MusicBrainz artist set in Fix links shows its links right away. The
+// build has them after its next lookup run; until then they come from
+// mbFetchArtistInfo and are kept on this device. Same picks as the build
+// (mbPinFromAppFixes_): the first link per site, http(s) only.
+const MB_PULLED_KEY = 'bay-mb-links-v1';   // {<artist key>: {t, id: MB artist, l: {kind: url}}}
+const MB_PULLED_KEEP_MS = 3 * 864e5, MB_PULLED_MAX = 100;
+function mbPulledLinks(rels) {
+  const l = {};
+  for (const r of rels || []) {
+    const k = mbRelSite(r), url = r && r.url;
+    if (k && !l[k] && /^https?:\/\/\S+$/i.test(url)) l[k] = url;
+  }
+  return l;
+}
+function mbPulledSave(store, key, id, rels, now) {
+  const all = Object.entries({ ...(store || {}), [key]: { t: now, id, l: mbPulledLinks(rels) } });
+  return Object.fromEntries(all.sort((a, b) => b[1].t - a[1].t).slice(0, MB_PULLED_MAX));
+}
+// The MB artist whose links to fetch: the one set by hand, unless "wrong artist"
+// hides everything but hand-set links (as in the build).
+const mbPulledWants = fix => (fix && !fix.x && mbArtistId((fix.l || {}).musicbrainz)) || '';
+// Its saved links, or null (none saved, too old, or another MB artist's).
+function mbPulledSaved(store, key, fix, now) {
+  const r = (store || {})[key], id = mbPulledWants(fix);
+  return id && r && r.id === id && r.l && now - r.t < MB_PULLED_KEEP_MS ? r.l : null;
+}
+// Hand-set links win, then MusicBrainz's, then the feed's.
+const mbWithPulled = (links, fix, pulled) => pulled ? { ...links, ...pulled, ...fix.l } : links;
 
 // v19.93: keeps an artist's MusicBrainz info current while an owner box is open.
 // Reads it now and on each return to the app (hidden -> visible, or window focus
@@ -5899,7 +5936,7 @@ function ListenButton({ links, streamer, onListen, onSetStreamer, spotifyApp, on
 }
 
 // v19.42: owner-only "Fix links" box on the artist page (LINKFIX block).
-function LinkFixEditor({ onListen, name, links, fix, onSet, appleMatch, appleChecking }) {
+function LinkFixEditor({ onListen, name, links, fix, onSet, mbInfo, appleMatch, appleChecking }) {
   const [text, setText] = useState('');
   const [err, setErr] = useState('');
   const own = (fix && fix.l) || {};
@@ -5940,7 +5977,9 @@ function LinkFixEditor({ onListen, name, links, fix, onSet, appleMatch, appleChe
     // v19.49: a MusicBrainz link here also re-points the nightly lookup (genre,
     // tags and the other links come from that MB artist after the next backfill).
     own.musicbrainz && React.createElement("div", { style: { color: 'var(--text3)', fontSize: '10px', marginBottom: '6px' } },
-      "Links from a different MusicBrainz artist are hidden. This one\u2019s genre and links arrive after the next lookup run (every 4 hours) and update."),
+      wrong ? "Only the links you add here show. Untick \u201cWrong artist\u201d to show the ones MusicBrainz has for this artist."
+        : (mbInfo ? "Links from MusicBrainz are on this page now." : mbInfo === null ? "Couldn\u2019t get this artist\u2019s links from MusicBrainz just now." : "Getting this artist\u2019s links from MusicBrainz\u2026")
+          + " Its genre, and its links for everyone else, arrive after the next lookup run (every 4 hours) and update."),
     Object.keys(own).length > 0 && React.createElement("div", { style: { marginBottom: '6px' } },
       Object.keys(own).map(k => React.createElement("div", { key: k, style: { display: 'flex', alignItems: 'center', gap: '6px', padding: '2px 0' } },
         React.createElement("span", { style: { color: 'var(--text)', flexShrink: 0 } }, LINKFIX_LABELS[k] || k),
@@ -6038,14 +6077,20 @@ function ArtistPanel({ startFix, artistName, events, artistLinks, isOwner, linkF
     .replace(/[ðÐ]/g, 'd').replace(/[þÞ]/g, 'th').replace(/ß/g, 'ss')
     .replace(/[łŁ]/g, 'l').replace(/[œŒ]/g, 'oe')
     .normalize('NFD').replace(/[̀-ͯ]/g, '');
-  const mbLinks = (artistLinks && artistLinks[normalizeKey(artistName)]) || {};
+  const feedLinks = (artistLinks && artistLinks[normalizeKey(artistName)]) || {};   // with the hand-set ones on top
+  // v19.107: plus those MusicBrainz has for an artist just set in Fix links.
+  const fixKey = linkFixKey(artistName);
+  const linkFix = (linkFixes || {})[fixKey] || null;
+  const pullId = isOwner ? mbPulledWants(linkFix) : '';
+  const [pulledTick, setPulledTick] = useState(0);
+  const pulled = useMemo(() => pullId ? mbPulledSaved(lsGet(MB_PULLED_KEY, {}), fixKey, linkFix, Date.now()) : null, [pullId, fixKey, pulledTick]);
+  const mbLinks = mbWithPulled(feedLinks, linkFix, pulled);
   const listened = key => { if (onListen) onListen(artistName, key, mbLinks); };
   const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
   const [spotifyApp, setSpotifyApp] = useState(() => lsGet(SPOTIFY_APP_KEY, false) === true);
   const toggleSpotifyApp = () => { const v = !spotifyApp; setSpotifyApp(v); lsSet(SPOTIFY_APP_KEY, v); };
   const [fixOpen, setFixOpen] = useState(!!startFix);   // v19.106: opened from the MusicBrainz list
   const [genreOpen, setGenreOpen] = useState(false);
-  const linkFix = (linkFixes || {})[linkFixKey(artistName)] || null;
   // What MusicBrainz has: undefined = checking (or no MBID), null = check
   // failed, else {rels, tags}. Read when an owner box opens and on each return
   // to the app while it is open (v19.93).
@@ -6071,14 +6116,24 @@ function ArtistPanel({ startFix, artistName, events, artistLinks, isOwner, linkF
   useEffect(() => { if (appleNow) askApple(); }, [appleNow, fixOpen]);
   const listenLinks = appleOk && appleUrl ? { ...mbLinks, apple_music: appleUrl } : mbLinks;
   const ownerBoxOpen = fixOpen || genreOpen;
+  const readMbInfo = () => mbFetchArtistInfo(mbId).then(v => {
+    if (v && mbId === pullId) {
+      lsSet(MB_PULLED_KEY, mbPulledSave(lsGet(MB_PULLED_KEY, {}), fixKey, mbId, v.rels, Date.now()));
+      if (alive.current) setPulledTick(n => n + 1);
+    }
+    return v;
+  });
+  // Set lately on another device: get the links here too, box open or not.
+  const pullNow = !!pullId && !pulled && !ownerBoxOpen && Date.now() - linkFix.t < MB_PULLED_KEEP_MS;
+  useEffect(() => { if (pullNow) readMbInfo(); }, [pullNow, pullId, fixKey]);
   useEffect(() => {
     setMbInfo(undefined);
     if (!isOwner || !ownerBoxOpen || !mbId) return;
     mbAddTapped.current = false;
-    return mbWatchArtistInfo(() => mbFetchArtistInfo(mbId), setMbInfo, () => mbAddTapped.current && mbStillMissing.current);
-  }, [mbId, isOwner, ownerBoxOpen]);
+    return mbWatchArtistInfo(readMbInfo, setMbInfo, () => mbAddTapped.current && mbStillMissing.current);
+  }, [mbId, pullId, fixKey, isOwner, ownerBoxOpen]);
   const mbExisting = mbInfo ? mbInfo.rels : mbInfo;
-  mbStillMissing.current = mbMissingLinks(mbLinks, mbExisting || []).length > 0;
+  mbStillMissing.current = mbMissingLinks(feedLinks, mbExisting || []).length > 0;
 
   useEffect(() => {
     const h = e => { if (e.key === 'Escape') onClose(); };
@@ -6177,7 +6232,7 @@ function ArtistPanel({ startFix, artistName, events, artistLinks, isOwner, linkF
           // prefilled with them (review + submit there). Hidden while the
           // url-rels check runs; if it fails, offers every link we have.
           if (mbExisting === undefined) return null;
-          const missing = mbMissingLinks(mbLinks, mbExisting || []);
+          const missing = mbMissingLinks(feedLinks, mbExisting || []);
           const href = mbAddLinksUrl(mbLinks.musicbrainz, missing);
           // v19.80: when the check failed, say so instead of a count that may
           // include links MusicBrainz already has.
@@ -6191,7 +6246,7 @@ function ArtistPanel({ startFix, artistName, events, artistLinks, isOwner, linkF
         })()
         // v19.62: no Last.fm button (Darin): Last.fm only feeds the build in the background.
       ),
-      fixOpen && isOwner && onSetLinkFix && React.createElement(LinkFixEditor, { onListen: listened, name: artistName, links: mbLinks, fix: linkFix, onSet: onSetLinkFix, appleMatch: appleOk ? appleUrl : '', appleChecking: appleOk && appleChecking }),
+      fixOpen && isOwner && onSetLinkFix && React.createElement(LinkFixEditor, { onListen: listened, name: artistName, links: mbLinks, fix: linkFix, onSet: onSetLinkFix, mbInfo, appleMatch: appleOk ? appleUrl : '', appleChecking: appleOk && appleChecking }),
       fixOpen && isOwner && mbId && genreFixActive(linkFix) && React.createElement(MbGenreOffer, {
         key: mbId, mbid: mbId, info: mbInfo, quiet: true,
         wanted: mbWantedGenres(linkFix, genreOptions(GENRE_KEYS, SUBGENRES_BY_TOP, MB_TAG_CHOICES, MB_TOP_CHOICES))
