@@ -1,6 +1,6 @@
 # Bay Shows user guide
 
-Covers version 19.111. Newest changes: see the [change log](CHANGELOG.md).
+Covers version 19.112. Newest changes: see the [change log](CHANGELOG.md).
 
 Bay Shows lists live shows, club nights and other events around the Bay Area, gathered several times a day from venue sites, ticket sellers and local listings. It's free and has no ads. Open it at [helpmeimstuckinasimulation.github.io/bay-shows](https://helpmeimstuckinasimulation.github.io/bay-shows/).
 
@@ -60,7 +60,7 @@ Tap ⌖ for a map of the shows in your list, and ☰ to go back. Pins show the n
 
 ## Add or fix a show
 
-- Tap **+** to add a show that's missing, or ⋯ then "Edit this show" to correct one, mark it sold out or mark it cancelled. If the show's own listing later says it sold out or has tickets again, that replaces your sold-out mark.
+- Tap **+** to add a show that's missing, or ⋯ then "Edit this show" to correct one, mark it sold out or mark it cancelled. The ⋯ is on each show in the list and on artist and venue pages; "Edit this show" is there when you're signed in. If the show's own listing later says it sold out or has tickets again, that replaces your sold-out mark.
 - Changes appear on your device right away. For everyone else to see them, you need to be signed in, and the person who runs Bay Shows needs to have approved your account.
 - **Mine** lists what you've added, edited or cancelled. It appears once you have something in it.
 

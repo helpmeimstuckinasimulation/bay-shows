@@ -55,6 +55,14 @@ test('cards: tickets, ☆ and ⋯ only; the rest is in the ⋯ sheet', () => {
   assert.ok(html.includes('Browse all artists and venues'), 'still reachable from ♥ Following');
 });
 
+test('artist and venue pages offer "Edit this show" when signed in, as the list does', () => {
+  for (const [from, to] of [['function ArtistPanel(', '// COBILL_BEGIN'], ['function VenuePanel(', '// ── More Filters Panel']]) {
+    const page = html.slice(html.indexOf(from), html.indexOf(to));
+    assert.match(page, /createElement\(CardMore, \{[^}]*\bonEdit\b/, from);
+  }
+  assert.equal(html.split('onEdit: driveUser ? setEditingEvent : null').length - 1, 2, 'both pages get it from the app');
+});
+
 test('build: "Name, street address" venues are listed by name', () => {
   const s = loadScript({ now: '2026-12-20T12:00:00Z' });
   const cases = {
