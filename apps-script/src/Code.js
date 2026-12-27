@@ -1,6 +1,9 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.99: a caps name of three or more short words (THE LOW FOG) also
+ *   gets heading case (NameCase.js).
+ *
  * CHANGES IN v2.98 (more streaming services):
  *   - artistLinks carry TIDAL, Deezer, Amazon Music, YouTube Music, Qobuz, Pandora,
  *     iHeart, Audiomack, Mixcloud and link pages (Linktree, DistroKid: `linkpage`).
@@ -620,7 +623,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.98';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.99';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';

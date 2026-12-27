@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 27, 2026
 
+- **Listings** Names made up only of short words in capital letters, such as The Low Fog at The Knockout, are now in heading case too.
 - **19.112** You can now edit a show from an artist or venue page: tap ⋯ beside the show, then "Edit this show". You need to be signed in, as in the main list. A show you mark cancelled is crossed out on those pages too.
 - **19.111** Behind the scenes: when setting an artist's genre by hand, traditional New Orleans jazz is listed as "trad jazz", and typing "trad" or "New Orleans" finds it.
 - **19.110** Behind the scenes: when correcting an artist's links, the click-tracking text that sites add to the end of a link is removed.

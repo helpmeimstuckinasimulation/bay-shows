@@ -15,6 +15,7 @@ test('shouted phrases become heading case', () => fix({
   'IT’S A KUMBIA DARK NEW YEARS EVE SHOW': 'It’s a Kumbia Dark New Years Eve Show',
   'THE 90s SIMPSON’S TRIVIA HAPPY HOUR!': 'The 90s Simpson’s Trivia Happy Hour!',
   'A DOLLS DEMISE': 'A Dolls Demise',
+  'THE LOW FOG': 'The Low Fog', 'DJ EZ': 'DJ EZ',
   'DJ SERGE AND DJ KYLE': 'DJ Serge and DJ Kyle',
   'LARRY-OKE!!': 'Larry-Oke!!',
   "SHANE MCGOWAN O'BRIEN": "Shane McGowan O'Brien",
