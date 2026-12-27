@@ -20,6 +20,7 @@ API keys are read from **Script Properties** (Project Settings > Script properti
 | `LASTFM_API_KEY` | Last.fm artist tags |
 | `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | Optional (v2.50): Spotify artist search for missing Spotify links (`ArtistLookup.js`) |
 | `SIMILAR_OFF` | Optional (v2.67): `1` stops the ListenBrainz similar-artist lookups in the 4-hourly backfill (`Similar.js`) |
+| `NAME_CASE_OFF` | Optional (v2.96): `1` shows act names exactly as the sources type them, caps included (`NameCase.js`) |
 
 Spotify (v2.50): a Personal-tier Web API app (the owner needs Spotify Premium,
 or every call returns 403). Client Credentials only, public data, `GET /search`

@@ -695,7 +695,7 @@ test('v2.95: a shared search with more results than one page decides nothing', (
   assert.equal(s.mbBatchable_('Porter'), false);
 });
 
-test('v2.96: a miss reuses the match saved under another spelling, never a lookalike', () => {
+test('v2.97: a miss reuses the match saved under another spelling, never a lookalike', () => {
   const s = setup();
   const hit = (n, name, x) => ({ tags: [{ name: 'rock', count: 3 }], links: { musicbrainz: 'https://musicbrainz.org/artist/' + MBID(n) }, ts: '2026-10-22', mbid: MBID(n), mbName: name, ...x });
   const miss = (x) => ({ tags: [], links: {}, ts: '2026-12-05', v: 4, ...x });

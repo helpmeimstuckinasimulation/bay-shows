@@ -1049,7 +1049,7 @@ function mbStaleMiss_(e) {
   return !!(e && !e.manual && !e.pin && !mbIdFromEntry_(e) && e.ts && !(e.mr >= MB_MISS_RULES));
 }
 
-// v2.96: the cache is keyed by the listed spelling, so "Lemon Twigs" started from
+// v2.97: the cache is keyed by the listed spelling, so "Lemon Twigs" started from
 // nothing while "The Lemon Twigs" was already matched. A miss from before the
 // current rules (or, in the backfill, an act not looked up yet) takes over that
 // match when the matched artist's real name is the listed one, give or take a
