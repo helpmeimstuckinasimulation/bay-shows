@@ -4,6 +4,8 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 27, 2026
 
+- **19.109** Artist pages can open more services: YouTube Music, TIDAL, Amazon Music, Deezer, Qobuz, Pandora, iHeart, Audiomack and Mixcloud. Tap ▾ beside the Listen button to pick one or to set which opens first. Pages that collect an artist's links, such as Linktree, have their own "Link page" button.
+- **Listings** Artist links now include the TIDAL, Deezer, Amazon Music and YouTube Music pages already on file, for hundreds of artists.
 - **Listings** Artists listed without the "The" in their name, such as Lemon Twigs, get the links and genre already found for the full name.
 - **Listings** Names that a venue types in capital letters are now shown in normal heading case, such as at The Knockout and Halcyon, and small words inside a name are lower case, as in "Book of Love". Short names that may be written that way on purpose, such as GVBE, stay as they are.
 - **Listings** A name with "ft", "feat" or "with" inside a word is no longer split into two artists, such as Heavy Lifter at The Knockout.

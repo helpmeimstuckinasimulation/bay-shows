@@ -45,7 +45,7 @@ test('Apple Music links use the US storefront', () => {
 });
 
 test('lookup plumbing is owner-only; everyone gets Listen + Website/Instagram', () => {
-  assert.deepEqual(plain(S.ARTIST_OTHER_LINKS.map(l => l.key)), ['homepage', 'instagram']);
+  assert.deepEqual(plain(S.ARTIST_OTHER_LINKS.map(l => l.key)), ['homepage', 'instagram', 'linkpage']);
   assert.deepEqual(plain(S.ARTIST_BACKEND_LINKS.map(l => l.key)), ['discogs']);
   const panel = html.slice(html.indexOf('function ArtistPanel('), html.indexOf('UPCOMING SHOWS ('));
   const everyone = panel.slice(panel.indexOf('React.createElement(ListenButton'), panel.indexOf('fixOpen && isOwner && onSetLinkFix && React.createElement("div"'));

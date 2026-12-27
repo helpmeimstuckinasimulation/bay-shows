@@ -12,7 +12,7 @@ function load() {
   assert.ok(m, 'index.html is missing the MBTAG_BEGIN/END block');
   const ctx = { URLSearchParams, URL };
   vm.createContext(ctx);
-  vm.runInContext(m[0] + '\n;globalThis.__m = { mbTagLink, mbCreateLinks, mbSortName, mbMissingLinks, mbAddLinksUrl, mbUrlKey, setMbTagChoices, MB_TAG_CHOICES, MB_TOP_CHOICES, mbConnectResultFromHash };', ctx);
+  vm.runInContext(html.match(/\/\/ LINKFIX_BEGIN[\s\S]*?\/\/ LINKFIX_END/)[0] + '\n' + m[0] + '\n;globalThis.__m = { mbTagLink, mbCreateLinks, mbSortName, mbMissingLinks, mbAddLinksUrl, mbUrlKey, setMbTagChoices, MB_TAG_CHOICES, MB_TOP_CHOICES, mbConnectResultFromHash };', ctx);
   return Object.assign(ctx.__m.mbTagLink, ctx.__m);
 }
 
@@ -215,7 +215,7 @@ test('a MusicBrainz artist set by hand brings its links at once (v19.107)', () =
   const html = fs.readFileSync(path.join(__dirname, '..', '..', 'index.html'), 'utf8');
   const ctx = { URLSearchParams, URL };
   vm.createContext(ctx);
-  vm.runInContext(html.match(/\/\/ MBTAG_BEGIN[\s\S]*?\/\/ MBTAG_END/)[0] + '\n;globalThis.__p = { mbPulledLinks, mbPulledSave, mbPulledSaved, mbWithPulled, MB_PULLED_KEEP_MS };', ctx);
+  vm.runInContext(html.match(/\/\/ LINKFIX_BEGIN[\s\S]*?\/\/ LINKFIX_END/)[0] + '\n' + html.match(/\/\/ MBTAG_BEGIN[\s\S]*?\/\/ MBTAG_END/)[0] + '\n;globalThis.__p = { mbPulledLinks, mbPulledSave, mbPulledSaved, mbWithPulled, MB_PULLED_KEEP_MS };', ctx);
   const p = ctx.__p, plain = o => JSON.parse(JSON.stringify(o));
   const fix = { t: 1, l: { musicbrainz: 'https://musicbrainz.org/artist/' + ID, instagram: 'https://www.instagram.com/mine' } };
   const rels = [
@@ -235,4 +235,17 @@ test('a MusicBrainz artist set by hand brings its links at once (v19.107)', () =
   assert.equal(p.mbPulledSaved(store, 'a', fix, 1000 + p.MB_PULLED_KEEP_MS), null);
   // MusicBrainz has none: remembered, so the page doesn't ask on every open.
   assert.deepEqual(plain(p.mbPulledSaved(p.mbPulledSave({}, 'a', ID, [], 1000), 'a', fix, 2000)), {});
+});
+
+test('MusicBrainz gets each service under the type its form allows, and never a link page (v19.109)', () => {
+  const { mbMissingLinks } = load();
+  const ours = {
+    homepage: 'https://linktr.ee/band', linkpage: 'https://distrokid.com/hyperfollow/band/song',
+    deezer: 'https://www.deezer.com/artist/2481', tidal: 'https://tidal.com/artist/4501', amazon_music: 'https://music.amazon.com/artists/B006QQ51J2',
+    youtube_music: 'https://music.youtube.com/channel/UCabc', iheart: 'https://www.iheart.com/artist/band-123/', mixcloud: 'https://www.mixcloud.com/band/',
+  };
+  const got = Object.fromEntries(mbMissingLinks(ours, []).map(l => [l.key, l.type]));
+  assert.deepEqual(got, { deezer: 194, tidal: 978, amazon_music: 978, youtube_music: 1080, iheart: 194, mixcloud: 192 });
+  assert.equal(mbMissingLinks({ deezer: 'https://link.deezer.com/s/31aEp', qobuz: 'https://open.qobuz.com/artist/12' }, []).length, 0, 'share links');
+  assert.equal(mbMissingLinks({ deezer: ours.deezer, youtube: 'https://www.youtube.com/@band' }, [{ url: 'https://www.deezer.com/artist/9', type: 'free streaming' }, { url: ours.youtube_music, type: 'youtube music' }]).map(l => l.key).join(), 'youtube');
 });

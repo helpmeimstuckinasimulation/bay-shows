@@ -28,9 +28,12 @@ var FEED_V2_VENUE_FIELDS = ['addr', 'city', 'state', 'lat', 'lng', 'geo', 'websi
 var FEED_V2_LK_ORDER = ['ticket', 'resale', 'venue', 'promoter'];
 
 // Platforms ArtistPanel shows (index.html `mbLinks`). Add a key here when the
-// panel gains one; the others (deezer, tidal, facebook, twitter, ...) aren't sent.
+// panel gains one; the others (facebook, twitter, allmusic, ...) aren't sent.
+// v2.98: the second and third lines (+13 KB gzip on 165, 2026-12-27 cache).
 var ARTIST_LINK_KEYS = ['spotify', 'bandcamp', 'homepage', 'apple_music', 'youtube',
-  'soundcloud', 'instagram', 'discogs', 'musicbrainz', 'lastfm'];
+  'soundcloud', 'instagram', 'discogs', 'musicbrainz', 'lastfm',
+  'youtube_music', 'tidal', 'amazon_music', 'deezer', 'qobuz', 'pandora',
+  'iheart', 'audiomack', 'mixcloud', 'linkpage'];
 // Common URL prefixes stripped from link values; the client puts them back.
 var ARTIST_LINK_PREFIXES = {
   spotify:     'https://open.spotify.com/artist/',
@@ -40,7 +43,11 @@ var ARTIST_LINK_PREFIXES = {
   youtube:     'https://www.youtube.com/channel/',
   soundcloud:  'https://soundcloud.com/',
   instagram:   'https://www.instagram.com/',
-  lastfm:      'https://www.last.fm/music/'
+  lastfm:      'https://www.last.fm/music/',
+  youtube_music: 'https://music.youtube.com/channel/',
+  tidal:       'https://tidal.com/artist/',
+  amazon_music: 'https://music.amazon.com/artists/',
+  deezer:      'https://www.deezer.com/artist/'
 };
 
 function feedV2Same_(a, b) {

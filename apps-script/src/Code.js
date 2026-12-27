@@ -1,6 +1,12 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.98 (more streaming services):
+ *   - artistLinks carry TIDAL, Deezer, Amazon Music, YouTube Music, Qobuz, Pandora,
+ *     iHeart, Audiomack, Mixcloud and link pages (Linktree, DistroKid: `linkpage`).
+ *     The first three were already in the cache but not sent. Ones filed under
+ *     homepage or youtube move to their own key (refileArtistLinks_).
+ *
  * CHANGES IN v2.97 (matches saved under another spelling):
  *   - An old miss takes over the match saved for the same act's other spelling
  *     (mbReuseMatches_): "Lemon Twigs" from "The Lemon Twigs". In the build for
@@ -614,7 +620,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.97';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.98';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -2441,7 +2447,7 @@ function buildArtistLinksMap(mbCache,events,overrides,taxonomy){
     // v2.57: unconfirmed lookup matches stay off the page unless a person set links.
     // v2.63: a genre set by hand doesn't confirm the match (links only).
     var weak=!overrideHasLinks_(ov)&&weakLookupLinks_(entry);
-    var links=weak?{}:mergeArtistLinks_(entry.links&&typeof entry.links==='object'?entry.links:{},ov);
+    var links=weak?{}:refileArtistLinks_(mergeArtistLinks_(entry.links&&typeof entry.links==='object'?entry.links:{},ov));
     var hasLinks=Object.keys(links).length>0;
     if(weak){weakCount++;var mw=mbIdFromUrl_(entry.links.musicbrainz);if(mw)links.mw=mw;}
     // v2.95: the lookup's only same-name artist, refused as weak.
@@ -2522,7 +2528,7 @@ const LASTFM_BASE='https://ws.audioscrobbler.com/2.0/?format=json&method=artist.
 const LASTFM_MAX_TAGS=8;
 const MB_LINK_TYPES={'official homepage':'homepage','bandcamp':'bandcamp','lyrics':'lyrics','discography':'discography','allmusic':'allmusic','last.fm':'lastfm','setlist.fm':'setlistfm','soundcloud':'soundcloud','discogs':'discogs'};
 
-function mbLinkKeyFromUrl(url){if(!url)return null;if(/open\.spotify\.com/i.test(url))return'spotify';if(/music\.apple\.com/i.test(url))return'apple_music';if(/bandcamp\.com/i.test(url))return'bandcamp';if(/instagram\.com/i.test(url))return'instagram';if(/facebook\.com/i.test(url))return'facebook';if(/twitter\.com|x\.com/i.test(url))return'twitter';if(/youtube\.com/i.test(url))return'youtube';if(/soundcloud\.com/i.test(url))return'soundcloud';if(/tidal\.com/i.test(url))return'tidal';if(/deezer\.com/i.test(url))return'deezer';if(/music\.amazon/i.test(url))return'amazon_music';if(/discogs\.com/i.test(url))return'discogs';return null;}
+function mbLinkKeyFromUrl(url){if(!url)return null;if(/open\.spotify\.com/i.test(url))return'spotify';if(/music\.apple\.com/i.test(url))return'apple_music';if(/bandcamp\.com/i.test(url))return'bandcamp';if(/instagram\.com/i.test(url))return'instagram';if(/facebook\.com/i.test(url))return'facebook';if(/twitter\.com|x\.com/i.test(url))return'twitter';if(/music\.youtube\.com/i.test(url))return'youtube_music';if(/youtube\.com/i.test(url))return'youtube';if(/soundcloud\.com/i.test(url))return'soundcloud';if(/\/\/(?!store\.)[^\/]*tidal\.com/i.test(url))return'tidal';if(/qobuz\.com/i.test(url))return'qobuz';if(/pandora\.com/i.test(url))return'pandora';if(/iheart\.com/i.test(url))return'iheart';if(/audiomack\.com/i.test(url))return'audiomack';if(/mixcloud\.com/i.test(url))return'mixcloud';if(/deezer\.com/i.test(url))return'deezer';if(/music\.amazon/i.test(url))return'amazon_music';if(/discogs\.com/i.test(url))return'discogs';return null;}
 
 function loadMbCache(){const text=readJsonFile(MB_CACHE_DOC_NAME);if(!text)return{};try{const raw=JSON.parse(text);const out={};Object.keys(raw).forEach(function(k){const v=raw[k];if(!v)return;if(Array.isArray(v.tags)){if(v.tags.length&&typeof v.tags[0]==='string')v.tags=v.tags.map(function(t){return{name:t,count:1};});out[k]=v;}else if(typeof v==='object'&&v.g!==undefined){var tags=v.g&&v.g!=='other'?[{name:v.g.toLowerCase(),count:1}]:[];out[k]={tags:tags,links:{},ts:v.ts||'2000-01-01',score:tags.length?85:null,manual:v.manual||false};}else if(typeof v==='string'){var tags=v&&v!=='other'?[{name:v.toLowerCase(),count:1}]:[];out[k]={tags:tags,links:{},ts:'2000-01-01',score:tags.length?85:null,manual:false};}});return dropBareRoleEntries_(out);}catch(e){Logger.log('MB cache parse error: '+e);return{};}}
 

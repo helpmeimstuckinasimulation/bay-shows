@@ -835,6 +835,49 @@ function parseOverrideLinks_(raw) {
   return { links: out, clear: false };
 }
 
+// v2.98: a link filed under Website (or YouTube) that belongs to one of the kinds
+// added in v2.98 moves there: records the app saved before v19.109, the sheet's
+// column D, a Linktree that MusicBrainz lists as the official homepage, and the
+// YouTube Music links in cache entries from before. Changes and returns `links`.
+// LINK_PAGE_HOSTS_ = the app's LINK_PAGE_HOSTS (linkfix.test.js compares them).
+var LINK_PAGE_HOSTS_ = [
+  'album.link', 'allmylinks.com', 'ampl.ink', 'amu.se', 'artist.link', 'artists.landr.com', 'band.link', 'beacons.ai', 'bfan.link', 'biglink.to',
+  'bio.link', 'backl.ink', 'bruit.app', 'bstlnk.to', 'distrokid.com', 'ditto.fm', 'drum.io', 'eventlink.to', 'fanbase.to', 'fanlink.to',
+  'ffm.bio', 'ffm.to', 'found.ee', 'frontl.ink', 'fty.li', 'fur.ly', 'gate.fm', 'gyro.to', 'hypeddit.com', 'hypel.ink',
+  'hyperfollow.com', 'hyperurl.co', 'imusician.pro', 'instabio.cc', 'koji.game', 'koji.sh', 'laburbain.com', 'li.sten.to', 'linkco.re', 'lnkfi.re',
+  'linkfly.to', 'linkin.bio', 'linktr.ee', 'listen.lt', 'lnk.bio', 'lnk.site', 'lnk.to', 'lsnto.me', 'many.link', 'mez.ink',
+  'music.indiefy.net', 'musics.link', 'musics.to', 'mylink.page', 'myurls.bio', 'odesli.co', 'onerpm.link', 'orcd.co', 'paa.ge', 'podlink.to',
+  'pods.link', 'push.fm', 'share.amuse.io', 'smarturl.it', 'snd.click', 'social.tunecore.com', 'song.link', 'songwhip.com', 'soundon.global', 'spinnup.link',
+  'spread.link', 'streamerlinks.com', 'streamlink.to', 'strm.to', 'tourlink.to', 'trac.co', 'unitedmasters.com', 'untd.io', 'vyd.co', 'withkoji.com',
+  'campsite.bio', 'hoo.be', 'solo.to', 'taplink.cc',
+];
+var LINK_REFILE_RES_ = {
+  youtube_music: /^https?:\/\/music\.youtube\.com\/(channel\/|@)/i,
+  tidal: /^https?:\/\/((desktop|listen|www)\.)?tidal\.com\/(browse\/)?artist\/\d/i,
+  amazon_music: /^https?:\/\/music\.amazon\.[a-z.]+\/artists\//i,
+  deezer: /^https?:\/\/((www\.)?deezer\.com\/([a-z-]+\/)?artist\/\d|link\.deezer\.com\/.)/i,
+  qobuz: /^https?:\/\/((open|play)\.qobuz\.com\/artist|(www\.)?qobuz\.com\/([a-z-]+\/)?interpreter)\//i,
+  pandora: /^https?:\/\/(www\.)?pandora\.com\/artist\//i,
+  iheart: /^https?:\/\/(www\.)?iheart\.com\/artist\//i,
+  audiomack: /^https?:\/\/(www\.)?audiomack\.com\/[^\/]+\/?$/i,
+  mixcloud: /^https?:\/\/(www\.)?mixcloud\.com\/[^\/]+\/?$/i
+};
+function isLinkPageUrl_(url) {
+  var m = String(url || '').match(/^https?:\/\/([^\/?#:]+)/i), h = m ? m[1].toLowerCase() : '';
+  return !!h && LINK_PAGE_HOSTS_.some(function(x) { return h === x || h.slice(-x.length - 1) === '.' + x; });
+}
+function refileArtistLinks_(links) {
+  ['homepage', 'youtube'].forEach(function(from) {
+    var url = links[from];
+    if (!url) return;
+    var to = Object.keys(LINK_REFILE_RES_).filter(function(k) { return LINK_REFILE_RES_[k].test(url); })[0] || (isLinkPageUrl_(url) ? 'linkpage' : '');
+    if (!to) return;
+    delete links[from];
+    if (!links[to]) links[to] = url;
+  });
+  return links;
+}
+
 // Looked-up links with the sheet's links on top. clear: drop the looked-up ones.
 function mergeArtistLinks_(cacheLinks, ov) {
   var out = {};
@@ -855,7 +898,8 @@ function mergeArtistLinks_(cacheLinks, ov) {
 // subgenres). g replaces the sheet's Artists genre (column C), so it beats every
 // other genre source in inferGenres; s goes on as ov.subs (overrideSubgenres_).
 var ARTIST_FIXES_FILE = 'bay_shows_artist_fixes.json';
-var ARTIST_FIX_KINDS_ = { spotify: 1, bandcamp: 1, homepage: 1, apple_music: 1, youtube: 1, soundcloud: 1, instagram: 1, discogs: 1, musicbrainz: 1, lastfm: 1 };
+var ARTIST_FIX_KINDS_ = { spotify: 1, bandcamp: 1, homepage: 1, apple_music: 1, youtube: 1, soundcloud: 1, instagram: 1, discogs: 1, musicbrainz: 1, lastfm: 1,
+  youtube_music: 1, tidal: 1, amazon_music: 1, deezer: 1, qobuz: 1, pandora: 1, iheart: 1, audiomack: 1, mixcloud: 1, linkpage: 1 };
 function applyAppLinkFixes_(overrides, fixes) {
   if (!overrides || !fixes || typeof fixes !== 'object' || Array.isArray(fixes)) return 0;
   overrides.artists = overrides.artists || {};
