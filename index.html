@@ -168,7 +168,11 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.110
+// BAY SHOWS PWA  v19.111
+//
+// Changes vs v19.110 (Darin, owner only): Set genre shows MusicBrainz's
+//   "dixieland" as "trad jazz", found by "trad" or "New Orleans" too. The saved
+//   record and the MusicBrainz vote keep its own name (MB_SHOWN_AS, GENREPICK).
 //
 // Changes vs v19.109 (Darin): Fix links drops the click-tracking part of a pasted
 //   link (utm_..., fbclid, YouTube's si), and of ones saved before (stripTracking).
@@ -791,7 +795,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.110';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.111';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -2978,7 +2982,7 @@ function genreOptions(genreKeys, subsByTop, bySub, byTop) {
   const out = [], add = (top, sub, name, list) => {
     const eq = mbEquivalent(name, list);
     if (!eq) out.push({ mb: '', top, sub });
-    (list || []).slice().sort((a, b) => (b === eq) - (a === eq)).forEach(mb => out.push({ mb, top, sub }));
+    (list || []).slice().sort((a, b) => (b === eq) - (a === eq) || (mbShownName(a) < mbShownName(b) ? -1 : 1)).forEach(mb => out.push({ mb, top, sub }));
   };
   (genreKeys || []).forEach(top => {
     add(top, '', top, (byTop || {})[top]);
@@ -2986,7 +2990,13 @@ function genreOptions(genreKeys, subsByTop, bySub, byTop) {
   });
   return out;
 }
-const genrePickLabel = p => p.mb || p.sub || p.top;
+// v19.111: MusicBrainz genres shown under another name: [shown, other names that
+// find it]. Only for display and typing; p.mb stays the name MusicBrainz knows.
+const MB_SHOWN_AS = { 'dixieland': ['trad jazz', 'traditional jazz', 'new orleans jazz', 'dixieland'] };
+const mbShownNames = mb => Object.prototype.hasOwnProperty.call(MB_SHOWN_AS, mb) ? MB_SHOWN_AS[mb] : [mb];
+const mbShownName = mb => mbShownNames(mb)[0];
+const genrePickLabel = p => p.mb ? mbShownName(p.mb) : p.sub || p.top;
+const genrePickNames = p => p.mb ? mbShownNames(p.mb) : [genrePickLabel(p)];
 const sameGenrePick = (a, b) => a.mb ? a.mb === b.mb : !b.mb && a.top === b.top && a.sub === b.sub;
 // A saved record as picks. A subgenre no picked MB genre accounts for (set
 // before v19.82, or app-only) is its own pick.
@@ -3031,14 +3041,15 @@ function searchGenres(q, options, max) {
   const f = fold(q);
   if (!f) return [];
   const words = f.split(' ');
-  return (options || []).map(o => ({ o, n: fold(genrePickLabel(o)) }))
-    .map(x => {
-      const nw = x.n.split(' ');
-      const r = x.n === f ? 0 : x.n.startsWith(f) ? 1
-        : x.n.replace(/ /g, '').startsWith(f.replace(/ /g, '')) || words.every(w => nw.some(y => y.startsWith(w))) ? 2
-        : words.every(w => x.n.includes(w)) ? 3 : -1;
-      return { ...x, r };
-    })
+  const rank = n => {
+    const nw = n.split(' ');
+    return n === f ? 0 : n.startsWith(f) ? 1
+      : n.replace(/ /g, '').startsWith(f.replace(/ /g, '')) || words.every(w => nw.some(y => y.startsWith(w))) ? 2
+      : words.every(w => n.includes(w)) ? 3 : -1;
+  };
+  // A genre with several names counts by the one that fits best.
+  return (options || []).map(o => genrePickNames(o).map(fold).map(n => ({ o, n, r: rank(n) }))
+    .reduce((a, b) => b.r >= 0 && (a.r < 0 || b.r < a.r) ? b : a))
     .filter(x => x.r >= 0)
     .sort((a, b) => a.r - b.r || a.n.length - b.n.length || (a.n < b.n ? -1 : 1))
     .slice(0, max).map(x => x.o);
@@ -3046,7 +3057,7 @@ function searchGenres(q, options, max) {
 // Enter saves the first result only when it is plainly the one meant: the only
 // one, or a name starting with the text. Not doomgaze for "gaze".
 const genreEnterPick = (q, found) => found.length === 1
-  || (found.length > 0 && genrePickLabel(found[0]).toLowerCase().startsWith(q.trim().toLowerCase()));
+  || (found.length > 0 && genrePickNames(found[0]).some(n => n.toLowerCase().startsWith(q.trim().toLowerCase())));
 // GENREPICK_END
 // PUSH_BEGIN: push alerts for followed artists (v19.23; tested by apps-script/test/push-client.test.js)
 // The Worker keeps this device's push subscription (POST /push, session auth)
@@ -5972,7 +5983,7 @@ function MbGenreOffer({ mbid, info, wanted, fresh, quiet }) {
   const missing = mbMissingGenres(wanted, (tags || []).concat(voted));
   const there = wanted.filter(t => (tags || []).includes(t) && !voted.includes(t));
   if (quiet && !missing.length && !voted.length) return null;
-  const names = a => a.map(t => '\u201c' + t + '\u201d').join(', ');
+  const names = a => a.map(t => '\u201c' + mbShownName(t) + '\u201d').join(', ');
   const start = async () => {
     setBusy(true); setMsg('');
     try { const r = await mbApi('start'); if (r.url) window.location.href = r.url; else { setMsg('MusicBrainz sign-in isn\u2019t set up.'); setBusy(false); } }

@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 27, 2026
 
+- **19.111** Behind the scenes: when setting an artist's genre by hand, traditional New Orleans jazz is listed as "trad jazz", and typing "trad" or "New Orleans" finds it.
 - **19.110** Behind the scenes: when correcting an artist's links, the click-tracking text that sites add to the end of a link is removed.
 - **19.109** Artist pages can open more services: YouTube Music, TIDAL, Amazon Music, Deezer, Qobuz, Pandora, iHeart, Audiomack and Mixcloud. Tap ▾ beside the Listen button to pick one or to set which opens first. Pages that collect an artist's links, such as Linktree, have their own "Link page" button.
 - **Listings** Artist links now include the TIDAL, Deezer, Amazon Music and YouTube Music pages already on file, for hundreds of artists.
