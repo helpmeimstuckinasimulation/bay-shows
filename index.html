@@ -168,7 +168,12 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.111
+// BAY SHOWS PWA  v19.112
+//
+// Changes vs v19.111 (Darin): the ⋯ menu on artist and venue pages has "Edit this
+//   show" too, when signed in. The form opens over the page and closing it (tap
+//   outside, ×, Escape, back) returns there; a swipe in it no longer turns the page
+//   underneath. A show marked cancelled is struck through on those pages.
 //
 // Changes vs v19.110 (Darin, owner only): Set genre shows MusicBrainz's
 //   "dixieland" as "trad jazz", found by "trad" or "New Orleans" too. The saved
@@ -795,7 +800,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.111';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.112';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -4642,6 +4647,7 @@ function BarMsg({ text, color }) {
 }
 
 // ── CancelledCard ─────────────────────────────────────────────────
+const CancelledTag = () => React.createElement("span", { style: { fontSize: '9px', padding: '1px 5px', borderRadius: '2px', background: 'var(--red)22', color: 'var(--red)', border: '1px solid var(--red)44', letterSpacing: '0.05em', flexShrink: 0 } }, "Cancelled");
 function CancelledCard({ event }) {
   const artists = artistArray(event.a);
   return React.createElement("div", {
@@ -4651,7 +4657,7 @@ function CancelledCard({ event }) {
       React.createElement("span", { style: { fontSize: '13px', color: 'var(--text3)', textDecoration: 'line-through', flex: 1 } },
         artists.length > 0 ? artists.join(' · ') : event.v
       ),
-      React.createElement("span", { style: { fontSize: '9px', padding: '1px 5px', borderRadius: '2px', background: 'var(--red)22', color: 'var(--red)', border: '1px solid var(--red)44', letterSpacing: '0.05em', flexShrink: 0 } }, "Cancelled"),
+      React.createElement(CancelledTag, null),
       event._cancelPending && React.createElement("span", { style: { fontSize: '9px', padding: '1px 5px', borderRadius: '2px', background: '#f59e0b22', color: ink('#f59e0b'), border: '1px solid #f59e0b44', letterSpacing: '0.05em', flexShrink: 0 } }, "Pending")
     ),
     React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)' } },
@@ -4753,9 +4759,10 @@ function EditModal({ event, onSubmitEdit, onSubmitCancel, onClose }) {
   const set = k => e => setForm(f => ({ ...f, [k]: e.target.value }));
 
   useEffect(() => {
-    const h = e => { if (e.key === 'Escape') onClose(); };
-    document.addEventListener('keydown', h);
-    return () => document.removeEventListener('keydown', h);
+    // Capture + stop: over an artist or venue page, Escape closes only this form.
+    const h = e => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
+    document.addEventListener('keydown', h, true);
+    return () => document.removeEventListener('keydown', h, true);
   }, []);
 
   // The change is on the card at once and is sent in the background (EDITQ).
@@ -6225,7 +6232,7 @@ function GenreFixEditor({ name, fix, auto, mbid, mbInfo, maybe, onSet }) {
   );
 }
 
-function ArtistPanel({ startFix, artistName, events, artistLinks, isOwner, linkFixes, onSetLinkFix, onListen, streamer, onSetStreamer, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, fmOf, onArtistClick, onVenueClick, onBack, onClose }) {
+function ArtistPanel({ startFix, artistName, events, artistLinks, isOwner, linkFixes, onSetLinkFix, onListen, streamer, onSetStreamer, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onEdit, fmOf, onArtistClick, onVenueClick, onBack, onClose }) {
   const artistEvents = events.filter(e =>
     artistArray(e.a).some(a => a.toLowerCase() === artistName.toLowerCase())
   ).sort((a, b) => a.d < b.d ? -1 : 1);
@@ -6426,7 +6433,7 @@ function ArtistPanel({ startFix, artistName, events, artistLinks, isOwner, linkF
           const hasTicket = tickets && tickets[e.id];
           return React.createElement("div", { key: e.id, style: { borderTop: '1px solid var(--border2)', padding: '7px 0', fontSize: '11px', color: 'var(--text2)' } },
             React.createElement("div", { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px', flexWrap: 'wrap', marginBottom: '2px' }, onClick: ev => ev.stopPropagation() },
-              React.createElement("div", { style: { color: 'var(--text)', fontWeight: 500, flex: '1 1 auto' } },
+              React.createElement("div", { style: { color: 'var(--text)', fontWeight: 500, flex: '1 1 auto', ...(e._cancelled ? { color: 'var(--text3)', textDecoration: 'line-through' } : null) } },
                 dateLabel(e.d),
                 (() => {
                   const { doorsMins, showMins, hasTime } = eventTimings(e);
@@ -6437,10 +6444,11 @@ function ArtistPanel({ startFix, artistName, events, artistLinks, isOwner, linkF
                 })()
               ),
               React.createElement("div", { style: { display: 'flex', gap: '4px', alignItems: 'center', flex: '0 0 auto', flexWrap: 'wrap' } },
-                (e.lk || (e.links && Object.keys(e.links).length > 0)) && React.createElement(EventLinks, { event: e }),
+                e._cancelled && React.createElement(CancelledTag, null),
+                !e._cancelled && (e.lk || (e.links && Object.keys(e.links).length > 0)) && React.createElement(EventLinks, { event: e }),
                 React.createElement("button", { style: S.tagBtn(!!tagged), onClick: () => onToggleTag && onToggleTag(e.id) }, tagged ? '★' : '☆'),
                 hasTicket && React.createElement("button", { style: S.ticketBtn(true), title: 'You have tickets (tap to clear)', onClick: () => onToggleTicket && onToggleTicket(e.id) }, '🎫'),
-                React.createElement(CardMore, { event: e, hasTicket: !!hasTicket, onToggleTicket, onHide })
+                !e._cancelled && React.createElement(CardMore, { event: e, hasTicket: !!hasTicket, onToggleTicket, onHide, onEdit })
               )
             ),
             React.createElement("div", null,
@@ -6498,7 +6506,7 @@ function CoBill({ others, fm, onArtistClick }) {
 }
 
 // ── Venue Panel ───────────────────────────────────────────────────
-function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onArtistClick, onBack, onClose, tab, onSetTab, activePage, showDJ, hidden, fmOf, showHidden, mutedMode, onUnhide, onUnmute }) {
+function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onEdit, onArtistClick, onBack, onClose, tab, onSetTab, activePage, showDJ, hidden, fmOf, showHidden, mutedMode, onUnhide, onUnmute }) {
   const venueEvents = events.filter(e => e.v === venueName).sort((a, b) => a.d < b.d ? -1 : 1);
   const sample = venueEvents[0] || {};
   const venueGenre = venueGenreBadge(venueEvents);
@@ -6577,7 +6585,7 @@ function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSet
         return React.createElement("div", { key: e.id, className: dimmed ? 'card-dim' : undefined, style: { borderTop: '1px solid var(--border2)', padding: '7px 0', fontSize: '11px', color: 'var(--text2)' } },
           dimmed && React.createElement(DimNote, { event: e, fm, isHidden, onUnhide, onUnmute }),
           React.createElement("div", { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px', flexWrap: 'wrap', marginBottom: '2px' }, onClick: ev => ev.stopPropagation() },
-            React.createElement("div", { style: { color: 'var(--text)', fontWeight: 500, flex: '1 1 auto' } },
+            React.createElement("div", { style: { color: 'var(--text)', fontWeight: 500, flex: '1 1 auto', ...(e._cancelled ? { color: 'var(--text3)', textDecoration: 'line-through' } : null) } },
               dateLabel(e.d),
               (() => {
                 const { doorsMins, showMins, hasTime } = eventTimings(e);
@@ -6588,10 +6596,11 @@ function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSet
               })()
             ),
             React.createElement("div", { style: { display: 'flex', gap: '4px', alignItems: 'center', flex: '0 0 auto', flexWrap: 'wrap' } },
-              (e.lk || (e.links && Object.keys(e.links).length > 0)) && React.createElement(EventLinks, { event: e }),
+              e._cancelled && React.createElement(CancelledTag, null),
+              !e._cancelled && (e.lk || (e.links && Object.keys(e.links).length > 0)) && React.createElement(EventLinks, { event: e }),
               React.createElement("button", { style: S.tagBtn(!!tagged), onClick: () => onToggleTag && onToggleTag(e.id) }, tagged ? '★' : '☆'),
               hasTicket && React.createElement("button", { style: S.ticketBtn(true), title: 'You have tickets (tap to clear)', onClick: () => onToggleTicket && onToggleTicket(e.id) }, '🎫'),
-              React.createElement(CardMore, { event: e, hasTicket: !!hasTicket, onToggleTicket, onHide })
+              !e._cancelled && React.createElement(CardMore, { event: e, hasTicket: !!hasTicket, onToggleTicket, onHide, onEdit })
             )
           ),
           React.createElement("div", { style: { display: 'flex', flexWrap: 'wrap', gap: '4px', alignItems: 'center' } },
@@ -8099,6 +8108,11 @@ function App() {
     const onPopState = (e) => {
       if (!artistPanel && !venuePanel) return;
       e.preventDefault();
+      if (editingEvent) {   // v19.112: back closes the edit form, not the page under it
+        setEditingEvent(null);
+        window.history.pushState({ bayShowsPanel: true }, '');
+        return;
+      }
       if (panelHistory.length > 0) {
         const prev = panelHistory[panelHistory.length - 1];
         setPanelHistory(h => h.slice(0, -1));
@@ -8112,12 +8126,12 @@ function App() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [artistPanel, venuePanel, panelHistory]);
+  }, [artistPanel, venuePanel, panelHistory, editingEvent]);
 
   const touchStartRef = useRef(null);
   useEffect(() => {
     const onTouchStart = (e) => {
-      if (!artistPanel && !venuePanel) return;
+      if ((!artistPanel && !venuePanel) || editingEvent) return;
       const t = e.touches[0];
       touchStartRef.current = { x: t.clientX, y: t.clientY };
     };
@@ -8146,7 +8160,7 @@ function App() {
       document.removeEventListener('touchstart', onTouchStart);
       document.removeEventListener('touchend', onTouchEnd);
     };
-  }, [artistPanel, venuePanel, panelHistory]);
+  }, [artistPanel, venuePanel, panelHistory, editingEvent]);
 
   const scrollRef = useRef(null);
   const dayRefs = useRef({});
@@ -9431,7 +9445,7 @@ function App() {
       isOwner: !!(driveUser && lsGet(ADMIN_KEY, false)), linkFixes, onSetLinkFix: changeLinkFix,
       onListen: noteListen, streamer: prefs.streamer || DEFAULT_STREAMER, onSetStreamer: k => savePrefs({ ...prefs, streamer: k }),
       tags, tickets, tagIndex, follows, onSetFollow: changeFollow,
-      onToggleTag: toggleTag, onToggleTicket: toggleTicket, onHide: hideEvent, fmOf,
+      onToggleTag: toggleTag, onToggleTicket: toggleTicket, onHide: hideEvent, onEdit: driveUser ? setEditingEvent : null, fmOf,
       onArtistClick: (name) => {
         setPanelHistory(h => [...h, { type: 'artist', value: artistPanel }]);
         setArtistPanel({ name });
@@ -9455,7 +9469,7 @@ function App() {
       activePage, showDJ: prefs.showDJ,
       hidden, fmOf, showHidden: !!effectivePrefs.showHidden, mutedMode: effectivePrefs.mutedMode, onUnhide: unhideEvent, onUnmute: clearFollows,
       tags, tagIndex, tickets, follows, onSetFollow: changeFollow,
-      onToggleTag: toggleTag, onToggleTicket: toggleTicket, onHide: hideEvent,
+      onToggleTag: toggleTag, onToggleTicket: toggleTicket, onHide: hideEvent, onEdit: driveUser ? setEditingEvent : null,
       onArtistClick: (name) => {
         setPanelHistory(h => [...h, { type: 'venue', value: venuePanel }]);
         setVenuePanel(null); setArtistPanel({ name });
