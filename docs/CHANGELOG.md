@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 26, 2026
 
+- **19.105** Behind the scenes: when correcting an artist's links, the button that looks the artist up on a service goes away once you've added that service's link.
 - **19.104** Behind the scenes: when an artist was matched to someone else with the same name, correcting the match now removes the other artist's links right away.
 - **Listings** Artists whose match was corrected no longer keep the other artist's links or genre in the next update.
 - **19.103** Behind the scenes: when correcting an artist's links, a match found on Apple Music can be saved with one tap after checking it's the right artist.
