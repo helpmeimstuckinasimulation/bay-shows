@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 26, 2026
 
+- **Listings** More artists get links and genres: lookups on MusicBrainz, the open music encyclopedia, no longer miss names written without their apostrophe or artists from outside the US whose Spotify page confirms them, and artists it couldn't match before are being checked again.
 - **19.107** Behind the scenes: when an artist is matched to MusicBrainz by hand, the links MusicBrainz has for them show on that artist's page within seconds instead of after the next update.
 - **19.106** Behind the scenes: a list of upcoming artists that are missing from MusicBrainz, the open music encyclopedia this app gets many links and genres from, to help add them there.
 - **Listings** Some artists whose first lookup failed are being looked up again over the next few days, so more of them get links and genres. An artist looked up again no longer loses a Spotify link found earlier.

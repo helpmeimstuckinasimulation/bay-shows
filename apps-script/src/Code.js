@@ -1,6 +1,18 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.95 (MusicBrainz matching too strict, too slow):
+ *   - The only same-name artist, refused for being foreign or barely tagged, is now
+ *     kept as an unconfirmed match (entry and feed `mw`, the app's "MusicBrainz?")
+ *     instead of "no match" (mbMaybeCandidate_). It becomes the match by itself
+ *     when its MusicBrainz page links to the act's Spotify page (mbConfirmMaybes_):
+ *     Kathleen Edwards, Olly James, Mr. Belt & Wezol.
+ *   - "Murphys Law" also searches for "Murphy's Law" (mbPhrases_).
+ *   - All misses from before this version get one new lookup (mbStaleMiss_, `mr`),
+ *     searched 8 names at a time (mbPrimeSearches_). Osees was still on a Last.fm
+ *     entry from November; lookups ran at ~70 a day with ~1,600 waiting.
+ *   - A 503 with Retry-After is retried after that wait, up to 6 tries.
+ *
  * CHANGES IN v2.94 (for the app's list of artists missing from MusicBrainz):
  *   - Misses last looked up on or before 2026-12-08 get one new lookup, after new
  *     artists (mbStaleMiss_): before v2.50 a busy MusicBrainz (503) was saved as
@@ -591,7 +603,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.94';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.95';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -2414,6 +2426,8 @@ function buildArtistLinksMap(mbCache,events,overrides,taxonomy){
     var links=weak?{}:mergeArtistLinks_(entry.links&&typeof entry.links==='object'?entry.links:{},ov);
     var hasLinks=Object.keys(links).length>0;
     if(weak){weakCount++;var mw=mbIdFromUrl_(entry.links.musicbrainz);if(mw)links.mw=mw;}
+    // v2.95: the lookup's only same-name artist, refused as weak.
+    else if(entry.mw&&!mbIdFromEntry_(entry)&&!entry.pin&&!overrideHasLinks_(ov)&&!(ov&&ov.clearLinks))links.mw=entry.mw;
     var g=artistOwnGenre_(activeKeys[key],mbCache,overrides,taxonomy||SG2G);
     // v2.94: not looked up yet, or an old miss still to be retried.
     if(!links.musicbrainz&&!links.mw&&!(ov&&ov.clearLinks)&&(!mbCache[key]||mbStaleMiss_(entry))&&!looksLikeEventTitle_(activeKeys[key]))links.np=1;
@@ -2558,6 +2572,7 @@ function backfillMusicBrainz(e) {
 function backfillMusicBrainzRun_() {
   Logger.log('backfillMusicBrainz v2.56: starting');
   mbBusyState_.streak = 0;
+  mbSearchCache_ = {};
   const startMs = Date.now(), cutoffMs = MB_BACKFILL_CUTOFF * 1000;
   const today = formatLocalDate(new Date());
   const retryDate = offsetDate(-MB_RETRY_DAYS), refreshDate = offsetDate(-MB_REFRESH_DAYS);
@@ -2612,6 +2627,7 @@ function backfillMusicBrainzRun_() {
   // slice (the v2.50 recheck backlog would otherwise use every run for days).
   const spotifyOn = !!spotifyCreds_();
   const mbCutoffMs = spotifyOn ? cutoffMs - 60000 : cutoffMs;
+  mbBusyState_.noRetryAfter = startMs + mbCutoffMs;
   function timeUp() { return Date.now() - startMs > mbCutoffMs; }
   function spotifyTimeUp() { return Date.now() - startMs > cutoffMs; }
   var done = 0, resolved = 0, lfmHits = 0, transient = 0, relinked = 0, rechecked = 0, replaced = 0, spFound = 0, spTried = 0;
@@ -2637,7 +2653,7 @@ function backfillMusicBrainzRun_() {
         redo.push({ k: k, why: 'different name' });
       } else if (mbShortAliasOnly_(nb.artists[id], allArtists[k])) {
         redo.push({ k: k, why: 'short alias' });
-      } else if (e.conf && mbWeakMatch_(nb.artists[id], allArtists[k])) {
+      } else if (e.conf && e.conf !== 'spotify' && mbWeakMatch_(nb.artists[id], allArtists[k])) {
         // Picked by v2.50-v2.52 (they set conf) with nothing tying it to the show.
         redo.push({ k: k, why: 'weak match' });
       } else {
@@ -2647,10 +2663,25 @@ function backfillMusicBrainzRun_() {
       }
     });
   }
+  // v2.95: up to 15 suggestions from earlier runs first (a backlog of lookups can
+  // take every run's time), the rest after the lookups.
+  var confirmed = 0, confirmTried = 0;
+  var maybes = [mbConfirmMaybes_(mbCache, Object.keys(allArtists), today, timeUp, 15)];
+  var primed = {};
   for (var i = 0; i < todo.length && !timeUp() && !mbTooBusy_(); i++) {
-    var key = todo[i], result = mbLookup(allArtists[key]);
+    var key = todo[i];
+    if (!primed[key] && mbBatchable_(allArtists[key])) {
+      var group = [];
+      for (var g = i; g < todo.length && group.length < MB_SEARCH_BATCH; g++) {
+        if (primed[todo[g]] || !mbBatchable_(allArtists[todo[g]])) continue;
+        primed[todo[g]] = true; group.push(allArtists[todo[g]]);
+      }
+      if (group.length > 1) mbPrimeSearches_(group);
+    }
+    var result = mbLookup(allArtists[key]);
     if (result && (result.transient || result.skip)) { if (result.transient) transient++; continue; }
     var prevEntry = mbCache[key], prevSp = prevEntry && prevEntry.spAt;
+    if (mbStillConfirmed_(prevEntry, result)) { prevEntry.ts = today; done++; continue; }
     mbCache[key] = mbCacheEntryFromResult_(result, today);
     if (prevSp) mbCache[key].spAt = prevSp;
     mbKeepNameSearchLinks_(prevEntry, mbCache[key]);
@@ -2658,6 +2689,8 @@ function backfillMusicBrainzRun_() {
     done++;
     if (done % 20 === 0) Logger.log('backfillMusicBrainz: ' + done + '/' + todo.length + ' (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm)');
   }
+  maybes.push(mbConfirmMaybes_(mbCache, Object.keys(allArtists), today, timeUp));
+  maybes.forEach(function(x) { confirmed += x.confirmed; confirmTried += x.checked; transient += x.transient; });
   for (var m = 0; m < redo.length && !timeUp() && !mbTooBusy_(); m++) {
     var ck = redo[m].k, why = redo[m].why, old = mbCache[ck], oldId = mbIdFromEntry_(old), name = allArtists[ck];
     var nr = mbLookup(name);
@@ -2729,7 +2762,7 @@ function backfillMusicBrainzRun_() {
   if (timeUp()) Logger.log('backfillMusicBrainz: time limit reached. The next run continues.');
   Logger.log('backfillMusicBrainz v2.60: ' + done + ' lookups (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm), ' +
              relinked + ' relinked, ' + rechecked + ' rechecked (' + replaced + ' replaced), ' + appTagged + ' tagged in the app re-read, ' +
-             tagFresh + ' newly tagged (' + tagDue.length + ' untagged due, ' + tagCalls + ' calls), ' + transient + ' MB busy (retry next run), ' +
+             tagFresh + ' newly tagged (' + tagDue.length + ' untagged due, ' + tagCalls + ' calls), ' + confirmed + '/' + confirmTried + ' unconfirmed matches confirmed by Spotify link, ' + transient + ' MB busy (retry next run), ' +
              (mbTooBusy_() ? 'MB stopped early (busy), ' : '') + 'Spotify ' + (spotifyOn ? spFound + '/' + spTried + ' found' + (spotifyState_.stopped ? ' (' + spotifyState_.stopReason + ')' : '') : 'off (no key)') +
              ', Apple Music ' + (amOn ? amFound + '/' + amTried + ' found' + (appleState_.stopped ? ' (' + appleState_.stopReason + ')' : '') : 'off'));
 
@@ -2819,16 +2852,16 @@ function mbLookup(artist){
     if(looksLikeEventTitle_(artist))return{skip:true};
     var queryName=normalizeArtistForLookup(artist);if(!queryName)return null;
     var stripped=queryName.replace(/^the\s+/i,'');
-    var sr=mbSearchCandidates_('"'+queryName+'"');if(!sr.ok&&sr.transient)return{transient:true};
+    var sr=mbSearchCandidates_(mbPhraseQuery_(queryName));if(!sr.ok&&sr.transient)return{transient:true};
     var pick=mbPickCandidate_(queryName,sr.candidates,MB_MIN_SCORE);
-    if(!pick&&stripped!==queryName){var sr2=mbSearchCandidates_('"'+stripped+'"');if(!sr2.ok&&sr2.transient)return{transient:true};pick=mbPickCandidate_(stripped,sr2.candidates,MB_MIN_SCORE);}
+    if(!pick&&stripped!==queryName){var sr2=mbSearchCandidates_(mbPhraseQuery_(stripped));if(!sr2.ok&&sr2.transient)return{transient:true};pick=mbPickCandidate_(stripped,sr2.candidates,MB_MIN_SCORE);}
     var a=pick&&pick.artist,conf=pick?pick.conf:null;
     if(a&&MB_FUZZY_BLOCKLIST[(a.name||'').toLowerCase().trim()]){Logger.log('MB blocked: "'+artist+'" -> "'+a.name+'"');a=null;}
     if(!a){
       // Fuzzy: strip "& friends", "(live)", "DJ " etc., then still require the same name.
       var preNorm=preNormalizeArtistForFuzzy(queryName);
       if(preNorm&&artistMatchKey_(preNorm.query)!==artistMatchKey_(queryName)){
-        var fr=mbSearchCandidates_('"'+preNorm.query+'"');
+        var fr=mbSearchCandidates_(mbPhraseQuery_(preNorm.query));
         if(!fr.ok&&fr.transient)return{transient:true};
         var fp=mbPickCandidate_(preNorm.query,fr.candidates,MB_FUZZY_MIN_SCORE);
         if(fp&&!MB_FUZZY_BLOCKLIST[(fp.artist.name||'').toLowerCase().trim()]){a=fp.artist;conf='fuzzy';Logger.log('MB fuzzy: "'+artist+'" -> "'+a.name+'"');}
@@ -2839,7 +2872,8 @@ function mbLookup(artist){
     // ties it to a MusicBrainz artist (its mbid). About half the old Last.fm-only
     // genres were strangers' tags (Philadelphia Flyers -> Electronic). With an
     // mbid the entry becomes that MB artist (lastfmViaMb_); without one, nothing.
-    if(!a){lfmResult=LASTFM_API_KEY?lastfmLookup(queryName):null;if(lfmResult&&lfmResult.mbid)return lastfmViaMb_(lfmResult);return null;}
+    if(!a){lfmResult=LASTFM_API_KEY?lastfmLookup(queryName):null;if(lfmResult&&lfmResult.mbid)return lastfmViaMb_(lfmResult);
+      var mb=mbMaybeCandidate_(queryName,sr.candidates,MB_MIN_SCORE);return mb?{tags:[],links:{},maybe:mb.id}:null;}
     var score=a.score||0;
     var tags=(a.tags||[]).sort(function(x,y){return(y.count||0)-(x.count||0);}).slice(0,MB_MAX_TAGS).map(function(t){return{name:t.name.toLowerCase(),count:t.count||0};});
     if(!tags.length&&(a.type==='Orchestra'||a.type==='Choir'))tags.push({name:'classical',count:1});
@@ -2858,20 +2892,22 @@ function mbLookupCompat_(artist){var r=mbLookup(artist);return r&&(r.transient||
 
 // v2.50 cache entry from an mbLookup result (callers handle transient/skip).
 function mbCacheEntryFromResult_(result,today){
-  if(!result)return{tags:[],links:{},ts:today,score:null,manual:false,v:ARTIST_LOOKUP_VERSION,lfm2:1};
+  if(!result)return{tags:[],links:{},ts:today,score:null,manual:false,v:ARTIST_LOOKUP_VERSION,lfm2:1,mr:MB_MISS_RULES};
   var e={tags:result.tags||[],links:result.links||{},ts:today,score:result.score||null,manual:false,v:ARTIST_LOOKUP_VERSION};
   if(result._src)e._src=result._src;
   if(result.mbid)e.mbid=result.mbid;
   if(result.mbName)e.mbName=result.mbName;
   if(result.conf)e.conf=result.conf;
   if(result.rp)e.rp=1;
+  if(result.maybe)e.mw=result.maybe;   // v2.95: unconfirmed
+  e.mr=MB_MISS_RULES;
   e.lfm2=1;   // v2.69: looked up under the refined Last.fm rule
   return e;
 }
 
 // v2.50: returns {ok, candidates} (transient: MB never answered) instead of the
 // first candidate over minScore; mbPickCandidate_ chooses by name.
-function mbSearchCandidates_(queryStr){var r=mbFetchJson_(MB_SEARCH_BASE+encodeURIComponent(queryStr));if(!r.ok)return{ok:false,transient:!!r.transient,candidates:[]};return{ok:true,candidates:(r.data&&r.data.artists)||[]};}
+function mbSearchCandidates_(queryStr){if(mbSearchCache_[queryStr])return{ok:true,candidates:mbSearchCache_[queryStr]};var r=mbFetchJson_(MB_SEARCH_BASE+encodeURIComponent(queryStr));if(!r.ok)return{ok:false,transient:!!r.transient,candidates:[]};return{ok:true,candidates:(r.data&&r.data.artists)||[]};}
 
 function tagsToGenre(tags){return _tagsToGenreWithMap(tags,SG2G);}
 function tagsToGenreWithTaxonomy(tags,tx){return _tagsToGenreWithMap(tags,tx||SG2G);}

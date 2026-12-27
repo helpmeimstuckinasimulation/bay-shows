@@ -78,13 +78,26 @@ function mbFetchJson_(url) {
   return r;
 }
 
+// v2.95: a busy reply that says when to come back ("Retry-After: 1", sent while
+// the whole site is shedding load) is retried then, up to MB_QUICK_TRIES_ tries.
+// mbBusyState_.noRetryAfter (set by the backfill) ends retries near its time limit.
+var MB_QUICK_TRIES_ = 6;
+function mbRetryAfterMs_(resp) {
+  var h = (resp.getHeaders && resp.getHeaders()) || {}, v = 0;
+  Object.keys(h).forEach(function(k) { if (k.toLowerCase() === 'retry-after') v = Number(h[k]); });
+  return v > 0 && v <= 5 ? Math.max(1100, v * 1000) : 0;
+}
 function mbFetchJsonOnce_(url) {
-  for (var attempt = 0; attempt <= MB_RETRY_WAITS_MS_.length; attempt++) {
-    Utilities.sleep(attempt === 0 ? 1100 : MB_RETRY_WAITS_MS_[attempt - 1]);
+  var quick = 0;
+  for (var attempt = 0; attempt <= (quick ? MB_QUICK_TRIES_ - 1 : MB_RETRY_WAITS_MS_.length); attempt++) {
+    if (attempt && mbBusyState_.noRetryAfter && Date.now() > mbBusyState_.noRetryAfter) break;
+    Utilities.sleep(attempt === 0 ? 1100 : quick || MB_RETRY_WAITS_MS_[Math.min(attempt, MB_RETRY_WAITS_MS_.length) - 1]);
     var resp;
+    quick = 0;
     try { resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true, headers: MB_UA_ }); }
     catch (e) { continue; }
     var code = resp.getResponseCode();
+    if (code === 503 || code === 429) quick = mbRetryAfterMs_(resp);
     if (code === 200) {
       try { return { ok: true, data: JSON.parse(resp.getContentText()) }; }
       catch (e2) { return { ok: false, transient: true }; }
@@ -154,6 +167,111 @@ function mbWeakMatch_(c, query) {
   if (country && country !== 'US') return true;
   if (!country && !c.area && qk.split(' ').length <= 2) return true;
   return false;
+}
+
+// v2.95: the same-name artist mbWeakMatch_ refused, when it is the only one in
+// the running and the name is its own (not an alias). In a 2026-12-27 sample
+// most of these were the right act (Kathleen Edwards, Olly James, Mr. Belt &
+// Wezol: foreign or no country, 0-1 tags), but not all ("Murphys Law" -> a
+// Norwegian youth act), so it is only a suggestion (entry `mw`, the app's
+// "MusicBrainz?") until mbConfirmMaybes_ or a person confirms it.
+function mbMaybeCandidate_(query, candidates, minScore) {
+  var qk = artistMatchKey_(query);
+  if (!qk || /^[0-9 ]+$/.test(qk)) return null;
+  var hits = (candidates || []).filter(function(c) {
+    return (c.score || 0) >= minScore && artistMatchKey_(c.name || '') === qk && !MB_FUZZY_BLOCKLIST[(c.name || '').toLowerCase().trim()];
+  });
+  var top = Math.max.apply(null, hits.map(function(c) { return c.score; }));
+  var near = hits.filter(function(c) { return c.score >= top - 3; });
+  return near.length === 1 ? near[0] : null;
+}
+
+// v2.95: MusicBrainz's search treats "&" and "and" alike and ignores capitals,
+// but "Murphys Law" doesn't find "Murphy's Law". Names with a word ending in "s"
+// and no apostrophe are searched both ways, and names with one also without.
+function mbPhrases_(name) {
+  var n = String(name || '').replace(/["\\]/g, ' ').replace(/[‘’]/g, "'").replace(/\s+/g, ' ').trim();
+  var alt = /'/.test(n) ? n.replace(/'(?=s\b)/gi, '') : n.replace(/([a-z]{2,}[a-rt-z])s\b/gi, "$1's");
+  return alt !== n ? [n, alt] : [n];
+}
+function mbPhraseQuery_(name) {
+  var p = mbPhrases_(name).map(function(x) { return '"' + x + '"'; });
+  return p.length > 1 ? '(' + p.join(' OR ') + ')' : p[0];
+}
+
+// v2.95: one search for several names, so a backlog of ~1,600 old misses takes
+// days, not months (one search each got through ~70 acts a day). Fills
+// mbSearchCache_, which mbSearchCandidates_ reads first. Each name gets only its
+// same-name artists, rescored so its best is 100 (scores in a shared search
+// depend on the other names). When MusicBrainz has more results than one page
+// nothing is saved and the names are searched one by one as before.
+var MB_SEARCH_BATCH = 8;
+var mbSearchCache_ = {};
+function mbQueriesFor_(artist) {
+  var q = normalizeArtistForLookup(artist);
+  if (!q) return [];
+  var pre = preNormalizeArtistForFuzzy(q), out = [q, q.replace(/^the\s+/i, '')];
+  if (pre) out.push(pre.query);
+  return out.filter(function(x, i) { return x && out.indexOf(x) === i; });
+}
+function mbBatchable_(artist) {
+  return !looksLikeEventTitle_(artist) && /\s/.test(artistMatchKey_(artist));  // one-word names fill the page
+}
+function mbPrimeSearches_(artists) {
+  var queries = [], phrases = [];
+  artists.forEach(function(a) { mbQueriesFor_(a).forEach(function(q) { if (queries.indexOf(q) === -1) queries.push(q); }); });
+  queries.forEach(function(q) { mbPhrases_(q).forEach(function(p) { if (phrases.indexOf(p) === -1) phrases.push(p); }); });
+  if (!phrases.length) return false;
+  var r = mbFetchJson_('https://musicbrainz.org/ws/2/artist/?fmt=json&limit=100&query=artist:' +
+                       encodeURIComponent('(' + phrases.map(function(p) { return '"' + p + '"'; }).join(' OR ') + ')'));
+  var list = (r.ok && r.data && r.data.artists) || null;
+  if (!list || !(r.data.count <= list.length)) return false;
+  queries.forEach(function(q) {
+    var qk = artistMatchKey_(q);
+    var same = list.filter(function(c) { return mbCandidateNames_(c).some(function(n) { return artistMatchKey_(n) === qk; }); });
+    var top = Math.max.apply(null, same.map(function(c) { return c.score || 1; }));
+    mbSearchCache_[mbPhraseQuery_(q)] = same.map(function(c) {
+      var o = {};
+      Object.keys(c).forEach(function(k) { o[k] = c[k]; });
+      o.score = Math.round(100 * (c.score || 1) / top);
+      return o;
+    });
+  });
+  return true;
+}
+
+// v2.95: a suggestion (`mw`) becomes the match when that MusicBrainz artist's
+// page links to the Spotify artist the app already shows for this act (found by
+// exact, unique name). MB may list several Spotify pages. Checked once.
+function mbConfirmMaybes_(mbCache, keys, today, timeUp, max) {
+  var out = { confirmed: 0, checked: 0, transient: 0 };
+  var spId = function(u) { var m = String(u || '').match(/open\.spotify\.com\/(?:intl-\w+\/)?artist\/([A-Za-z0-9]+)/); return m ? m[1] : ''; };
+  for (var i = 0; i < keys.length && !timeUp() && !mbTooBusy_() && !(max && out.checked + out.transient >= max); i++) {
+    var e = mbCache[keys[i]], ours = e && !e.manual && !e.pin && e.mw && !e.mwNo && !mbIdFromEntry_(e) ? spId(e.links && e.links.spotify) : '';
+    if (!ours) continue;
+    var r = mbFetchJson_(MB_LOOKUP_BASE + e.mw + '?fmt=json&inc=url-rels+tags');
+    if (!r.ok && !r.notFound) { out.transient++; continue; }
+    out.checked++;
+    var rels = (r.ok && r.data.relations) || [], links = {};
+    var same = rels.some(function(rel) { return rel.url && spId(rel.url.resource) === ours; });
+    if (!same) { e.mwNo = 1; continue; }
+    rels.forEach(function(rel) {
+      if (rel['target-type'] !== 'url' || !rel.url || !rel.url.resource) return;
+      var k = MB_LINK_TYPES[rel.type] || mbLinkKeyFromUrl(rel.url.resource);
+      if (k && !links[k]) links[k] = rel.url.resource;
+    });
+    Object.keys(e.links).forEach(function(k) { links[k] = e.links[k]; });
+    links.musicbrainz = 'https://musicbrainz.org/artist/' + e.mw;
+    var tags = mbTagsFromArtist_(r.data);
+    e.links = links; e.mbid = e.mw; e.mbName = String(r.data.name || ''); e.conf = 'spotify'; e.ts = e.tagAt = today;
+    if (tags.length) e.tags = tags;
+    delete e.mw; out.confirmed++;
+  }
+  return out;
+}
+// A later routine lookup finds the same artist, still weak on its own: keep it confirmed.
+function mbStillConfirmed_(prev, result) {
+  return !!(prev && prev.conf === 'spotify' && result && result.maybe && result.maybe === prev.mbid);
 }
 
 // v2.54: a short one-word name that matches only an MB alias, never the
@@ -921,12 +1039,14 @@ function lastfmRecheck_(e) {
   return t.length > 0 && t.every(function(x, i) { return x && x.count === 8 - i; });
 }
 
-// v2.94: a miss last looked up before v2.50 went live (late 2026-12-08), when a
-// busy MusicBrainz (503) was saved as "no match". Gets one new lookup, which
-// updates ts.
-var MB_STALE_MISS_BY = '2026-12-08';
+// A miss looked up under older rules gets one new lookup, after new artists.
+// v2.94: those from before v2.50, when a busy MusicBrainz (503) was saved as "no
+// match". v2.95: every miss without `mr`, because the older rules also dropped
+// right matches (see mbMaybeCandidate_) and Last.fm-only entries like Osees were
+// never tried again.
+var MB_MISS_RULES = 1;
 function mbStaleMiss_(e) {
-  return !!(e && !e.manual && !e.pin && !mbIdFromEntry_(e) && e.ts && e.ts <= MB_STALE_MISS_BY);
+  return !!(e && !e.manual && !e.pin && !mbIdFromEntry_(e) && e.ts && !(e.mr >= MB_MISS_RULES));
 }
 
 // v2.94: Spotify and Apple Music links on an entry without a MusicBrainz artist
