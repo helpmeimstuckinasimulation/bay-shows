@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 26, 2026
 
+- **Listings** Artists listed without the "The" in their name, such as Lemon Twigs, get the links and genre already found for the full name.
 - **Listings** More artists get links and genres: lookups on MusicBrainz, the open music encyclopedia, no longer miss names written without their apostrophe or artists from outside the US whose Spotify page confirms them, and artists it couldn't match before are being checked again.
 - **19.108** Behind the scenes: when correcting an artist's links, Spotify artists with the same name are listed too, so the right one can be checked and saved with one tap.
 - **19.107** Behind the scenes: when an artist is matched to MusicBrainz by hand, the links MusicBrainz has for them show on that artist's page within seconds instead of after the next update.
