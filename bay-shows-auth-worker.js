@@ -28,7 +28,8 @@
  *   POST /listen    — the app (Bearer session): listening history for follow suggestions. Keeps the
  *                     ListenBrainz username (the app reads ListenBrainz itself); Spotify connect /
  *                     disconnect and the caller's own top, followed and saved-song artists,
- *                     passed through, never stored
+ *                     passed through, never stored. For ADMIN_EMAILS accounts also spotify_find:
+ *                     one Spotify artist search by name (Fix links)
  *   GET  /spotify/callback — Spotify OAuth redirect; stores the Spotify refresh token per Google account
  *   POST /admin     — the app (Bearer session of an ADMIN_EMAILS account): list of signed-in
  *                     users and their feature counts; {op:'forget', id} deletes one record
@@ -1563,6 +1564,19 @@ async function spotifyAccess(env, sub) {
   return rec.sp.at;
 }
 
+// An app-only token (public data, no account): the owner's artist search. Kept in
+// memory only, so a new isolate asks for its own.
+let spotifyAppToken = null;
+async function spotifyAppAccess(env) {
+  if (spotifyAppToken && spotifyAppToken.exp - 60000 > Date.now()) return spotifyAppToken.at;
+  const r = await spotifyToken(env, { grant_type: 'client_credentials' });
+  let t = {};
+  try { t = await r.json(); } catch {}
+  if (!r.ok || !t.access_token) throw new ListenError('spotify_unavailable', 502);
+  spotifyAppToken = { at: t.access_token, exp: Date.now() + (t.expires_in || 3600) * 1000 };
+  return spotifyAppToken.at;
+}
+
 async function spotifyGet(token, path) {
   let r;
   try {
@@ -1622,7 +1636,7 @@ async function listenAction(body, env, sub) {
     await writeListen(env, sub, rec);
     return json({ connected: false }, 200);
   }
-  if (action !== 'spotify_start' && action !== 'spotify_top' && action !== 'spotify_following' && action !== 'spotify_saved') return json({ error: 'bad_action' }, 400);
+  if (action !== 'spotify_start' && action !== 'spotify_top' && action !== 'spotify_following' && action !== 'spotify_saved' && action !== 'spotify_find') return json({ error: 'bad_action' }, 400);
   if (!spotifyConfigured(env)) return json({ error: 'not_configured' }, 503);
 
   if (action === 'spotify_start') {
@@ -1635,6 +1649,21 @@ async function listenAction(body, env, sub) {
     return json({ url: SPOTIFY_ACCOUNTS + '/authorize?' + q.toString() }, 200);
   }
 
+  // Artists Spotify finds for a name, for the owner's Fix links. Owner only: it
+  // spends the request quota the build's lookups share.
+  if (action === 'spotify_find') {
+    if (!isAdmin(env, await readUser(env, sub))) return json({ error: 'not_admin' }, 403);
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!name || name.length > 200) return json({ error: 'bad_name' }, 400);
+    let j;
+    try { j = await spotifyGet(await spotifyAppAccess(env), '/search?type=artist&limit=10&q=' + encodeURIComponent(name)); }
+    catch (e) {
+      if (e.message !== 'spotify_connect') throw e;   // a 401 here is the app's token, not the person's
+      spotifyAppToken = null;
+      throw new ListenError('spotify_unavailable', 502);
+    }
+    return json({ artists: ((j.artists || {}).items || []).map(spotifyArtistRow).filter(Boolean) }, 200);
+  }
   if (action === 'spotify_top') {
     if (!Object.hasOwn(SPOTIFY_TOP, body.range)) return json({ error: 'bad_page' }, 400);
     const j = await spotifyGet(await spotifyAccess(env, sub), `/me/top/artists?limit=50&time_range=${SPOTIFY_TOP[body.range]}`);

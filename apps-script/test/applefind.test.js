@@ -18,7 +18,7 @@ function loadApp(answer) {
     fetch: async (url, opts) => { calls.push({ url, opts }); return answer(url); },
   };
   vm.createContext(ctx);
-  vm.runInContext(block('LINKFIX') + '\n' + block('APPLEFIND') + '\n;globalThis.a = { findAppleMusic, appleWorthAsking, applePick, appleNameKey, appleSave, linkFixKey, APPLE_NOT_ACT, APPLE_KEEP_MAX };', ctx);
+  vm.runInContext(block('LINKFIX') + '\n' + block('APPLEFIND') + '\n;globalThis.a = { findAppleMusic, appleWorthAsking, applePick, appleNameKey, appleSave, linkFixKey, APPLE_NOT_ACT, APPLE_KEEP_MAX, spotifyWorthAsking, spotifySameName, findSpotifySame };', ctx);
   return { ...ctx.a, ls, calls, clock };
 }
 const art = (artistName, artistId) => ({ wrapperType: 'artist', artistName, artistId });
@@ -90,7 +90,25 @@ test('the saved list stays small, and the page wires it in', () => {
   assert.ok(html.includes('links: listenLinks, onSheet: askApple'));
   // v19.103: Fix links offers the match; it reaches MusicBrainz only once saved.
   assert.ok(html.includes("appleMatch: appleOk ? appleUrl : ''"));
-  assert.ok(html.includes('apple_music: appleMatch }'));
+  assert.ok(html.includes("match('apple_music', appleMatch"));
   assert.ok(!/mbMissingLinks\((listenLinks|appleUrl)/.test(html));
   assert.ok(fs.readFileSync(path.join(__dirname, '..', '..', 'sw.js'), 'utf8').includes("url.hostname === 'itunes.apple.com'"));
+});
+
+test('Spotify: every exact same-name artist, asked once, for the owner only', async () => {
+  const A = loadApp(() => ok([])), id = c => c.repeat(22), url = c => 'https://open.spotify.com/artist/' + id(c);
+  const list = [[id('a'), 'Stiff'], [id('b'), 'STIFF'], [id('a'), 'Stiff'], [id('c'), 'Stiff Little Fingers'], ['../x', 'Stiff'], null];
+  assert.deepEqual(plain(A.spotifySameName(list, 'stiff')), [url('a'), url('b')]);
+  assert.deepEqual(plain(A.spotifySameName(undefined, 'stiff')), []);
+  const worthSp = (n, l, other) => A.spotifyWorthAsking(n, A.linkFixKey(n), l, !!other);
+  assert.ok(worthSp('Stiff', {})); assert.ok(worthSp('Stiff', { mw: 'id' }), 'an unconfirmed MusicBrainz match is fine: each is checked');
+  assert.ok(!worthSp('Stiff', { spotify: url('a') })); assert.ok(!worthSp('A w/ B', {})); assert.ok(!worthSp('Warriors', {}, true));
+  let n = 0, down = true;
+  const ask = async () => { n++; if (down) throw new Error('spotify_busy'); return list; };
+  assert.deepEqual(plain(await A.findSpotifySame('Stiff', ask)), []);
+  down = false;
+  const got = await Promise.all([A.findSpotifySame('Stiff', ask), A.findSpotifySame('stiff', ask)]);
+  assert.deepEqual(plain(got), [[url('a'), url('b')], [url('a'), url('b')]]);
+  assert.equal(n, 2, 'a failure is asked again, an answer is kept');
+  assert.ok(html.includes('const spotifyOk = fixOpen && !!isOwner'));
 });

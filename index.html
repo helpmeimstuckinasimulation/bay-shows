@@ -168,7 +168,12 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.107
+// BAY SHOWS PWA  v19.108
+//
+// Changes vs v19.107 (Darin, owner only): Fix links also lists the Spotify
+//   artists with exactly this name when the artist has no Spotify link, each with
+//   "check it" and "Use this link". Mostly names several artists share, which the
+//   build's lookup skips. The search goes through the Worker (Spotify needs a key).
 //
 // Changes vs v19.106 (Darin): a MusicBrainz link added in Fix links brings that
 //   artist's other links onto the page at once (mbPulled* in MBTAG), instead of
@@ -777,7 +782,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.107';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.108';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1863,6 +1868,31 @@ function findAppleMusic(name) {
     .catch(e => { applePausedUntil = Date.now() + APPLE_PAUSE_MS; console.warn('Apple Music lookup:', e && e.message); return null; })
     .finally(() => { clearTimeout(timer); delete appleAsking[key]; });
   return (appleAsking[key] = p);
+}
+// v19.108: Spotify artists with exactly this name, for the owner's Fix links.
+// Unlike Apple's, several matches are fine: each is checked before it's used. So
+// a "wrong artist" mark or an unconfirmed MusicBrainz match doesn't stop it.
+const SPOTIFY_SAME_MAX = 5;
+function spotifyWorthAsking(name, key, links, onlyOther) {
+  return !(links || {}).spotify && appleWorthAsking(name, key, {}, null, onlyOther);
+}
+function spotifySameName(artists, key) {
+  const want = appleNameKey(key), ids = new Set();
+  for (const a of (Array.isArray(artists) ? artists : [])) {
+    if (Array.isArray(a) && /^[A-Za-z0-9]{10,40}$/.test(String(a[0])) && appleNameKey(linkFixKey(a[1])) === want) ids.add(String(a[0]));
+  }
+  return [...ids].map(id => 'https://open.spotify.com/artist/' + id);
+}
+// Asked once per artist while the app is open; a failure is asked again next time.
+// ask(name) -> [[id, name]]. Resolves to urls, in Spotify's order.
+const spotifySameAsked = {};
+function findSpotifySame(name, ask) {
+  const key = linkFixKey(name);
+  if (!spotifySameAsked[key]) {
+    spotifySameAsked[key] = ask(String(name).trim()).then(list => spotifySameName(list, key))
+      .catch(e => { delete spotifySameAsked[key]; console.warn('Spotify lookup:', e && e.message); return []; });
+  }
+  return spotifySameAsked[key];
 }
 // APPLEFIND_END
 // DIRECTORY_BEGIN: browse all artists / all venues with show counts (v19.41; tested by apps-script/test/directory.test.js)
@@ -5936,7 +5966,7 @@ function ListenButton({ links, streamer, onListen, onSetStreamer, spotifyApp, on
 }
 
 // v19.42: owner-only "Fix links" box on the artist page (LINKFIX block).
-function LinkFixEditor({ onListen, name, links, fix, onSet, mbInfo, appleMatch, appleChecking }) {
+function LinkFixEditor({ onListen, name, links, fix, onSet, mbInfo, appleMatch, appleChecking, spotifyMatches, spotifyChecking }) {
   const [text, setText] = useState('');
   const [err, setErr] = useState('');
   const own = (fix && fix.l) || {};
@@ -5950,6 +5980,11 @@ function LinkFixEditor({ onListen, name, links, fix, onSet, mbInfo, appleMatch, 
   };
   const small = { fontSize: '10px', padding: '3px 9px', borderRadius: '3px', border: '1px solid var(--border2)', color: 'var(--text2)', background: 'transparent', cursor: 'pointer', textDecoration: 'none' };
   const q = encodeURIComponent(name);
+  // A same-name artist found on a service; saved only on a tap.
+  const match = (kind, url, which) => React.createElement("div", { key: url, style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginBottom: '6px' } },
+    React.createElement("a", { href: url, target: '_blank', rel: 'noopener', onClick: () => onListen(kind), title: 'Matched by name only. Check that it is this artist.', style: { ...small, border: 'none', padding: '3px 0', color: ink(STREAMER_BY_KEY[kind].color) } }, `Same name on ${LINKFIX_LABELS[kind]}${which}: check it \u2197`),
+    React.createElement("button", { onClick: () => save({ l: { ...own, [kind]: url } }), title: `Saves this ${LINKFIX_LABELS[kind]} link for the artist`, style: { ...small, color: 'var(--text)' } }, "Use this link")
+  );
   return React.createElement("div", { style: { border: '1px dashed var(--border2)', borderRadius: '4px', padding: '8px', marginBottom: '10px', fontSize: '11px', color: 'var(--text2)' } },
     React.createElement("div", { style: { display: 'flex', gap: '6px', marginBottom: '6px' } },
       React.createElement("input", {
@@ -5970,10 +6005,9 @@ function LinkFixEditor({ onListen, name, links, fix, onSet, mbInfo, appleMatch, 
     ),
     // v19.103: the page's own Apple Music lookup (APPLEFIND), saved only on a tap.
     appleChecking && React.createElement("div", { style: { color: 'var(--text3)', fontSize: '10px', marginBottom: '6px' } }, "Checking Apple Music\u2026"),
-    appleMatch && React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginBottom: '6px' } },
-      React.createElement("a", { href: appleMatch, target: '_blank', rel: 'noopener', onClick: () => onListen('apple_music'), title: 'Matched by name only. Check that it is this artist.', style: { ...small, border: 'none', padding: '3px 0', color: ink(STREAMER_BY_KEY.apple_music.color) } }, "Same name on Apple Music: check it \u2197"),
-      React.createElement("button", { onClick: () => save({ l: { ...own, apple_music: appleMatch } }), title: 'Saves this Apple Music link for the artist', style: { ...small, color: 'var(--text)' } }, "Use this link")
-    ),
+    appleMatch && match('apple_music', appleMatch, ''),
+    spotifyChecking && React.createElement("div", { style: { color: 'var(--text3)', fontSize: '10px', marginBottom: '6px' } }, "Checking Spotify\u2026"),
+    spotifyMatches.slice(0, SPOTIFY_SAME_MAX).map((u, i) => match('spotify', u, spotifyMatches.length > 1 ? ` ${i + 1}/${spotifyMatches.length}` : '')),
     // v19.49: a MusicBrainz link here also re-points the nightly lookup (genre,
     // tags and the other links come from that MB artist after the next backfill).
     own.musicbrainz && React.createElement("div", { style: { color: 'var(--text3)', fontSize: '10px', marginBottom: '6px' } },
@@ -6114,6 +6148,15 @@ function ArtistPanel({ startFix, artistName, events, artistLinks, isOwner, linkF
   };
   const appleNow = appleOk && !!artistLinks && Object.keys(artistLinks).length > 0 && (streamer === 'apple_music' || !pickStreamers(mbLinks, streamer).length || (fixOpen && isOwner));
   useEffect(() => { if (appleNow) askApple(); }, [appleNow, fixOpen]);
+  // v19.108: same-name Spotify artists, only while the owner's Fix links is open.
+  const [spotifySame, setSpotifySame] = useState(null);   // null = not answered yet
+  const spotifyOk = fixOpen && !!isOwner && !!artistLinks && Object.keys(artistLinks).length > 0
+    && spotifyWorthAsking(artistName, fixKey, mbLinks, artistEvents.length > 0 && artistEvents.every(e => OTHER_ET_TYPES.has(e.et)));
+  useEffect(() => {
+    if (!spotifyOk) return;
+    setSpotifySame(null);
+    findSpotifySame(artistName, name => listenApi('spotify_find', { name }).then(r => r.artists)).then(u => { if (alive.current) setSpotifySame(u); });
+  }, [spotifyOk]);
   const listenLinks = appleOk && appleUrl ? { ...mbLinks, apple_music: appleUrl } : mbLinks;
   const ownerBoxOpen = fixOpen || genreOpen;
   const readMbInfo = () => mbFetchArtistInfo(mbId).then(v => {
@@ -6246,7 +6289,7 @@ function ArtistPanel({ startFix, artistName, events, artistLinks, isOwner, linkF
         })()
         // v19.62: no Last.fm button (Darin): Last.fm only feeds the build in the background.
       ),
-      fixOpen && isOwner && onSetLinkFix && React.createElement(LinkFixEditor, { onListen: listened, name: artistName, links: mbLinks, fix: linkFix, onSet: onSetLinkFix, mbInfo, appleMatch: appleOk ? appleUrl : '', appleChecking: appleOk && appleChecking }),
+      fixOpen && isOwner && onSetLinkFix && React.createElement(LinkFixEditor, { onListen: listened, name: artistName, links: mbLinks, fix: linkFix, onSet: onSetLinkFix, mbInfo, appleMatch: appleOk ? appleUrl : '', appleChecking: appleOk && appleChecking, spotifyMatches: spotifyOk ? spotifySame || [] : [], spotifyChecking: spotifyOk && !spotifySame }),
       fixOpen && isOwner && mbId && genreFixActive(linkFix) && React.createElement(MbGenreOffer, {
         key: mbId, mbid: mbId, info: mbInfo, quiet: true,
         wanted: mbWantedGenres(linkFix, genreOptions(GENRE_KEYS, SUBGENRES_BY_TOP, MB_TAG_CHOICES, MB_TOP_CHOICES))
