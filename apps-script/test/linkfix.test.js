@@ -18,7 +18,7 @@ const block = name => {
   return m[0];
 };
 const plain = o => JSON.parse(JSON.stringify(o));
-const EXPORTS = 'linkFixKey, linkFixParse, mergeLinkFixes, sameLinkFixes, setLinkFix, applyLinkFix, applyLinkFixes, linkFixActive, LINKFIX_KINDS, LINKFIX_LABELS, MB_ARTIST_URL';
+const EXPORTS = 'linkFixKey, linkFixParse, mergeLinkFixes, sameLinkFixes, setLinkFix, applyLinkFix, applyLinkFixes, linkFixActive, LINKFIX_KINDS, LINKFIX_LABELS, MB_ARTIST_URL, refileLinks, LINK_PAGE_HOSTS, LINK_SERVICES';
 function loadApp() {
   const ctx = { URL };
   vm.createContext(ctx);
@@ -373,4 +373,50 @@ test('a pasted MusicBrainz tab is trimmed to the artist (v19.107)', () => {
   const url = 'https://musicbrainz.org/artist/' + MBID;
   for (const tail of ['', '/', '/relationships', '/tags?x=1']) assert.deepEqual(plain(L.linkFixParse(url + tail)), { kind: 'musicbrainz', url });
   assert.equal(L.linkFixParse('https://musicbrainz.org/release/' + MBID), null);
+});
+
+test('streaming services and link pages are their own kinds (v19.109)', () => {
+  const ok = {
+    'https://www.deezer.com/us/artist/2481?utm_source=x': ['deezer', 'https://www.deezer.com/artist/2481'],
+    'https://link.deezer.com/s/31aEpblnSr?x=1': ['deezer', 'https://link.deezer.com/s/31aEpblnSr'],
+    'https://listen.tidal.com/artist/4501': ['tidal', 'https://tidal.com/artist/4501'],
+    'https://tidal.com/browse/artist/4501/u': ['tidal', 'https://tidal.com/artist/4501'],
+    'https://music.amazon.com/artists/B006QQ51J2/band?ref=x': ['amazon_music', 'https://music.amazon.com/artists/B006QQ51J2'],
+    'https://music.amazon.co.uk/artists/B006QQ51J2': ['amazon_music', 'https://music.amazon.co.uk/artists/B006QQ51J2'],
+    'https://music.youtube.com/channel/UCab-c_1?si=x': ['youtube_music', 'https://music.youtube.com/channel/UCab-c_1'],
+    'https://www.qobuz.com/us-en/interpreter/nitepunk/3241976': ['qobuz', 'https://www.qobuz.com/us-en/interpreter/nitepunk/3241976'],
+    'https://open.qobuz.com/artist/3241976': ['qobuz', 'https://open.qobuz.com/artist/3241976'],
+    'https://www.pandora.com/artist/brandee-younger/ARabc123?part=ug': ['pandora', 'https://www.pandora.com/artist/brandee-younger/ARabc123'],
+    'https://www.iheart.com/artist/brandee-younger-30970802/albums/': ['iheart', 'https://www.iheart.com/artist/brandee-younger-30970802/'],
+    'audiomack.com/dablixx-osha': ['audiomack', 'https://audiomack.com/dablixx-osha'],
+    'https://www.mixcloud.com/andrea_mi/uploads/': ['mixcloud', 'https://www.mixcloud.com/andrea_mi/'],
+    'https://linktr.ee/band?utm_source=share': ['linkpage', 'https://linktr.ee/band'],
+    'https://distrokid.com/hyperfollow/band/song': ['linkpage', 'https://distrokid.com/hyperfollow/band/song'],
+    'https://band.lnk.to/': ['linkpage', 'https://band.lnk.to/'],
+    'https://notlinktr.ee/band': ['homepage', 'https://notlinktr.ee/band'],
+  };
+  for (const s in ok) assert.deepEqual(plain(L.linkFixParse(s)), { kind: ok[s][0], url: ok[s][1] }, s);
+  for (const s of ['https://www.deezer.com/album/1', 'https://tidal.com/album/1', 'https://music.amazon.com/albums/B006QQ51J2', 'https://music.youtube.com/search?q=x',
+    'https://www.qobuz.com/us-en/album/x/1', 'https://www.pandora.com/artist/x/album/ALx', 'https://www.iheart.com/live/kfog-1/', 'https://audiomack.com/x/song/y',
+    'https://www.mixcloud.com/station/some-show/', 'https://linktr.ee/']) assert.equal(L.linkFixParse(s), null, s);
+  for (const k of [...Object.keys(L.LINK_SERVICES), 'linkpage']) assert.ok(L.LINKFIX_KINDS.includes(k) && L.LINKFIX_LABELS[k], k);
+});
+
+test('links saved as Website before move to their own kind, in the app and the build (v19.109 / v2.97)', () => {
+  const { refileArtistLinks_, LINK_PAGE_HOSTS_, ARTIST_FIX_KINDS_, ARTIST_LINK_KEYS, mbLinkKeyFromUrl, buildArtistLinksMap } = loadScript();
+  assert.deepEqual(plain(LINK_PAGE_HOSTS_), plain(L.LINK_PAGE_HOSTS));
+  for (const k of L.LINKFIX_KINDS) assert.ok(ARTIST_FIX_KINDS_[k] === 1 && plain(ARTIST_LINK_KEYS).includes(k), k);
+  const dz = 'https://www.deezer.com/artist/1', yt = 'https://music.youtube.com/channel/UCa', site = 'https://band.example/';
+  for (const f of [L.refileLinks, refileArtistLinks_]) {
+    assert.deepEqual(plain(f({ homepage: dz, youtube: yt })), { deezer: dz, youtube_music: yt });
+    assert.deepEqual(plain(f({ homepage: 'https://linktr.ee/band' })), { linkpage: 'https://linktr.ee/band' });
+    assert.deepEqual(plain(f({ homepage: site, youtube: 'https://www.youtube.com/@b' })), { homepage: site, youtube: 'https://www.youtube.com/@b' });
+    assert.deepEqual(plain(f({ homepage: dz, deezer: dz + '2' })), { deezer: dz + '2' });
+  }
+  assert.deepEqual(plain(L.mergeLinkFixes({ x: { t: 1, n: 'X', l: { homepage: dz } } }, null)).x.l, { deezer: dz });
+  const kinds = { [yt]: 'youtube_music', 'https://www.youtube.com/@b': 'youtube', 'https://tidal.com/artist/1': 'tidal', 'https://store.tidal.com/artist/1': null, 'https://www.iheart.com/artist/x-1/': 'iheart' };
+  for (const u in kinds) assert.equal(mbLinkKeyFromUrl(u), kinds[u], u);
+  const map = plain(buildArtistLinksMap({ band: { tags: [], links: { homepage: 'http://linktr.ee/band', deezer: dz, spotify: SP + 'x' } } }, [{ a: ['Band'] }], null, null));
+  assert.equal(map.band.linkpage, 'http://linktr.ee/band');
+  assert.equal(map.band.homepage, undefined);
 });
