@@ -152,3 +152,34 @@ test('Spotify quota and permission errors', async t => {
   status = 403;
   await expect(await s.post({ action: 'spotify_top', range: 'short' }), 403, 'spotify_not_allowed');
 });
+
+test('spotify_find: owner only, one search with the app token, [id, name] back', async t => {
+  let status = 200;
+  const s = await setup(t, {
+    [TOKEN]: (u, body) => jr({ access_token: 'app-' + new URLSearchParams(body).get('grant_type'), expires_in: 3600 }),
+    [API + '/search']: () => status === 200 ? jr({ artists: { items: [{ id: ID('a'), name: 'Stiff' }, { id: ID('b'), name: 'STIFF' }, { id: '../x', name: 'Bad' }] } }) : jr({}, status),
+  });
+  let user = null;   // the Worker keeps user records in KV metadata
+  s.kv.getWithMetadata = async k => ({ value: null, metadata: k === 'user:' + SUB ? user : null });
+  const find = name => s.post({ action: 'spotify_find', name });
+  await expect(await find('Stiff'), 403, 'not_admin');
+  s.env.ADMIN_EMAILS = 'o@example.com';
+  user = { e: 'o@example.com', x: 1 };
+  await expect(await find(' '), 400, 'bad_name');
+  await expect(await find('x'.repeat(201)), 400, 'bad_name');
+  assert.equal(s.calls.length, 0, 'refused without calling Spotify');
+  assert.deepEqual(await (await find('Stiff & Co')).json(), { artists: [[ID('a'), 'Stiff'], [ID('b'), 'STIFF']] });
+  await find('Stiff');
+  const [tok, ...searches] = s.calls;
+  assert.equal(tok.url.host, 'accounts.spotify.com');
+  assert.equal(searches.length, 2, 'the token is reused');
+  assert.equal(searches[0].url.searchParams.get('q'), 'Stiff & Co');
+  assert.equal(searches[0].url.searchParams.get('type'), 'artist');
+  assert.equal(searches[0].headers.get('Authorization'), 'Bearer app-client_credentials');
+  assert.equal(s.rec(), null, 'nothing stored');
+  status = 429; await expect(await find('Stiff'), 503, 'spotify_busy');
+  status = 401; await expect(await find('Stiff'), 502, 'spotify_unavailable');
+  status = 200; const n = s.calls.length;
+  assert.equal((await find('Stiff')).status, 200);
+  assert.equal(s.calls.length, n + 2, 'a refused token is replaced');
+});
