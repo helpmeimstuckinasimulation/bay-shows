@@ -91,12 +91,13 @@ test('build: an old miss is retried once, and marked np until then', () => {
   const s = loadScript({ now: '2026-12-27T12:00:00Z' });
   const miss = { tags: [], links: {}, ts: '2026-12-06', v: 4 };
   assert.equal(s.mbStaleMiss_(miss), true);
-  assert.equal(s.mbStaleMiss_({ ...miss, ts: '2026-12-09' }), false);
+  assert.equal(s.mbStaleMiss_({ ...miss, ts: '2026-12-20' }), true, 'v2.95: every miss from before the looser rules');
+  assert.equal(s.mbStaleMiss_({ ...miss, mr: 1 }), false);
   assert.equal(s.mbStaleMiss_({ ...miss, links: { musicbrainz: MB } }), false);
   assert.equal(s.mbStaleMiss_({ ...miss, manual: true }), false);
   assert.equal(s.mbStaleMiss_({ ...miss, pin: 'none' }), false);
   assert.equal(s.mbStaleMiss_(undefined), false);
-  const cache = { old: miss, fresh: { ...miss, ts: '2026-12-20' }, found: { ...miss, tags: [{ name: 'rock', count: 4 }], links: { musicbrainz: MB } } };
+  const cache = { old: miss, fresh: { ...miss, ts: '2026-12-20', mr: 1 }, found: { ...miss, tags: [{ name: 'rock', count: 4 }], links: { musicbrainz: MB } } };
   const map = plain(s.buildArtistLinksMap(cache, [{ a: ['Old', 'Fresh', 'Found', 'New One', 'Party: Night'] }], { artists: {}, venues: {} }, null));
   assert.deepEqual([map.old, map.fresh, map['new one'], map['party: night']], [{ np: 1 }, undefined, { np: 1 }, undefined]);
   assert.equal(map.found.np, undefined);
@@ -108,7 +109,7 @@ test('backfill: new artists before old misses; a second miss keeps the Spotify l
   const SP = 'https://open.spotify.com/artist/abc';
   const cache = {
     'old miss': { tags: [], links: { spotify: SP }, ts: '2026-12-06', v: 4, spAt: '2026-12-15' },
-    'recent miss': { tags: [], links: {}, ts: '2026-12-20', v: 4, spAt: '2026-12-20' },
+    'recent miss': { tags: [], links: {}, ts: '2026-12-20', v: 4, mr: 1, spAt: '2026-12-20' },
   };
   s.loadMbCache = () => cache;
   s.saveMbCache = () => {};
@@ -116,6 +117,7 @@ test('backfill: new artists before old misses; a second miss keeps the Spotify l
   const asked = [];
   s.mbLookup = n => { asked.push(n); return null; };
   s.UrlFetchApp.fetch = () => { throw new Error('offline'); };
+  s.Utilities.sleep = () => {};
   s.backfillMusicBrainz();
   assert.deepEqual(asked, ['Brand New', 'Old Miss']);
   assert.equal(cache['old miss'].ts, '2026-12-27');

@@ -584,3 +584,113 @@ test('old genre names become current ones, without repeats (v2.79)', () => {
   assert.deepEqual(plain(s.currentGenreNames_(['Pop', 'Latin'])), ['Pop', 'Latin']);
   assert.deepEqual(plain(s.currentGenreNames_(null)), []);
 });
+
+// ── v2.95: looser matching, faster backlog ──
+const SP = (id) => 'https://open.spotify.com/artist/' + id;
+const FEED = (acts) => (name) => (name === 'bay_shows_merged' ? JSON.stringify({ _meta: {}, events: [{ d: '2026-12-10', a: acts }] }) : '');
+
+test('v2.95: a refused lone same-name artist is a suggestion; ties, aliases and numbers are not', () => {
+  const s = setup();
+  const maybe = (q, c) => { const r = s.mbMaybeCandidate_(q, c, 85); return r && r.id; };
+  const kathleen = { id: MBID(50), name: 'Kathleen Edwards', score: 100, country: 'CA', tags: [{ name: 'country', count: 1 }] };
+  assert.equal(s.mbPickCandidate_('Kathleen Edwards', [kathleen], 85), null, 'still not a match on its own');
+  assert.equal(maybe('Kathleen Edwards', [kathleen]), MBID(50));
+  assert.equal(maybe('Danny Avila', [{ id: MBID(51), name: 'Danny Avila', score: 100, country: 'ES' }, { id: MBID(52), name: 'Danny Avila', score: 91 }]), MBID(51));
+  assert.equal(maybe('Michiko Ogawa', [{ id: MBID(53), name: 'Michiko Ogawa', score: 100 }, { id: MBID(54), name: 'Michiko Ogawa', score: 97 }]), null);
+  assert.equal(maybe('Yam', [{ id: MBID(23), name: 'Yam Yam', score: 100, aliases: [{ name: 'Yam' }] }]), null);
+  assert.equal(maybe('11', [{ id: MBID(14), name: '11', score: 100, country: 'KR' }]), null);
+  assert.equal(maybe('Nobody', []), null);
+});
+
+test('v2.95: possessive names are searched with and without the apostrophe', () => {
+  const s = setup();
+  assert.equal(s.mbPhraseQuery_('Murphys Law'), '("Murphys Law" OR "Murphy\'s Law")');
+  assert.equal(s.mbPhraseQuery_('Murphy’s Law'), '("Murphy\'s Law" OR "Murphys Law")');
+  assert.equal(s.mbPhraseQuery_('Osees'), '("Osees" OR "Osee\'s")');
+  assert.equal(s.mbPhraseQuery_('Haute & Freddy'), '"Haute & Freddy"');
+  assert.equal(s.mbPhraseQuery_('Big "D"'), '"Big D"');
+});
+
+test('v2.95: 503 with Retry-After is retried up to 6 tries, and not past the run limit', () => {
+  const s = setup();
+  const slept = [];
+  s.Utilities.sleep = (ms) => slept.push(ms);
+  let n = 0;
+  const reply = () => (++n < 6 ? { code: 503, headers: { 'retry-after': '1' } } : { code: 200, body: { artists: [] } });
+  let calls = fakeFetch(s, reply);
+  assert.equal(s.mbFetchJson_('https://musicbrainz.org/x').ok, true);
+  assert.equal(calls.length, 6);
+  assert.deepEqual(slept, [1100, 1100, 1100, 1100, 1100, 1100]);
+  n = -100;
+  calls = fakeFetch(s, reply);
+  assert.equal(s.mbFetchJson_('https://musicbrainz.org/x').transient, true);
+  assert.equal(calls.length, 6);
+  s.mbBusyState_.noRetryAfter = 1;
+  calls = fakeFetch(s, reply);
+  assert.equal(s.mbFetchJson_('https://musicbrainz.org/x').transient, true);
+  assert.equal(calls.length, 1);
+});
+
+test('v2.95 backfill: old misses share a search; Osees and Murphy\'s Law match; Spotify confirms a suggestion', () => {
+  const s = setup();
+  const old = (x) => ({ tags: [], links: {}, ts: '2026-12-07', v: 4, ...x });
+  const cache = {
+    'dead osees': old({ tags: [{ name: 'garage rock', count: 8 }], links: { lastfm: 'https://www.last.fm/music/Osees' }, _src: 'lastfm' }),
+    'murphys law': old(), 'nobody here': old(),
+    'kathleen edwards': old({ links: { spotify: SP('kat') }, spAt: '2026-12-07' }),
+    'big boy': old({ links: { spotify: SP('punkbigboy') }, spAt: '2026-12-07' }),
+    'olly james': old(),
+  };
+  s.loadMbCache = () => cache;
+  s.saveMbCache = () => {};
+  s.readJsonFile = FEED(['Dead Osees', 'Murphys Law', 'Nobody Here', 'Kathleen Edwards', 'Big Boy', 'Olly James']);
+  const tag = (name, count) => [{ name, count }];
+  const list = [
+    { id: MBID(60), name: 'Dead Osees', score: 100, country: 'US', tags: tag('garage rock', 9) },
+    { id: MBID(61), name: 'Murphy\'s Law', score: 60, country: 'US', tags: tag('hardcore punk', 6) },
+    { id: MBID(62), name: 'Murphys Law', score: 61, country: 'NO' },
+    { id: MBID(63), name: 'Kathleen Edwards', score: 55, country: 'CA', tags: tag('country', 1) },
+    { id: MBID(20), name: 'Big Boy', score: 40, country: 'PR', tags: tag('reggaeton', 1) },
+    { id: MBID(64), name: 'Olly James', score: 50, country: 'GB' },
+  ];
+  const rel = (u) => ({ 'target-type': 'url', type: 'free streaming', url: { resource: u } });
+  const calls = fakeFetch(s, (url) => {
+    if (url.includes('/artist/?')) return { code: 200, body: { count: list.length, artists: list } };
+    if (url.includes(MBID(63))) return { code: 200, body: { name: 'Kathleen Edwards', tags: tag('country', 1), relations: [rel(SP('other')), rel(SP('kat')), { ...rel('https://kathleenedwards.example/'), type: 'official homepage' }] } };
+    if (url.includes(MBID(20))) return { code: 200, body: { name: 'Big Boy', relations: [rel(SP('reggaeton'))] } };
+    return { code: 200, body: { relations: [] } };
+  });
+  s.backfillMusicBrainz();
+  assert.equal(calls.filter((u) => u.includes('/artist/?')).length, 1, 'one search for all six');
+  assert.equal(cache['dead osees'].mbid, MBID(60));
+  assert.equal(cache['murphys law'].mbid, MBID(61));
+  assert.deepEqual([cache['nobody here'].mbid, cache['nobody here'].mw], [undefined, undefined]);
+  const k = cache['kathleen edwards'];
+  assert.deepEqual([k.mbid, k.conf, k.mw, k.links.spotify, k.links.homepage], [MBID(63), 'spotify', undefined, SP('kat'), 'https://kathleenedwards.example/']);
+  assert.deepEqual(plain(k.tags), tag('country', 1));
+  // The Gilman hardcore band is not the reggaeton singer: only a suggestion.
+  assert.deepEqual([cache['big boy'].mbid, cache['big boy'].mw, cache['big boy'].mwNo, cache['big boy'].links.spotify], [undefined, MBID(20), 1, SP('punkbigboy')]);
+  assert.equal(cache['olly james'].mw, MBID(64));
+  assert.ok(Object.values(cache).every((e) => !s.mbStaleMiss_(e)), 'one new lookup only');
+  // The feed carries suggestions as `mw`, without the artist's links or genre.
+  const map = plain(s.buildArtistLinksMap(cache, [{ a: ['Big Boy', 'Olly James', 'Kathleen Edwards'] }], { artists: {}, venues: {} }, null));
+  assert.deepEqual(map['olly james'], { mw: MBID(64) });
+  assert.equal(map['big boy'].mw, MBID(20));
+  assert.equal(map['big boy'].musicbrainz, undefined);
+  assert.equal(map['kathleen edwards'].mw, undefined);
+  // "Wrong artist" in Fix links hides it.
+  const hid = plain(s.buildArtistLinksMap(cache, [{ a: ['Olly James'] }], { artists: { 'olly james': { clearLinks: true } }, venues: {} }, null));
+  assert.equal((hid['olly james'] || {}).mw, undefined);
+  // The routine re-lookup, weak again, doesn't undo a confirmed match.
+  assert.equal(s.mbStillConfirmed_(k, { maybe: MBID(63) }), true);
+  assert.equal(s.mbStillConfirmed_(k, { maybe: MBID(1) }), false);
+  assert.equal(s.mbStillConfirmed_(k, null), false);
+});
+
+test('v2.95: a shared search with more results than one page decides nothing', () => {
+  const s = setup();
+  fakeFetch(s, () => ({ code: 200, body: { count: 250, artists: [] } }));
+  assert.equal(s.mbPrimeSearches_(['Night Moves', 'Death Valley Girls']), false);
+  assert.deepEqual(Object.keys(s.mbSearchCache_), []);
+  assert.equal(s.mbBatchable_('Porter'), false);
+});
