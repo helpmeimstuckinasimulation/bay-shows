@@ -168,7 +168,10 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.109
+// BAY SHOWS PWA  v19.110
+//
+// Changes vs v19.109 (Darin): Fix links drops the click-tracking part of a pasted
+//   link (utm_..., fbclid, YouTube's si), and of ones saved before (stripTracking).
 //
 // Changes vs v19.108 (Darin): Deezer, TIDAL, Amazon Music, YouTube Music, Qobuz,
 //   Pandora, iHeart, Audiomack and Mixcloud are their own links: Listen button,
@@ -788,7 +791,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.109';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.110';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1629,11 +1632,26 @@ const LINK_PAGE_HOSTS = [
   'campsite.bio', 'hoo.be', 'solo.to', 'taplink.cc',
 ];
 const isLinkPageHost = h => LINK_PAGE_HOSTS.some(x => h === x || h.endsWith('.' + x));
+// v19.110: what sites add to a link to see where clicks came from. Services whose
+// artist pages never need a query lose all of it; elsewhere only these known names
+// go, since a band's own site may need the rest (?page_id=7, watch?v=...).
+const TRACKING_PARAM = /^(utm_|lt_utm_|hsa_|mtm_|pk_|at_(campaign|medium|link|creation|send|ptr|recipient|email)|_?branch_|fb_|ig_|mc_[ce]id$|(fb|g|d|tt|tw|y|ys|lt)clid$|msclkid$|irclickid$|clckid$|fbadid$|gclsrc$|gbraid$|wbraid$|gad_|igsh(id)?$|ltsid$|srsltid$|_gl$|_ga$|_hsenc$|_hsmi$|__hs|mkt_tok$|mibextid$|_openstat$|guce?_|vero_|link_in_bio$)/i;
+const NO_QUERY_KINDS = ['instagram', 'soundcloud', 'apple_music', 'discogs', 'lastfm'];
+function stripTracking(u, kind) {
+  if (!u.search) return;
+  if (NO_QUERY_KINDS.includes(kind)) { u.search = ''; return; }
+  const keep = u.search.slice(1).split('&').filter(p => {
+    const k = p.split('=')[0];
+    return p && !TRACKING_PARAM.test(k) && !(kind === 'youtube' && /^(si|feature|pp|ab_channel)$/.test(k));
+  });
+  u.search = keep.join('&');   // the rest stays exactly as written
+}
 // Links filed under "Website" (or YouTube) before v19.109 move to their own kind.
 function refileLinks(l) {
   const out = { ...l };
   for (const from of ['homepage', 'youtube']) {
     const p = typeof out[from] === 'string' ? linkFixParse(out[from]) : null;
+    if (p && p.kind === from && /^https:/i.test(out[from])) out[from] = p.url;   // v19.110: tracking off
     if (!p || !(LINK_SERVICES[p.kind] || p.kind === 'linkpage')) continue;
     delete out[from];
     if (!out[p.kind]) out[p.kind] = p.url;
@@ -1641,7 +1659,7 @@ function refileLinks(l) {
   return out;
 }
 // A pasted link -> {kind, url}, or null. Accepts spotify:artist: URIs and bare
-// hosts ("foo.bandcamp.com"); drops Spotify/Instagram share tracking (?si=, ?igsh=).
+// hosts ("foo.bandcamp.com"); drops click tracking (stripTracking).
 // v19.92: any page on an artist's Bandcamp (album, track, merch) becomes the
 // artist page; bandcamp.com itself (search, tags, fans) and Bandcamp's own
 // subdomains aren't an artist.
@@ -1687,11 +1705,8 @@ function linkFixParse(raw) {
   if (h === 'google.com' && u.pathname === '/search') return null;
   if (kind === 'instagram' && /^\/explore(\/|$)/i.test(u.pathname)) return null;
   if (kind === 'apple_music' && /^\/([a-z]{2}\/)?search(\/|$)/i.test(u.pathname)) return null;
-  if (kind === 'linkpage') {
-    if (u.pathname === '/' && LINK_PAGE_HOSTS.includes(h)) return null;   // the service's own front page
-    for (const k of [...u.searchParams.keys()]) if (/^(utm_|fbclid$|igsh)/.test(k)) u.searchParams.delete(k);
-  }
-  if (kind === 'instagram' || kind === 'soundcloud') u.search = '';
+  if (kind === 'linkpage' && u.pathname === '/' && LINK_PAGE_HOSTS.includes(h)) return null;   // the service's own front page
+  stripTracking(u, kind);
   u.hash = '';
   const url = u.toString();
   return url.length <= 400 ? { kind, url } : null;
