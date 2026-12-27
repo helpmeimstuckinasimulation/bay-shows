@@ -168,7 +168,15 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.105
+// BAY SHOWS PWA  v19.106
+//
+// Changes vs v19.105 (Darin, owner only): the A–Z sheet has a third tab,
+//   MUSICBRAINZ: acts on upcoming shows with no MusicBrainz link (MBTRIAGE block).
+//   Groups: ready to add (has a streaming link), confirm match (feed `mw`), little to
+//   go on, and not checked yet (feed `np`, Apps Script v2.94). Filters: shows where no
+//   act is linked, or the headliner isn't. Tap Size, Shows or Date to sort by it
+//   first; the others break ties. Size = feed `vs`, from the venue sheet. A name opens
+//   its page with Fix links open; "not an act" is saved on the Fix links record (na).
 //
 // Changes vs v19.104 (Darin): in Fix links, a service's "Find on" button goes away
 //   once a link for it is saved there, and comes back if that link is removed.
@@ -764,7 +772,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.105';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.106';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1549,7 +1557,8 @@ function followCalUnstars(events, matchOf, onCal, uid, todayStr) {
 // nightly build reads the Drive file (applyAppLinkFixes_ in ArtistLookup.js),
 // and the app lays the same fixes over the feed's links right away.
 // Record: {t: ms, n: display name, l: {kind: https url}, x: true = wrong match,
-// g: genre set by hand (v19.48), s: up to 3 of its subgenres}.
+// g: genre set by hand (v19.48), s: up to 3 of its subgenres,
+// na: true = not an act, left out of the MusicBrainz list (v19.106)}.
 // No links, no x and no g = reset to the lookup; kept so other devices pick it up.
 const LINKFIX_KEY = 'bay-artist-fixes-v1';
 const GOOG_LINKFIX_FILE = 'bay_shows_artist_fixes.json';
@@ -1616,6 +1625,7 @@ function cleanLinkFix(r) {
   for (const k of LINKFIX_KINDS) if (typeof src[k] === 'string' && /^https:\/\/\S+$/i.test(src[k]) && src[k].length <= 400) l[k] = src[k];
   const out = { t: r.t, n: typeof r.n === 'string' ? r.n.slice(0, 200) : '', l };
   if (r.x === true) out.x = true;
+  if (r.na === true) out.na = true;   // v19.106: "not an act" (MBTRIAGE)
   const g = cleanGenreName(r.g);
   if (g) {
     out.g = g;
@@ -1654,7 +1664,7 @@ const sameLinkFixes = (a, b) => {
   if (ka.join('\n') !== kb.join('\n')) return false;
   return ka.every(k => JSON.stringify(cleanLinkFix(a[k])) === JSON.stringify(validLinkFix(b[k]) ? cleanLinkFix(b[k]) : null));
 };
-// Change one artist's fix: patch = {l?, x?, g?, s?, m?}; l replaces the whole
+// Change one artist's fix: patch = {l?, x?, g?, s?, m?, na?}; l replaces the whole
 // link set, g: '' clears the hand-set genre (its subgenres and MB genres too).
 function setLinkFix(state, name, patch, now) {
   const k = linkFixKey(name);
@@ -1924,6 +1934,103 @@ function directoryEndDate(today, days) {
   return t.toISOString().slice(0, 10);
 }
 // DIRECTORY_END
+// MBTRIAGE_BEGIN: acts with no MusicBrainz link, for the owner to add there (v19.106; tested by apps-script/test/mbtriage.test.js)
+// Uses linkFixKey (LINKFIX) and followTokens (FOLLOW).
+const MBT_GROUPS = [['ready', 'Ready to add'], ['confirm', 'Confirm match'], ['little', 'Little to go on'], ['pending', 'Not checked yet'], ['na', 'Not an act']];
+const MBT_BILLS = [['all', 'Any bill'], ['none', 'No act linked'], ['head', 'Headliner not linked'], ['headonly', 'Only headliner not linked']];
+const MBT_SORTS = [['size', 'Venue size'], ['shows', 'Shows'], ['date', 'Date']];
+const MBT_SIZE_RANK = { S: 1, M: 2, L: 3, XL: 4 };
+const MBT_STREAMS = ['spotify', 'apple_music', 'bandcamp', 'soundcloud'];
+// The build's looksLikeEventTitle_ (ArtistLookup.js), which skips these names
+// too; mbtriage.test.js checks that both give the same answer.
+const MBT_TITLE_RES = [
+  /\bw\/|\swith\s/i, /\bpresents?\b|\bpres\.\s/i, /\bb2b\b|\sb\s?2\s?b\s|\svs\.?\s/i, /\|/,
+  /\bdance\s+party\b|\bkaraoke\b|\bopen\s+mic\b|\bshowcase\b|\banniversary\b|\bhappy\s+hour\b|\bafter\s?party\b/i,
+  /:/, /\bfeat\.?\s|\bft\.?\s/i, /\bdoors\s+\d|\$\d/i,
+];
+const MBT_ROLE_RE = /^(?:(?:a|his|her|their|the)\s+)?(?:(?:live|full|house)\s+)?band$|^(?:live\s+)?djs?$|^(?:special\s+)?guests?$|^support$|^tb[ad]$/i;
+function mbtIsTitle(name) {
+  const s = String(name || '').trim();
+  if (!/^the\s+band$/i.test(s) && MBT_ROLE_RE.test(s)) return true;
+  const mk = linkFixKey(s).replace(/&/g, ' and ').replace(/[\u2018\u2019'`".]/g, '').replace(/[^a-z0-9]+/g, ' ').trim().replace(/^the\s+/, '');
+  return mk.replace(/\s/g, '').length < 2 || s.length > 45 || MBT_TITLE_RES.some(re => re.test(s));
+}
+function mbtGroup(links, fix) {
+  if (fix && fix.na === true) return 'na';
+  const l = links || {};
+  return l.musicbrainz ? '' : l.mw ? 'confirm' : l.np ? 'pending' : MBT_STREAMS.some(k => l[k]) ? 'ready' : 'little';
+}
+// One row per act without a MusicBrainz link. Music shows only; regular club
+// nights are named for the night, so they are left out. The headliner is the
+// first name on the bill that is an act. opts as directoryRows, plus links (by
+// linkFixKey, hand-set ones applied), fixes, and bill (MBT_BILLS). n, next and
+// the venue are over the shows that pass the bill filter.
+function mbtRows(events, opts) {
+  const o = opts || {}, today = o.today || '', to = o.to || '', links = o.links || {}, fixes = o.fixes || {};
+  const regions = o.regions && o.regions.length ? new Set(o.regions) : null;
+  const rows = new Map(), info = new Map();
+  const act = raw => {
+    const name = String(raw || '').trim();
+    if (!info.has(name)) {
+      const key = linkFixKey(name);
+      info.set(name, key && !mbtIsTitle(name) ? { key, name, group: mbtGroup(links[key], fixes[key]) } : null);
+    }
+    return info.get(name);
+  };
+  for (const e of events || []) {
+    if (!e || !e.d || e.d < today || (to && e.d > to) || e.rec || (e.et !== 'live' && e.et !== 'dj')) continue;
+    if (o.isPast && o.isPast(e)) continue;
+    if (regions && !regions.has(e.r)) continue;
+    if (o.genre && (!o.genreOf || o.genreOf(e) !== o.genre)) continue;
+    if (o.pageOk && !o.pageOk(e)) continue;
+    const seen = new Set(), named = [];
+    for (const raw of Array.isArray(e.a) ? e.a : e.a ? [e.a] : []) {
+      const a = act(raw);
+      if (a && !seen.has(a.key)) { seen.add(a.key); named.push(a); }
+    }
+    const bill = named.filter(a => a.group !== 'na');
+    const open = bill.filter(a => a.group);
+    for (const a of named) {
+      if (!a.group) continue;
+      if (a.group !== 'na') {   // names marked "not an act" stay listed whatever the bill, to undo
+        const head = a === bill[0];
+        if (o.bill === 'none' && open.length !== bill.length) continue;
+        if (o.bill === 'head' && !head) continue;
+        if (o.bill === 'headonly' && !(head && bill.length > 1 && open.length === 1)) continue;
+      }
+      const rank = MBT_SIZE_RANK[e.vs] || 0;
+      let r = rows.get(a.key);
+      if (!r) { r = { key: a.key, name: a.name, group: a.group, n: 0, next: e.d, rank: -1, size: '', venue: '' }; rows.set(a.key, r); }
+      r.n++;
+      if (e.d < r.next) r.next = e.d;
+      if (rank > r.rank) { r.rank = rank; r.size = rank ? e.vs : ''; r.venue = e.v || ''; }
+    }
+  }
+  return [...rows.values()];
+}
+function mbtFilter(rows, group, q) {
+  const words = followTokens(q || '');
+  return rows.filter(r => {
+    if (r.group !== group) return false;
+    const k = ' ' + followTokens(r.name).join(' ') + ' ';
+    return words.every(w => k.indexOf(' ' + w) >= 0);
+  });
+}
+// order: every sort key, the one that counts first in front. Largest venue,
+// most shows, soonest date; then A-Z.
+function mbtSort(rows, order) {
+  const by = { size: (a, b) => b.rank - a.rank, shows: (a, b) => b.n - a.n, date: (a, b) => (a.next < b.next ? -1 : a.next > b.next ? 1 : 0) };
+  return rows.slice().sort((a, b) => {
+    for (const k of order) { const d = by[k](a, b); if (d) return d; }
+    return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+  });
+}
+const mbtCleanOrder = x => {
+  const ids = MBT_SORTS.map(s => s[0]);
+  return (Array.isArray(x) ? x : []).concat(ids).filter((k, i, a) => ids.includes(k) && a.indexOf(k) === i);
+};
+const mbtSortFirst = (order, k) => mbtCleanOrder([k].concat(order));
+// MBTRIAGE_END
 // LISTEN_BEGIN: follow suggestions from listening history (v19.50; tested by apps-script/test/listen.test.js)
 // The saved history: {email, lb: {user, at, all, recent, since, counted},
 // sp: {at, short, medium, long, following, saved}}.
@@ -5062,9 +5169,13 @@ function UsersModal({ onClose }) {
 // Follow / Not following. Filters are per device (BROWSE_KEY), not synced.
 const BROWSE_KEY = 'bay-browse-v1';
 const BROWSE_PAGE = 150;
-function BrowseModal({ events, follows, prefs, activePage, headerRegion, onSetFollow, onArtistClick, onVenueClick, onClose, covered }) {
+function BrowseModal({ events, follows, prefs, activePage, headerRegion, onSetFollow, onArtistClick, onVenueClick, onClose, covered, isOwner, artistLinks, linkFixes, onSetLinkFix }) {
   const saved = lsGet(BROWSE_KEY, {}) || {};
-  const [kind, setKind] = useState(saved.kind === 'v' ? 'v' : 'a');
+  const [kind, setKind] = useState(saved.kind === 'v' ? 'v' : saved.kind === 'mb' && isOwner ? 'mb' : 'a');
+  const mb = kind === 'mb';   // v19.106, owner only: acts missing from MusicBrainz (MBTRIAGE)
+  const [mbGroup, setMbGroup] = useState(MBT_GROUPS.some(g => g[0] === saved.mbGroup) ? saved.mbGroup : 'ready');
+  const [mbBill, setMbBill] = useState(MBT_BILLS.some(b => b[0] === saved.mbBill) ? saved.mbBill : 'all');
+  const [mbOrder, setMbOrder] = useState(() => mbtCleanOrder(saved.mbOrder));
   const [sort, setSort] = useState(saved.sort === 'name' ? 'name' : 'count');
   const [scope, setScope] = useState(() => (PAGES.some(p => p.id === activePage) ? activePage : 'shows'));
   const [days, setDays] = useState(() => [0, 7, 30, 90].includes(saved.days) ? saved.days : 0);
@@ -5074,8 +5185,8 @@ function BrowseModal({ events, follows, prefs, activePage, headerRegion, onSetFo
   const [q, setQ] = useState('');
   const [limit, setLimit] = useState(BROWSE_PAGE);
   const listRef = useRef(null);
-  useEffect(() => { lsSet(BROWSE_KEY, { kind, sort, days }); }, [kind, sort, days]);
-  useEffect(() => { setLimit(BROWSE_PAGE); if (listRef.current) listRef.current.scrollTop = 0; }, [kind, sort, scope, days, genre, status, regions, q]);
+  useEffect(() => { lsSet(BROWSE_KEY, { kind, sort, days, mbGroup, mbBill, mbOrder }); }, [kind, sort, days, mbGroup, mbBill, mbOrder]);
+  useEffect(() => { setLimit(BROWSE_PAGE); if (listRef.current) listRef.current.scrollTop = 0; }, [kind, sort, scope, days, genre, status, regions, q, mbGroup, mbBill, mbOrder]);
   const coveredRef = useRef(covered); coveredRef.current = covered;
   useEffect(() => {
     const h = e => { if (e.key === 'Escape' && !coveredRef.current) onClose(); };
@@ -5084,13 +5195,18 @@ function BrowseModal({ events, follows, prefs, activePage, headerRegion, onSetFo
   }, []);
 
   const today = todayStr();
-  const rows = useMemo(() => directoryRows(events, kind, {
+  const showOpts = {
     today, to: directoryEndDate(today, days), regions, genre,
     genreOf: e => resolveGenre(e.g), isPast: hasEnded,
     pageOk: scope === 'events' ? null : e => eventOnPage(e, scope, !!(prefs && prefs.showDJ), OTHER_ET_TYPES),
-    follows,
-  }), [events, kind, days, regions, genre, scope, follows, today, prefs && prefs.showDJ]);
-  const shown = useMemo(() => sortDirectory(filterDirectory(rows, status, q), sort), [rows, status, q, sort]);
+  };
+  const rows = useMemo(() => (mb ? [] : directoryRows(events, kind, { ...showOpts, follows })),
+    [events, kind, days, regions, genre, scope, follows, today, prefs && prefs.showDJ]);
+  const mbRows = useMemo(() => (mb ? mbtRows(events, { ...showOpts, links: artistLinks, fixes: linkFixes, bill: mbBill }) : []),
+    [events, mb, days, regions, genre, scope, today, prefs && prefs.showDJ, artistLinks, linkFixes, mbBill]);
+  const mbCounts = useMemo(() => mbRows.reduce((c, r) => { c[r.group] = (c[r.group] || 0) + 1; return c; }, {}), [mbRows]);
+  const shown = useMemo(() => (mb ? mbtSort(mbtFilter(mbRows, mbGroup, q), mbOrder) : sortDirectory(filterDirectory(rows, status, q), sort)),
+    [mb, mbRows, mbGroup, mbOrder, rows, status, q, sort]);
   const regionIds = Object.keys(REGIONS);
   const mode = prefs && prefs.mutedMode === 'hide' ? 'hidden' : 'greyed out';
   const noun = kind === 'v' ? ['venue', 'venues'] : ['artist', 'artists'];
@@ -5101,7 +5217,18 @@ function BrowseModal({ events, follows, prefs, activePage, headerRegion, onSetFo
     border: `1px solid ${on ? color : 'var(--border)'}`, color: on ? 'var(--bg)' : 'var(--text3)', background: on ? color : 'transparent' });
   const short = d => { const [y, m, dd] = d.split('-').map(Number); return new Date(y, m - 1, dd).toLocaleDateString([], { month: 'short', day: 'numeric' }); };
   const toggleRegion = id => setRegions(rs => (rs.includes(id) ? rs.filter(x => x !== id) : rs.concat([id])));
-  const open = name => (kind === 'v' ? onVenueClick(name) : onArtistClick(name));
+  const open = name => (kind === 'v' ? onVenueClick(name) : onArtistClick(name, mb));
+  const mbRow = r => React.createElement("div", { key: r.key, className: 'browse-row', style: { display: 'flex', alignItems: 'center', gap: '8px', borderTop: '1px solid var(--border2)', padding: '6px 0' } },
+    React.createElement("span", { style: { width: '30px', flexShrink: 0, textAlign: 'right', fontSize: '13px', fontWeight: 700, color: 'var(--text2)' }, title: 'Upcoming shows' }, r.n),
+    React.createElement("div", { style: { flex: 1, minWidth: 0, cursor: 'pointer' }, onClick: () => open(r.name), title: 'Open the artist page at Fix links' },
+      React.createElement("div", { style: { fontSize: '12px', color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, r.name),
+      React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+        ['next ' + short(r.next), r.size, r.venue].filter(Boolean).join(' · '))),
+    React.createElement("button", {
+      style: { ...S.actionBtn, flexShrink: 0, padding: '6px 8px', whiteSpace: 'nowrap' },
+      title: r.group === 'na' ? 'Put it back in the list' : 'A tour, party or other name that isn\u2019t an artist: leave it out of this list',
+      onClick: () => onSetLinkFix(r.name, { na: r.group !== 'na' })
+    }, r.group === 'na' ? 'undo' : 'not an act'));
 
   const row = r => {
     const muted = r.eff === 'm', followed = r.eff === 'f';
@@ -5132,8 +5259,9 @@ function BrowseModal({ events, follows, prefs, activePage, headerRegion, onSetFo
         React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
           React.createElement("div", { style: S.sectionToggle },
             React.createElement("button", { style: S.sectionBtn(kind === 'a'), onClick: () => setKind('a') }, 'ARTISTS'),
-            React.createElement("button", { style: { ...S.sectionBtn(kind === 'v'), borderRight: 'none' }, onClick: () => setKind('v') }, 'VENUES')),
-          React.createElement("div", { style: S.sectionToggle },
+            React.createElement("button", { style: { ...S.sectionBtn(kind === 'v'), ...(isOwner ? {} : { borderRight: 'none' }) }, onClick: () => setKind('v') }, 'VENUES'),
+            isOwner && React.createElement("button", { style: { ...S.sectionBtn(mb), borderRight: 'none' }, onClick: () => setKind('mb'), title: 'Artists missing from MusicBrainz (only you see this)' }, 'MUSICBRAINZ')),
+          !mb && React.createElement("div", { style: S.sectionToggle },
             React.createElement("button", { style: S.sectionBtn(sort === 'count'), onClick: () => setSort('count') }, 'MOST SHOWS'),
             React.createElement("button", { style: { ...S.sectionBtn(sort === 'name'), borderRight: 'none' }, onClick: () => setSort('name') }, 'A–Z')),
           React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose, 'aria-label': 'Close' }, "×")),
@@ -5149,17 +5277,36 @@ function BrowseModal({ events, follows, prefs, activePage, headerRegion, onSetFo
           React.createElement("select", { style: sel, value: genre, onChange: e => setGenre(e.target.value), 'aria-label': 'Genre' },
             React.createElement("option", { value: '' }, 'Any genre'),
             GENRE_KEYS.map(g => React.createElement("option", { key: g, value: g }, (GENRES[g] && GENRES[g].label) || g))),
-          React.createElement("select", { style: sel, value: status, onChange: e => setStatus(e.target.value), 'aria-label': 'Following status' },
+          mb ? React.createElement("select", { style: sel, value: mbBill, onChange: e => setMbBill(e.target.value), 'aria-label': 'Which bills' },
+            MBT_BILLS.map(([v, l]) => React.createElement("option", { key: v, value: v }, l)))
+          : React.createElement("select", { style: sel, value: status, onChange: e => setStatus(e.target.value), 'aria-label': 'Following status' },
             [['all', 'Everyone'], ['none', 'Not set'], ['f', 'Following'], ['m', 'Not following']].map(([v, l]) => React.createElement("option", { key: v, value: v }, l)))),
         React.createElement("div", { style: { display: 'flex', gap: '5px', marginTop: '8px', overflowX: 'auto', paddingBottom: '2px', scrollbarWidth: 'none' } },
           React.createElement("button", { style: chip(!regions.length), onClick: () => setRegions([]) }, 'All Bay'),
           regionIds.map(id => React.createElement("button", { key: id, style: chip(regions.includes(id)), onClick: () => toggleRegion(id) }, fmtRegion(id)))),
-        React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', margin: '8px 0 2px', lineHeight: 1.5 } },
+        mb && React.createElement("div", { style: { display: 'flex', gap: '5px', marginTop: '8px', overflowX: 'auto', paddingBottom: '2px', scrollbarWidth: 'none' }, role: 'group', 'aria-label': 'Group' },
+          MBT_GROUPS.filter(([g]) => mbCounts[g] || g === mbGroup).map(([g, l]) => React.createElement("button", {
+            key: g, style: { ...chip(g === mbGroup), flexShrink: 0 }, 'aria-pressed': g === mbGroup, onClick: () => setMbGroup(g)
+          }, `${l} ${(mbCounts[g] || 0).toLocaleString()}`))),
+        mb && React.createElement("div", { style: { display: 'flex', gap: '5px', marginTop: '8px', alignItems: 'center' }, role: 'group', 'aria-label': 'Sort order' },
+          React.createElement("span", { style: { fontSize: '10px', color: 'var(--text3)' } }, 'Sort'),
+          mbOrder.map((k, i) => React.createElement("button", {
+            key: k, style: chip(i === 0), title: i ? 'Sort by this first' : 'Sorted by this first', onClick: () => setMbOrder(o => mbtSortFirst(o, k))
+          }, `${i + 1} ${MBT_SORTS.find(s => s[0] === k)[1]}`))),
+        mb ? React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', margin: '8px 0 2px', lineHeight: 1.5 } },
+          `${shown.length.toLocaleString()} ${shown.length === 1 ? 'act' : 'acts'}. `,
+          { ready: 'No MusicBrainz artist found, but there is a streaming link to work from.',
+            confirm: 'MusicBrainz has this name, but nothing shows it is the same act.',
+            little: 'No MusicBrainz artist and no streaming link found.',
+            pending: 'Waiting for a MusicBrainz lookup. Adding one now could make a duplicate.',
+            na: 'Left out of the other groups.' }[mbGroup],
+          ' Tap a name for its page.')
+        : React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', margin: '8px 0 2px', lineHeight: 1.5 } },
           `${shown.length.toLocaleString()} ${shown.length === 1 ? noun[0] : noun[1]} with upcoming shows. `,
           `♡ follow, ⊘ not following (their shows are ${mode}; change under ♥ Following). Tap a name for its page.`)),
       React.createElement("div", { ref: listRef, style: { flex: 1, overflowY: 'auto', WebkitOverflowScrolling: 'touch', paddingBottom: 'calc(16px + var(--safe-bottom))' } },
-        shown.slice(0, limit).map(row),
-        !shown.length && React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)', padding: '16px 0' } }, `No ${noun[1]} match these filters.`),
+        shown.slice(0, limit).map(mb ? mbRow : row),
+        !shown.length && React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)', padding: '16px 0' } }, `No ${mb ? 'acts' : noun[1]} match these filters.`),
         shown.length > limit && React.createElement("button", {
           style: { ...S.actionBtn, display: 'block', margin: '10px auto', padding: '6px 14px' },
           onClick: () => setLimit(l => l + BROWSE_PAGE)
@@ -5881,7 +6028,7 @@ function GenreFixEditor({ name, fix, auto, mbid, mbInfo, maybe, onSet }) {
   );
 }
 
-function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSetLinkFix, onListen, streamer, onSetStreamer, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, fmOf, onArtistClick, onVenueClick, onBack, onClose }) {
+function ArtistPanel({ startFix, artistName, events, artistLinks, isOwner, linkFixes, onSetLinkFix, onListen, streamer, onSetStreamer, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, fmOf, onArtistClick, onVenueClick, onBack, onClose }) {
   const artistEvents = events.filter(e =>
     artistArray(e.a).some(a => a.toLowerCase() === artistName.toLowerCase())
   ).sort((a, b) => a.d < b.d ? -1 : 1);
@@ -5896,7 +6043,7 @@ function ArtistPanel({ artistName, events, artistLinks, isOwner, linkFixes, onSe
   const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
   const [spotifyApp, setSpotifyApp] = useState(() => lsGet(SPOTIFY_APP_KEY, false) === true);
   const toggleSpotifyApp = () => { const v = !spotifyApp; setSpotifyApp(v); lsSet(SPOTIFY_APP_KEY, v); };
-  const [fixOpen, setFixOpen] = useState(false);
+  const [fixOpen, setFixOpen] = useState(!!startFix);   // v19.106: opened from the MusicBrainz list
   const [genreOpen, setGenreOpen] = useState(false);
   const linkFix = (linkFixes || {})[linkFixKey(artistName)] || null;
   // What MusicBrainz has: undefined = checking (or no MBID), null = check
@@ -8289,7 +8436,7 @@ function App() {
         if (nonEmpty.et) nonEmpty.etSet = true;
         // v19.81: the edit's own genre isn't the venue's default; a new venue has its own.
         if (nonEmpty.g) delete out.gv;
-        if (nonEmpty.v && nonEmpty.v !== e.v) delete out.vg;
+        if (nonEmpty.v && nonEmpty.v !== e.v) { delete out.vg; delete out.vs; }
         out = { ...out, ...nonEmpty, _edited: true, _editPending: isPending(ed.submittedAt, builtAt) };
       }
       if (out._cancelPending && builtAt && !isPending(null, builtAt)) out._cancelPending = false;
@@ -9045,7 +9192,8 @@ function App() {
     showBrowse && React.createElement(BrowseModal, {
       events: allEvents, follows, prefs, activePage, headerRegion, onSetFollow: changeFollow,
       covered: anyPanelOpen,
-      onArtistClick: name => { setPanelHistory([]); setVenuePanel(null); setArtistPanel({ name }); },
+      isOwner: !!(driveUser && lsGet(ADMIN_KEY, false)), artistLinks: shownArtistLinks, linkFixes, onSetLinkFix: changeLinkFix,
+      onArtistClick: (name, fix) => { setPanelHistory([]); setVenuePanel(null); setArtistPanel({ name, fix: !!fix }); },
       onVenueClick: name => { setPanelHistory([]); setArtistPanel(null); setVenuePanel(name); },
       onClose: () => setShowBrowse(false),
     }),
@@ -9057,7 +9205,7 @@ function App() {
     }),
     artistPanel && React.createElement(ArtistPanel, {
       key: artistPanel.name,   // one artist page can open another: start it fresh, at the top
-      artistName: artistPanel.name, events: allEvents, artistLinks: shownArtistLinks,
+      artistName: artistPanel.name, startFix: !!artistPanel.fix, events: allEvents, artistLinks: shownArtistLinks,
       isOwner: !!(driveUser && lsGet(ADMIN_KEY, false)), linkFixes, onSetLinkFix: changeLinkFix,
       onListen: noteListen, streamer: prefs.streamer || DEFAULT_STREAMER, onSetStreamer: k => savePrefs({ ...prefs, streamer: k }),
       tags, tickets, tagIndex, follows, onSetFollow: changeFollow,

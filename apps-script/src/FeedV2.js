@@ -24,7 +24,7 @@ var FEED_V2_DEFAULTS = {
   age: '', p: '', pr: '', t_show: '', te: '', n: [], sg: [],
   dj: false, rec: false, community: false, maps_url: ''
 };
-var FEED_V2_VENUE_FIELDS = ['addr', 'city', 'state', 'lat', 'lng', 'geo', 'website', 'maps_url', 'c', 'r', 'vg'];
+var FEED_V2_VENUE_FIELDS = ['addr', 'city', 'state', 'lat', 'lng', 'geo', 'website', 'maps_url', 'c', 'r', 'vg', 'vs'];
 var FEED_V2_LK_ORDER = ['ticket', 'resale', 'venue', 'promoter'];
 
 // Platforms ArtistPanel shows (index.html `mbLinks`). Add a key here when the
@@ -149,6 +149,8 @@ function buildArtistLinksV2_(artistLinks, builtAt) {
     if (Array.isArray(src.gs)) { o.gs = src.gs.map(String); any = true; }
     // v2.57: an unconfirmed MusicBrainz match's id (not a link).
     if (src.mw) { o.mw = String(src.mw); any = true; }
+    // v2.94: waiting for a (new) MusicBrainz lookup.
+    if (src.np) { o.np = 1; any = true; }
     if (any) out[artist] = o;
   });
   return { _meta: { built_at: builtAt, format: 2 }, prefixes: ARTIST_LINK_PREFIXES, artistLinks: out };

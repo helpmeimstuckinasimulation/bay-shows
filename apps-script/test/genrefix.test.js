@@ -186,7 +186,7 @@ test('build: artistLinks carry the genre and subgenres; a genre alone does not c
   });
   const map = plain(s.buildArtistLinksMap(cache, [{ a: ['Stiff', 'Plain Act'] }], overrides, null));
   assert.deepEqual(map.stiff, { mw: '00000001-0000-0000-0000-000000000000', g: 'Electronic', gs: ['Techno'] });
-  assert.deepEqual(map['plain act'], { g: 'Metal' });
+  assert.deepEqual(map['plain act'], { g: 'Metal', np: 1 }, 'v2.94: not looked up yet');
   const v2 = plain(s.buildArtistLinksV2_(map, 't'));
   assert.deepEqual(v2.artistLinks.stiff.gs, ['Techno'], 'gs survives the v2 links part');
   assert.equal(v2.artistLinks['plain act'].gs, undefined);
