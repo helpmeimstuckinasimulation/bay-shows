@@ -29,7 +29,7 @@ var FEED_V2_LK_ORDER = ['ticket', 'resale', 'venue', 'promoter'];
 
 // Platforms ArtistPanel shows (index.html `mbLinks`). Add a key here when the
 // panel gains one; the others (facebook, twitter, allmusic, ...) aren't sent.
-// v2.97: the second and third lines (+13 KB gzip on 165, 2026-12-27 cache).
+// v2.98: the second and third lines (+13 KB gzip on 165, 2026-12-27 cache).
 var ARTIST_LINK_KEYS = ['spotify', 'bandcamp', 'homepage', 'apple_music', 'youtube',
   'soundcloud', 'instagram', 'discogs', 'musicbrainz', 'lastfm',
   'youtube_music', 'tidal', 'amazon_music', 'deezer', 'qobuz', 'pandora',

@@ -835,8 +835,8 @@ function parseOverrideLinks_(raw) {
   return { links: out, clear: false };
 }
 
-// v2.97: a link filed under Website (or YouTube) that belongs to one of the kinds
-// added in v2.97 moves there: records the app saved before v19.109, the sheet's
+// v2.98: a link filed under Website (or YouTube) that belongs to one of the kinds
+// added in v2.98 moves there: records the app saved before v19.109, the sheet's
 // column D, a Linktree that MusicBrainz lists as the official homepage, and the
 // YouTube Music links in cache entries from before. Changes and returns `links`.
 // LINK_PAGE_HOSTS_ = the app's LINK_PAGE_HOSTS (linkfix.test.js compares them).
@@ -1091,6 +1091,50 @@ function lastfmRecheck_(e) {
 var MB_MISS_RULES = 1;
 function mbStaleMiss_(e) {
   return !!(e && !e.manual && !e.pin && !mbIdFromEntry_(e) && e.ts && !(e.mr >= MB_MISS_RULES));
+}
+
+// v2.97: the cache is keyed by the listed spelling, so "Lemon Twigs" started from
+// nothing while "The Lemon Twigs" was already matched. A miss from before the
+// current rules (or, in the backfill, an act not looked up yet) takes over that
+// match when the matched artist's real name is the listed one, give or take a
+// missing "The", "&"/"and", apostrophes, hyphens and accents. Other differences
+// are often someone else: "The Dare" is not Dare, "Mutt" is not M.U.T.T. The real
+// name is MusicBrainz's, or Last.fm's for matches saved before names were; the
+// same Spotify artist on both also counts. The copy keeps the source's date and
+// version, so the usual rechecks still apply.
+function mbStrictName_(name) {
+  return artistCacheKey(name || '').replace(/&/g, ' and ').replace(/[‘’'`]/g, '').replace(/[-\s]+/g, ' ').trim();
+}
+function mbRealName_(e) {
+  if (e.mbName) return e.mbName;
+  var m = String((e.links && e.links.lastfm) || '').match(/last\.fm\/music\/([^\/?#]+)/i);
+  try { return m ? decodeURIComponent(m[1].replace(/\+/g, ' ')) : ''; } catch (err) { return ''; }
+}
+function mbReuseMatches_(mbCache, keys) {
+  var donors = {}, n = 0;
+  Object.keys(mbCache).forEach(function(k) {
+    var e = mbCache[k];
+    if (!e || e.manual || !mbIdFromEntry_(e) || weakLookupLinks_(e)) return;
+    var mk = artistMatchKey_(k);
+    (donors[mk] = donors[mk] || []).push(e);
+  });
+  keys.forEach(function(k) {
+    var old = mbCache[k];
+    if (old ? !mbStaleMiss_(old) : looksLikeEventTitle_(k)) return;
+    var want = mbStrictName_(k), sp = old && old.links && old.links.spotify;
+    var ok = (donors[artistMatchKey_(k)] || []).filter(function(d) {
+      var real = mbStrictName_(mbRealName_(d));
+      return (real && (real === want || real === 'the ' + want)) || (sp && d.links && d.links.spotify === sp);
+    });
+    var ids = {};
+    ok.forEach(function(d) { ids[mbIdFromEntry_(d)] = 1; });
+    if (Object.keys(ids).length !== 1) return;
+    var e = JSON.parse(JSON.stringify(ok[0]));
+    delete e.pin; delete e.manual;
+    if (old && old.spAt && !e.spAt) e.spAt = old.spAt;
+    mbCache[k] = e; n++;
+  });
+  return n;
 }
 
 // v2.94: Spotify and Apple Music links on an entry without a MusicBrainz artist

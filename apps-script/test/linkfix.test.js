@@ -402,7 +402,7 @@ test('streaming services and link pages are their own kinds (v19.109)', () => {
   for (const k of [...Object.keys(L.LINK_SERVICES), 'linkpage']) assert.ok(L.LINKFIX_KINDS.includes(k) && L.LINKFIX_LABELS[k], k);
 });
 
-test('links saved as Website before move to their own kind, in the app and the build (v19.109 / v2.97)', () => {
+test('links saved as Website before move to their own kind, in the app and the build (v19.109 / v2.98)', () => {
   const { refileArtistLinks_, LINK_PAGE_HOSTS_, ARTIST_FIX_KINDS_, ARTIST_LINK_KEYS, mbLinkKeyFromUrl, buildArtistLinksMap } = loadScript();
   assert.deepEqual(plain(LINK_PAGE_HOSTS_), plain(L.LINK_PAGE_HOSTS));
   for (const k of L.LINKFIX_KINDS) assert.ok(ARTIST_FIX_KINDS_[k] === 1 && plain(ARTIST_LINK_KEYS).includes(k), k);

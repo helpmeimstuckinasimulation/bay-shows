@@ -1,11 +1,16 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
- * CHANGES IN v2.97 (more streaming services):
+ * CHANGES IN v2.98 (more streaming services):
  *   - artistLinks carry TIDAL, Deezer, Amazon Music, YouTube Music, Qobuz, Pandora,
  *     iHeart, Audiomack, Mixcloud and link pages (Linktree, DistroKid: `linkpage`).
  *     The first three were already in the cache but not sent. Ones filed under
  *     homepage or youtube move to their own key (refileArtistLinks_).
+ *
+ * CHANGES IN v2.97 (matches saved under another spelling):
+ *   - An old miss takes over the match saved for the same act's other spelling
+ *     (mbReuseMatches_): "Lemon Twigs" from "The Lemon Twigs". In the build for
+ *     old misses, in the backfill for new acts too.
  *
  * CHANGES IN v2.96 (act names in caps, NameCase.js):
  *   - Names a source types in caps are shown in heading case, and small words
@@ -615,7 +620,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.97';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.98';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1673,6 +1678,9 @@ function buildBayShowsRun_() {
   // 3. Load metadata, caches, registries
   const meta           = loadMeta();
   const mbCache        = loadMbCache();    // READ-ONLY in v2.22
+  // v2.97: before the app's link fixes, so "wrong artist" still wins.
+  try { Logger.log('Matches reused from another spelling: ' + mbReuseMatches_(mbCache, Object.keys(mbCache))); }
+  catch (e) { Logger.log('mbReuseMatches_ failed: ' + e); }
   const venueRegistry  = loadVenueRegistry();
   const recurringStore = loadRecurring();
   const overrides      = loadOverrides();
@@ -2607,6 +2615,8 @@ function backfillMusicBrainzRun_() {
     if (pin.pinned || pin.cleared || pin.unpinned || pin.pending)
       Logger.log('backfillMusicBrainz: app MB fixes: ' + pin.pinned + ' pinned, ' + pin.cleared + ' cleared, ' + pin.unpinned + ' unpinned, ' + pin.pending + ' pending');
   } catch (pe) { Logger.log('backfillMusicBrainz: app MB fixes failed: ' + pe); }
+
+  Logger.log('backfillMusicBrainz: ' + mbReuseMatches_(mbCache, Object.keys(allArtists)) + ' matches reused from another spelling');
 
   // v2.67: similar artists for the app's suggestions, first because the lookups
   // below usually use up the run. At most SIMILAR_RUN_MS of it (Similar.js).
