@@ -694,3 +694,33 @@ test('v2.95: a shared search with more results than one page decides nothing', (
   assert.deepEqual(Object.keys(s.mbSearchCache_), []);
   assert.equal(s.mbBatchable_('Porter'), false);
 });
+
+test('v2.97: a miss reuses the match saved under another spelling, never a lookalike', () => {
+  const s = setup();
+  const hit = (n, name, x) => ({ tags: [{ name: 'rock', count: 3 }], links: { musicbrainz: 'https://musicbrainz.org/artist/' + MBID(n) }, ts: '2026-10-22', mbid: MBID(n), mbName: name, ...x });
+  const miss = (x) => ({ tags: [], links: {}, ts: '2026-12-05', v: 4, ...x });
+  const lastfm = hit(70, undefined, { mbid: undefined, links: { musicbrainz: 'https://musicbrainz.org/artist/' + MBID(70), lastfm: 'https://www.last.fm/music/The+Lemon+Twigs' } });
+  const cache = {
+    'the lemon twigs': lastfm, 'lemon twigs': miss({ spAt: '2026-12-11' }),
+    "murphy's law": hit(71, 'Murphy’s Law', { pin: MBID(71) }), 'murphys law': miss(),
+    flatliners: hit(72, 'The Flatliners'), 'the flatliners': miss(),
+    dare: hit(73, 'Dare'), 'the dare': miss(),
+    'm.u.t.t.': hit(74, 'M.U.T.T.'), mutt: miss(),
+    'the struts': hit(75, 'The Struts'), struts: miss({ mr: 1 }),
+    'the damned': hit(76, 'The Damned'), damned: miss({ pin: 'none' }),
+    'the hip abduction': hit(77, '', { links: { musicbrainz: 'm', spotify: SP('hip') } }), 'hip abduction': miss({ links: { spotify: SP('hip') } }),
+  };
+  assert.equal(s.mbReuseMatches_(cache, [...Object.keys(cache), 'struts!', 'the struts: live', 'jaws']), 4);
+  assert.equal(s.mbIdFromEntry_(cache['lemon twigs']), MBID(70));
+  assert.equal(cache['lemon twigs'].spAt, '2026-12-11');
+  assert.notEqual(cache['lemon twigs'], lastfm, 'a copy');
+  assert.equal(cache['murphys law'].mbid, MBID(71));
+  assert.equal(cache['murphys law'].pin, undefined);
+  assert.equal(cache['the flatliners'].mbid, MBID(72));
+  assert.equal(cache['hip abduction'].mbid, MBID(77));
+  for (const k of ['the dare', 'mutt', 'struts', 'damned']) assert.equal(cache[k].mbid, undefined, k);
+  assert.equal(cache['struts!'], undefined);
+  // An act with no entry yet (the backfill passes the listed names).
+  assert.equal(s.mbReuseMatches_(cache, ['the murphy’s law', 'lemon-twigs']), 1);
+  assert.equal(s.mbIdFromEntry_(cache['lemon-twigs']), MBID(70));
+});
