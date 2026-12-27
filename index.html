@@ -168,7 +168,11 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.104
+// BAY SHOWS PWA  v19.105
+//
+// Changes vs v19.104 (Darin): in Fix links, a service's "Find on" button goes away
+//   once a link for it is saved there, and comes back if that link is removed.
+//   Looked-up links don't hide it, since they may need correcting.
 //
 // Changes vs v19.103 (Darin): correcting an artist's MusicBrainz link also drops
 //   the links that came with the wrong MusicBrainz artist right away, so they are
@@ -760,7 +764,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.104';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.105';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -5774,11 +5778,11 @@ function LinkFixEditor({ onListen, name, links, fix, onSet, appleMatch, appleChe
     ),
     err && React.createElement("div", { style: { color: ink('#ff6b6b'), marginBottom: '6px' } }, err),
     React.createElement("div", { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '6px' } },
-      React.createElement("a", { href: `https://open.spotify.com/search/${q}`, target: '_blank', rel: 'noopener', style: small, onClick: () => onListen('spotify') }, "Find on Spotify \u2197"),
-      React.createElement("a", { href: `https://www.google.com/search?q=site%3Amusic.apple.com%2Fus%2Fartist+${q}`, target: '_blank', rel: 'noopener', style: small, onClick: () => onListen('apple_music') }, "Find on Apple Music \u2197"),
-      React.createElement("a", { href: `https://bandcamp.com/search?q=${q}&item_type=b`, target: '_blank', rel: 'noopener', style: small, onClick: () => onListen('bandcamp') }, "Find on Bandcamp \u2197"),
-      React.createElement("a", { href: `https://www.google.com/search?q=site%3Ainstagram.com+${q}`, target: '_blank', rel: 'noopener', style: small }, "Find on Instagram \u2197"),
-      React.createElement("a", { href: `https://musicbrainz.org/search?query=${q}&type=artist&method=indexed`, target: '_blank', rel: 'noopener', style: small }, "Find on MusicBrainz \u2197")
+      !own.spotify && React.createElement("a", { href: `https://open.spotify.com/search/${q}`, target: '_blank', rel: 'noopener', style: small, onClick: () => onListen('spotify') }, "Find on Spotify \u2197"),
+      !own.apple_music && React.createElement("a", { href: `https://www.google.com/search?q=site%3Amusic.apple.com%2Fus%2Fartist+${q}`, target: '_blank', rel: 'noopener', style: small, onClick: () => onListen('apple_music') }, "Find on Apple Music \u2197"),
+      !own.bandcamp && React.createElement("a", { href: `https://bandcamp.com/search?q=${q}&item_type=b`, target: '_blank', rel: 'noopener', style: small, onClick: () => onListen('bandcamp') }, "Find on Bandcamp \u2197"),
+      !own.instagram && React.createElement("a", { href: `https://www.google.com/search?q=site%3Ainstagram.com+${q}`, target: '_blank', rel: 'noopener', style: small }, "Find on Instagram \u2197"),
+      !own.musicbrainz && React.createElement("a", { href: `https://musicbrainz.org/search?query=${q}&type=artist&method=indexed`, target: '_blank', rel: 'noopener', style: small }, "Find on MusicBrainz \u2197")
     ),
     // v19.103: the page's own Apple Music lookup (APPLEFIND), saved only on a tap.
     appleChecking && React.createElement("div", { style: { color: 'var(--text3)', fontSize: '10px', marginBottom: '6px' } }, "Checking Apple Music\u2026"),

@@ -245,6 +245,10 @@ test('the artist page offers Fix links to the owner only, and syncs them as kind
   // v19.100
   assert.ok(html.includes("href: `https://www.google.com/search?q=site%3Amusic.apple.com%2Fus%2Fartist+${q}`"));
   assert.ok(html.includes("href: `https://www.google.com/search?q=site%3Ainstagram.com+${q}`"));
+  // v19.105: each finder hides once that service's link is saved in Fix links.
+  for (const [k, l] of [['spotify', 'Spotify'], ['apple_music', 'Apple Music'], ['bandcamp', 'Bandcamp'], ['instagram', 'Instagram'], ['musicbrainz', 'MusicBrainz']]) {
+    assert.match(html, new RegExp(`!own\\.${k} && React\\.createElement\\("a", .*"Find on ${l} `), l);
+  }
   // v19.44: iOS zooms into inputs/selects under 16px.
   for (const m of html.matchAll(/createElement\("(?:input|select|textarea)",\s*\{[^]*?style:\s*\{([^}]*)\}/g)) {
     const fs = /fontSize:\s*'(\d+)px'/.exec(m[1]);
