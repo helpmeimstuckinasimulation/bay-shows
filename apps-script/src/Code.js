@@ -1,6 +1,15 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.94 (for the app's list of artists missing from MusicBrainz):
+ *   - Misses last looked up on or before 2026-12-08 get one new lookup, after new
+ *     artists (mbStaleMiss_): before v2.50 a busy MusicBrainz (503) was saved as
+ *     "no match". Niall Horan and Simple Minds were stuck that way.
+ *   - A lookup that finds no MusicBrainz artist keeps the Spotify / Apple Music link
+ *     an earlier name search found (mbKeepNameSearchLinks_). It used to drop them.
+ *   - artistLinks `np`: the act still waits for a (new) lookup.
+ *   - Registry column N "Size" (S, M, L, XL) -> feed `vs` on the venue's shows.
+ *
  * CHANGES IN v2.93 (links left over from a wrong MusicBrainz match):
  *   - A MusicBrainz link or "wrong artist" set in Fix links takes the old match's
  *     links and tags out of the very next build, not only after a backfill has
@@ -582,7 +591,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.93';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.94';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1319,8 +1328,9 @@ function loadVenueRegistry() {
     var loc={address:String(row[5]||'').trim(),city:String(row[6]||'').trim(),state:String(row[7]||'').trim(),zip:String(row[8]||'').trim(),lat:row[9]?parseFloat(row[9]):null,lng:row[10]?parseFloat(row[10]):null};
     var website=String(row[11]||'').trim();
     var display=String(row[12]||'').trim();  // v2.44: column M "Display Name" (VenueNames.js)
-    registry[name.toLowerCase()]={genre:genre,regionOverride:region||null,location:(loc.address||loc.city||loc.lat)?loc:null,website:website||null,display:display||null};
+    registry[name.toLowerCase()]={genre:genre,regionOverride:region||null,location:(loc.address||loc.city||loc.lat)?loc:null,website:website||null,display:display||null,size:venueSize_(row[13])};  // v2.94: column N "Size"
   }
+  fillVenueSizes_(registry);
   Logger.log('Loaded '+Object.keys(registry).length+' venues from registry sheet');
   return registry;
 }
@@ -1342,6 +1352,7 @@ function lookupVenueMeta(venue, venueRegistry) {
     if (entry.location.lng)     out.lng     = entry.location.lng;
   }
   if (entry.website)        out.website = entry.website;
+  if (entry.size)           out.vs      = entry.size;   // v2.94
   if (entry.regionOverride) out.region  = entry.regionOverride;  // ← THIS WAS MISSING
   return out;
 }
@@ -1503,7 +1514,7 @@ function applyUserChanges(appEvents, edits, cancels) {
     if (edits[id]) {
       var f = edits[id].fields;
       if (f.d)   ev.d      = f.d;
-      if (f.v && f.v !== ev.v) { ev.v = f.v; delete ev.vg; }   // the old venue's default
+      if (f.v && f.v !== ev.v) { ev.v = f.v; delete ev.vg; delete ev.vs; }   // the old venue's default and size
       if (f.a)   ev.a      = f.a.split(/\s*,\s*/).map(function(s) { return s.trim(); }).filter(Boolean);
       if (f.t)   ev.t      = f.t;
       if (f.tStart) ev.t_show = f.tStart;
@@ -2404,7 +2415,9 @@ function buildArtistLinksMap(mbCache,events,overrides,taxonomy){
     var hasLinks=Object.keys(links).length>0;
     if(weak){weakCount++;var mw=mbIdFromUrl_(entry.links.musicbrainz);if(mw)links.mw=mw;}
     var g=artistOwnGenre_(activeKeys[key],mbCache,overrides,taxonomy||SG2G);
-    if(!hasLinks&&!g&&!links.mw)return;
+    // v2.94: not looked up yet, or an old miss still to be retried.
+    if(!links.musicbrainz&&!links.mw&&!(ov&&ov.clearLinks)&&(!mbCache[key]||mbStaleMiss_(entry))&&!looksLikeEventTitle_(activeKeys[key]))links.np=1;
+    if(!hasLinks&&!g&&!links.mw&&!links.np)return;
     if(hasLinks)withLinks++;
     if(g)links.g=g;
     if(ov&&ov.genre&&ov.genre===g&&ov.subs&&ov.subs.length)links.gs=ov.subs.slice();
@@ -2578,8 +2591,10 @@ function backfillMusicBrainzRun_() {
   const isTitle = {};
   Object.keys(allArtists).forEach(function(k) { if (looksLikeEventTitle_(allArtists[k])) isTitle[k] = true; });
   const todo = Object.keys(allArtists).filter(function(k) {
-    return !isTitle[k] && (mbNeedsLookup(mbCache[k], retryDate, refreshDate) || lastfmRecheck_(mbCache[k]));
+    return !isTitle[k] && (mbNeedsLookup(mbCache[k], retryDate, refreshDate) || lastfmRecheck_(mbCache[k]) || mbStaleMiss_(mbCache[k]));
   });
+  // v2.94: new artists first; old misses only use the time that is left.
+  todo.sort(function(a, b) { return (mbStaleMiss_(mbCache[a]) ? 1 : 0) - (mbStaleMiss_(mbCache[b]) ? 1 : 0); });
   const relink = Object.keys(allArtists).filter(function(k) {
     return !isTitle[k] && todo.indexOf(k) === -1 && mbNeedsRelink_(mbCache[k]);
   });
@@ -2635,9 +2650,10 @@ function backfillMusicBrainzRun_() {
   for (var i = 0; i < todo.length && !timeUp() && !mbTooBusy_(); i++) {
     var key = todo[i], result = mbLookup(allArtists[key]);
     if (result && (result.transient || result.skip)) { if (result.transient) transient++; continue; }
-    var prevSp = mbCache[key] && mbCache[key].spAt;
+    var prevEntry = mbCache[key], prevSp = prevEntry && prevEntry.spAt;
     mbCache[key] = mbCacheEntryFromResult_(result, today);
     if (prevSp) mbCache[key].spAt = prevSp;
+    mbKeepNameSearchLinks_(prevEntry, mbCache[key]);
     if (result && result.tags && result.tags.length) { resolved++; if (result._src === 'lastfm') lfmHits++; }
     done++;
     if (done % 20 === 0) Logger.log('backfillMusicBrainz: ' + done + '/' + todo.length + ' (' + resolved + ' resolved, ' + lfmHits + ' via Last.fm)');

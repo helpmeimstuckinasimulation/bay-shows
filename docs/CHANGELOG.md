@@ -4,6 +4,8 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 26, 2026
 
+- **19.106** Behind the scenes: a list of upcoming artists that are missing from MusicBrainz, the open music encyclopedia this app gets many links and genres from, to help add them there.
+- **Listings** Some artists whose first lookup failed are being looked up again over the next few days, so more of them get links and genres. An artist looked up again no longer loses a Spotify link found earlier.
 - **19.105** Behind the scenes: when correcting an artist's links, the button that looks the artist up on a service goes away once you've added that service's link.
 - **19.104** Behind the scenes: when an artist was matched to someone else with the same name, correcting the match now removes the other artist's links right away.
 - **Listings** Artists whose match was corrected no longer keep the other artist's links or genre in the next update.

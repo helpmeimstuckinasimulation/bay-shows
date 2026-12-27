@@ -921,6 +921,28 @@ function lastfmRecheck_(e) {
   return t.length > 0 && t.every(function(x, i) { return x && x.count === 8 - i; });
 }
 
+// v2.94: a miss last looked up before v2.50 went live (late 2026-12-08), when a
+// busy MusicBrainz (503) was saved as "no match". Gets one new lookup, which
+// updates ts.
+var MB_STALE_MISS_BY = '2026-12-08';
+function mbStaleMiss_(e) {
+  return !!(e && !e.manual && !e.pin && !mbIdFromEntry_(e) && e.ts && e.ts <= MB_STALE_MISS_BY);
+}
+
+// v2.94: Spotify and Apple Music links on an entry without a MusicBrainz artist
+// came from a search by name, not from MusicBrainz, so a new lookup that brings
+// none of its own keeps them (spAt / amAt would hold off a new search for weeks).
+function mbKeepNameSearchLinks_(old, next) {
+  if (!old || !next || mbIdFromEntry_(old)) return;
+  ['spotify', 'apple_music'].forEach(function(k) {
+    var u = old.links && old.links[k];
+    if (!u || (next.links && next.links[k])) return;
+    next.links = next.links || {};
+    next.links[k] = u;
+  });
+  if (old.amAt && !next.amAt) next.amAt = old.amAt;
+}
+
 // v2.57: a lookup match that nothing confirms. The 2026-12-20 audit found ~91
 // artists whose only links were MusicBrainz / Discogs / Last.fm, with no tags
 // and no Spotify: mostly 19hz DJs given an unrelated same-name US act ("Stiff",

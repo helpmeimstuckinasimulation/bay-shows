@@ -94,6 +94,28 @@ function canonicalVenueName_(venue, registry) {
   return (hit && hit.entry && hit.entry.display) || null;
 }
 
+// v2.94: registry column N "Size", by capacity: S under 300, M 300 to 999,
+// L 1,000 to 4,999, XL 5,000 and up. Anything else is no size.
+function venueSize_(x) {
+  var s = String(x === undefined || x === null ? '' : x).trim().toUpperCase();
+  return /^(S|M|L|XL)$/.test(s) ? s : null;
+}
+
+// A size on any row of a venue counts for all its rows (same Display Name), so
+// spelling-variant rows needn't repeat it. A row's own size wins.
+function fillVenueSizes_(registry) {
+  var by = {};
+  Object.keys(registry).forEach(function(k) {
+    var e = registry[k];
+    if (e.display && e.size && !by[e.display]) by[e.display] = e.size;
+  });
+  Object.keys(registry).forEach(function(k) {
+    var e = registry[k];
+    if (!e.size && e.display && by[e.display]) e.size = by[e.display];
+  });
+  return registry;
+}
+
 function venueNamesOff_() {
   try { return PropertiesService.getScriptProperties().getProperty(VENUE_NAMES_OFF_PROP) === '1'; }
   catch (e) { return false; }

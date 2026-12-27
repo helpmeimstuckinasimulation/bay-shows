@@ -349,8 +349,8 @@ test('feed artist links carry override links and each artist\'s own genre', () =
   assert.equal(map.cursive.g, 'Punk/HC');
   assert.equal(map.cursive.musicbrainz, 'https://musicbrainz.org/artist/' + MBID(9));
   assert.deepEqual(map.big, { g: 'Punk/HC' });
-  assert.deepEqual(map.protoje, { spotify: 'https://open.spotify.com/artist/p', g: 'Reggae/Ska' });
-  assert.equal(map.nobody, undefined);
+  assert.deepEqual(map.protoje, { spotify: 'https://open.spotify.com/artist/p', g: 'Reggae/Ska', np: 1 });
+  assert.deepEqual(map.nobody, { np: 1 }, 'v2.94: not looked up yet');
   const v2 = plain(s.buildArtistLinksV2_(map, 't'));
   assert.equal(v2.artistLinks.cursive.g, 'Punk/HC');
   assert.equal(v2.artistLinks.protoje.spotify, 'p');
