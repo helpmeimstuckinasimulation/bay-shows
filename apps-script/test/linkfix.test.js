@@ -368,3 +368,9 @@ test('build: a failed MB call leaves the entry for the next run', () => {
   assert.equal(r.pending, 1);
   assert.equal(cache.x.pin, undefined);
 });
+
+test('a pasted MusicBrainz tab is trimmed to the artist (v19.107)', () => {
+  const url = 'https://musicbrainz.org/artist/' + MBID;
+  for (const tail of ['', '/', '/relationships', '/tags?x=1']) assert.deepEqual(plain(L.linkFixParse(url + tail)), { kind: 'musicbrainz', url });
+  assert.equal(L.linkFixParse('https://musicbrainz.org/release/' + MBID), null);
+});

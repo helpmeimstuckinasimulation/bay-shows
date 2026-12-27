@@ -210,3 +210,29 @@ test('after going to add links, looks again at 5 s and 20 s only while some are 
   await q.fire();
   assert.equal(q.reads, 2, 'nothing pending: no extra reads');
 });
+
+test('a MusicBrainz artist set by hand brings its links at once (v19.107)', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', '..', 'index.html'), 'utf8');
+  const ctx = { URLSearchParams, URL };
+  vm.createContext(ctx);
+  vm.runInContext(html.match(/\/\/ MBTAG_BEGIN[\s\S]*?\/\/ MBTAG_END/)[0] + '\n;globalThis.__p = { mbPulledLinks, mbPulledSave, mbPulledSaved, mbWithPulled, MB_PULLED_KEEP_MS };', ctx);
+  const p = ctx.__p, plain = o => JSON.parse(JSON.stringify(o));
+  const fix = { t: 1, l: { musicbrainz: 'https://musicbrainz.org/artist/' + ID, instagram: 'https://www.instagram.com/mine' } };
+  const rels = [
+    { url: 'https://a.bandcamp.com/', type: 'bandcamp' }, { url: 'https://b.bandcamp.com/', type: 'bandcamp' },
+    { url: 'http://a.com/', type: 'official homepage' }, { url: 'https://www.instagram.com/theirs', type: 'social network' },
+    { url: 'https://www.wikidata.org/wiki/Q1', type: 'wikidata' }, { url: 'javascript:alert(1)', type: 'official homepage' },
+  ];
+  const store = p.mbPulledSave({}, 'a', ID, rels, 1000);
+  const l = p.mbPulledSaved(store, 'a', fix, 2000);
+  assert.deepEqual(plain(l), { bandcamp: 'https://a.bandcamp.com/', homepage: 'http://a.com/', instagram: 'https://www.instagram.com/theirs' });
+  // Hand-set links win, then MusicBrainz's, then the feed's.
+  const shown = plain(p.mbWithPulled({ g: 'Punk/HC', bandcamp: 'https://old.bandcamp.com/', ...fix.l }, fix, l));
+  assert.deepEqual(shown, { g: 'Punk/HC', bandcamp: 'https://a.bandcamp.com/', homepage: 'http://a.com/', ...fix.l });
+  // Not for another MB artist, "wrong artist", no fix, or once it is old.
+  const other = { t: 1, l: { musicbrainz: 'https://musicbrainz.org/artist/' + ID.replace(/^./, c => c === '0' ? '1' : '0') } };
+  for (const f of [other, { ...fix, x: true }, null, { t: 1, l: {} }]) assert.equal(p.mbPulledSaved(store, 'a', f, 2000), null);
+  assert.equal(p.mbPulledSaved(store, 'a', fix, 1000 + p.MB_PULLED_KEEP_MS), null);
+  // MusicBrainz has none: remembered, so the page doesn't ask on every open.
+  assert.deepEqual(plain(p.mbPulledSaved(p.mbPulledSave({}, 'a', ID, [], 1000), 'a', fix, 2000)), {});
+});
