@@ -13,7 +13,7 @@ const m = html.match(/\/\/ GENREPICK_BEGIN[\s\S]*?\/\/ GENREPICK_END/);
 assert.ok(m, 'index.html is missing the GENREPICK block');
 const ctx = {};
 vm.createContext(ctx);
-vm.runInContext(m[0] + '\n;globalThis.__g = { genreOptions, genrePicksFromFix, genreFixFromPicks, toggleGenrePick, mbWantedGenres, mbMissingGenres, mbAutoVotes, searchGenres, genreEnterPick, genrePickLabel };', ctx);
+vm.runInContext(m[0] + '\n;globalThis.__g = { genreOptions, genrePicksFromFix, genreFixFromPicks, toggleGenrePick, mbWantedGenres, mbMissingGenres, mbAutoVotes, searchGenres, genreEnterPick, genrePickLabel, mbShownName };', ctx);
 const G = ctx.__g;
 const plain = o => JSON.parse(JSON.stringify(o));
 const O = G.genreOptions(['Punk/HC', 'Indie/Alt', 'Electronic'],
@@ -102,6 +102,23 @@ test('Enter picks only an obvious first result', () => {
   assert.equal(enter('hoeg'), true, 'the only match');
   assert.equal(enter('Punk'), true);
   assert.equal(enter('zzz'), false);
+});
+
+test('MusicBrainz "dixieland" is shown as trad jazz but saved and sent under its own name', () => {
+  const o = G.genreOptions(['Jazz/Soul'], { 'Jazz/Soul': ['Jazz'] }, { Jazz: ['cool jazz', 'dixieland', 'free jazz', 'jazz', 'vocal jazz'] }, {});
+  const labels = l => plain(l.map(G.genrePickLabel));
+  assert.deepEqual(labels(o.filter(p => p.sub)), ['jazz', 'cool jazz', 'free jazz', 'trad jazz', 'vocal jazz'], 'listed under the name shown');
+  for (const q of ['trad', 'trad jazz', 'traditional jazz', 'New Orleans', 'dixieland']) {
+    const found = G.searchGenres(q, o, 40);
+    assert.deepEqual(labels(found.slice(0, 1)), ['trad jazz'], q);
+    assert.equal(G.genreEnterPick(q, found), true, q);
+  }
+  assert.equal(G.searchGenres('jazz', o, 40).filter(p => p.mb).length, 5, 'listed once, not once per name');
+  const fix = G.genreFixFromPicks([o.find(p => p.mb === 'dixieland')]);
+  assert.deepEqual(plain(fix), { g: 'Jazz/Soul', s: ['Jazz'], m: ['dixieland'] });
+  assert.deepEqual(plain(G.mbWantedGenres(fix, o)), ['dixieland']);
+  assert.equal(G.mbShownName('punk'), 'punk');
+  assert.ok(html.includes("mbShownName(t) + '\\u201d'"), 'the MusicBrainz line uses the shown name');
 });
 
 test('wired up: one control, no Tag genres button', () => {
