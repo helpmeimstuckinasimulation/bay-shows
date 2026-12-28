@@ -168,7 +168,10 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.113
+// BAY SHOWS PWA  v19.114
+//
+// Changes vs v19.113 (Darin): starring a show no longer redraws the whole list
+//   (EventCard is memo()ed, CARDMEMO block).
 //
 // Changes vs v19.112 (Darin): the dark theme's dim text is brighter (--text2,
 //   --text3; genre colors via readableInk), a show's start time is in full
@@ -804,7 +807,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.113';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.114';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -5077,19 +5080,37 @@ function DimNote({ event, fm, isHidden, onUnhide, onUnmute }) {
 }
 
 // ── EventCard ─────────────────────────────────────────────────────
-function EventCard({ event, fm, pick, showHidden, onUnhide, onUnmute, tags, tickets, hidden, djOverrides, tagIndex, newSince, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit, driveUser, showEtBadge }) {
+// CARDMEMO_BEGIN (tested by apps-script/test/cardmemo.test.js)
+// v19.114: memo() skips a card whose props are all the same as last time, so a tap
+// on one star redraws one card, not all ~1,400. For that, every prop here must be
+// about this card only: pass "is it starred", never the whole list of stars, and
+// take the callbacks from useStableFns, never inline.
+function cardMarks(event, tags, tagIndex, tickets, hidden) {
+  return {
+    tagged: !!isTagged(event, tags, tagIndex),
+    hasTicket: !!(tickets && tickets[event.id]),
+    isHidden: !!(hidden && hidden[event.id]),
+  };
+}
+// Functions that keep their identity between renders but always run the latest
+// version, with its current state. For event handlers only, not during a render.
+function useStableFns(fns) {
+  const latest = useRef(fns);
+  React.useLayoutEffect(() => { latest.current = fns; });
+  const [stable] = useState(() => Object.fromEntries(Object.keys(fns).map(k => [k, (...args) => latest.current[k](...args)])));
+  return stable;
+}
+// CARDMEMO_END
+const EventCard = React.memo(function EventCard({ event, fm, pick, showHidden, tagged, hasTicket, isHidden, newSince, canEdit, showEtBadge, onUnhide, onUnmute, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit }) {
   const moreRef = useRef(null);
   const holdProps = useCardHold(moreRef);
-  const tagged = isTagged(event, tags, tagIndex);
-  const hasTicket = tickets && tickets[event.id];
-  const isHidden = hidden && hidden[event.id];
   const genre = GENRES[resolveGenre(event.g)] || GENRES.other;
   const newEvent = isNewSince(event, newSince);
   const isDJ = event._isDJ;
   const muted = !!(fm && fm.muted);
 
   if (isHidden && !showHidden) return null;
-  const dimmed = muted || !!isHidden;
+  const dimmed = muted || isHidden;
   if (event._cancelled) return React.createElement(CancelledCard, { event });
 
   const artists = artistArray(event.a);
@@ -5204,15 +5225,15 @@ function EventCard({ event, fm, pick, showHidden, onUnhide, onUnmute, tags, tick
       ),
       React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '4px', flex: '0 0 auto', flexWrap: 'wrap', justifyContent: 'flex-end' } },
         React.createElement(EventLinks, { event: event }),
-        React.createElement("button", { style: S.tagBtn(!!tagged), 'aria-pressed': !!tagged, 'aria-label': 'Star this show', onClick: () => onToggleTag(event.id), title: tagged ? 'Starred' : 'Star this show' }, tagged ? '★' : '☆'),
+        React.createElement("button", { style: S.tagBtn(tagged), 'aria-pressed': tagged, 'aria-label': 'Star this show', onClick: () => onToggleTag(event.id), title: tagged ? 'Starred' : 'Star this show' }, tagged ? '★' : '☆'),
         hasTicket && React.createElement("button", { style: S.ticketBtn(true), title: 'You have tickets (tap to clear)', onClick: () => onToggleTicket(event.id) }, '🎫'),
-        React.createElement(CardMore, { event, opener: moreRef, hasTicket: !!hasTicket, onToggleTicket, onHide, onEdit: driveUser && onEdit ? onEdit : null, isDJ, onToggleDJ })
+        React.createElement(CardMore, { event, opener: moreRef, hasTicket, onToggleTicket, onHide, onEdit: canEdit ? onEdit : null, isDJ, onToggleDJ })
       )
     ),
     event.n && React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', marginTop: '2px', lineHeight: 1.4 } }, event.n),
     pick && pick.why && React.createElement("div", { style: { fontSize: '10px', color: 'var(--text2)', marginTop: '2px', lineHeight: 1.4 } }, `Suggested: ${pick.why.name}, ${pick.why.why}`)
   );
-}
+});
 
 // ── Follow / not following (v19.11) ──────────────────────────────
 function FollowButtons({ kind, name, follows, onSetFollow }) {
@@ -9037,6 +9058,19 @@ function App() {
     _debouncedMarksSync.current();
   };
 
+  // Everything an EventCard needs (list, map and shared show). See CARDMEMO.
+  const cardFns = useStableFns({
+    onUnhide: unhideEvent, onUnmute: clearFollows,
+    onToggleTag: toggleTag, onToggleTicket: toggleTicket, onHide: hideEvent, onToggleDJ: toggleDJ,
+    onArtistClick: name => setArtistPanel({ name }), onVenueClick: name => setVenuePanel(name), onEdit: setEditingEvent,
+  });
+  const cardPropsOf = event => event && {
+    key: event.id, event, fm: followMatches.get(event), pick: pickMatches.get(event),
+    ...cardMarks(event, tags, tagIndex, tickets, hidden),
+    showHidden: !!effectivePrefs.showHidden, newSince, canEdit: !!driveUser, showEtBadge,
+    ...cardFns,
+  };
+
   // v19.9: starred shows calendar. Every signed-in device pushes its stars
   // (with star times) and its unstar records whenever they change; the Worker
   // merges per show, newest action wins, so phone and laptop can't undo each
@@ -9343,17 +9377,7 @@ function App() {
       onWinChange: win => saveMapPrefs({ win }),
       infoOf: mapInfoOf,
       onVenueClick: name => setVenuePanel(name),
-      renderCard: event => React.createElement(EventCard, {
-        key: event.id, event, fm: followMatches.get(event), pick: pickMatches.get(event),
-        showHidden: !!effectivePrefs.showHidden, onUnhide: unhideEvent, onUnmute: clearFollows,
-        tags, tickets, hidden, djOverrides, tagIndex, newSince,
-        onToggleTag: toggleTag, onToggleTicket: toggleTicket,
-        onHide: hideEvent, onToggleDJ: toggleDJ,
-        onArtistClick: (name) => setArtistPanel({ name }),
-        onVenueClick: (name) => setVenuePanel(name),
-        onEdit: (ev) => setEditingEvent(ev),
-        driveUser, showEtBadge,
-      }),
+      renderCard: event => React.createElement(EventCard, cardPropsOf(event)),
     }),
 
     !(mapPrefs.on && !loading && events.length > 0) && React.createElement("div", { style: S.scroll, ref: scrollRef },
@@ -9419,17 +9443,7 @@ function App() {
             React.createElement("div", { key: tb },
               React.createElement("div", { style: S.timeDivider }, timeBucketLabel[tb]),
               timeBuckets[tb].map((event, i) =>
-                React.createElement(EventCard, {
-                  key: event.id, event, fm: followMatches.get(event), pick: pickMatches.get(event),
-                  showHidden: !!effectivePrefs.showHidden, onUnhide: unhideEvent, onUnmute: clearFollows,
-                  tags, tickets, hidden, djOverrides, tagIndex, newSince,
-                  onToggleTag: toggleTag, onToggleTicket: toggleTicket,
-                  onHide: hideEvent, onToggleDJ: toggleDJ,
-                  onArtistClick: (name) => setArtistPanel({ name }),
-                  onVenueClick: (name) => setVenuePanel(name),
-                  onEdit: (ev) => setEditingEvent(ev),
-                  driveUser, showEtBadge,
-                })
+                React.createElement(EventCard, cardPropsOf(event))
               )
             )
           )
@@ -9545,14 +9559,11 @@ function App() {
     sharedId && React.createElement(SharedShowModal, {
       id: sharedId, loading, event: findSharedEvent(allEvents, sharedId),
       cardProps: {
-        fm: followMatches.get(findSharedEvent(allEvents, sharedId)), onUnhide: unhideEvent, onUnmute: clearFollows,
-        tags, tickets, hidden, djOverrides, tagIndex, newSince,
-        onToggleTag: toggleTag, onToggleTicket: toggleTicket,
-        onHide: hideEvent, onToggleDJ: toggleDJ,
+        ...cardPropsOf(findSharedEvent(allEvents, sharedId)), pick: undefined,
         onArtistClick: (name) => { setSharedId(null); setArtistPanel({ name }); },
         onVenueClick: (name) => { setSharedId(null); setVenuePanel(name); },
         onEdit: (ev) => { setSharedId(null); setEditingEvent(ev); },
-        driveUser, showEtBadge: true,
+        showEtBadge: true,
       },
       onClose: () => setSharedId(null),
     }),
