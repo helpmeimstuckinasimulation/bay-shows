@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 28, 2026
 
+- **19.115** The search box is wider on phones: the Mine and ♥ buttons beside it no longer show a count.
 - **19.114** Starring a show, marking tickets and hiding a show respond faster, because the app no longer redraws the whole list each time.
 - **19.113** The dark theme is easier to read: gray text, prices, buttons and the darker genre colors are brighter, and each show's start time stands out. The ☆ on every show is larger and much easier to tap. The map software is updated with a security fix.
 
