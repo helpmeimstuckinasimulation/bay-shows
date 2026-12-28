@@ -168,7 +168,10 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.114
+// BAY SHOWS PWA  v19.115
+//
+// Changes vs v19.114 (Darin): the Mine and ♥ buttons beside the search box no
+//   longer show counts, so the box is wider.
 //
 // Changes vs v19.113 (Darin): starring a show no longer redraws the whole list
 //   (EventCard is memo()ed, CARDMEMO block).
@@ -807,7 +810,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.114';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.115';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -9334,7 +9337,7 @@ function App() {
           style: { ...S.hdrBtn, color: myChangesView ? 'var(--bg)' : 'var(--text2)', background: myChangesView ? 'var(--accent)' : 'transparent' },
           title: 'Shows you added, edited or cancelled', 'aria-pressed': myChangesView,
           onClick: () => setMyChangesView(v => !v)
-        }, myChangeCount > 0 ? `Mine ${myChangeCount}` : 'Mine'),
+        }, 'Mine'),
         React.createElement("button", {
           className: 'hdr-side',
           style: { ...S.hdrBtn, ...(picks.length ? { background: 'var(--accent)', borderColor: 'var(--accent)' } : null),
@@ -9342,8 +9345,7 @@ function App() {
           title: picks.length ? 'Only showing ' + PICKS.filter(p => picks.includes(p[0])).map(p => p[2]).join(' or ') : 'Artists and venues you follow or have set to Not following',
           'aria-label': picks.length ? 'Following (filter on)' : 'Following',
           onClick: () => setShowFollows(true)
-        }, '♥', React.createElement("span", { className: 'hdr-long' }, ' Following'),
-          (() => { const n = Object.values(follows).filter(r => r && r.s === 'f').length; return n ? ` ${n}` : ''; })()),
+        }, '♥', React.createElement("span", { className: 'hdr-long' }, ' Following')),
         // v19.46: A–Z lives in ♥ Following ("Browse all artists and venues").
         hdrChips.clear && React.createElement("button", {
           style: { ...S.hdrBtn, color: 'var(--accent)' }, title: 'Clear filters', 'aria-label': 'Clear filters',
