@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. How everything works: see the [user guide](USER_GUIDE.md). "Listings" entries improve the show information itself and reach everyone without an app update.
 
+## December 28, 2026
+
+- **19.113** The dark theme is easier to read: gray text, prices, buttons and the darker genre colors are brighter, and each show's start time stands out. The ☆ on every show is larger and much easier to tap. The map software is updated with a security fix.
+
 ## December 27, 2026
 
 - **Listings** Names made up only of short words in capital letters, such as The Low Fog at The Knockout, are now in heading case too.

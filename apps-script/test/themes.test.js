@@ -84,26 +84,38 @@ const mix = (a, b, k) => a.map((x, i) => x * k + b[i] * (1 - k));
 const lum = c => { const [r, g, b] = c.map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
 const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 
-test('light text is readable (4.5:1) on every light surface', () => {
+for (const [name, theme] of [['light', LIGHT], ['dark', DARK]]) test(`${name} text is readable (4.5:1) on every ${name} surface`, () => {
   for (const t of ['--text', '--text2', '--text3', '--accent', '--red', '--green', '--blue'])
     for (const b of ['--bg', '--bg2', '--bg3']) {
-      const c = contrast(rgb(LIGHT[t]), rgb(LIGHT[b]));
+      const c = contrast(rgb(theme[t]), rgb(theme[b]));
       assert.ok(c >= 4.5, `${t} on ${b}: ${c.toFixed(2)}`);
     }
 });
 
-test('genre, badge and streamer colors are readable as text on light', () => {
+const readableInk = vm.runInNewContext(HTML.match(/\/\/ INK_BEGIN[\s\S]*?\/\/ INK_END/)[0] + '\nreadableInk');
+
+test('genre, badge and streamer colors are readable as text on both themes', () => {
   const k = parseFloat(LIGHT['--ink']) / 100;
-  assert.equal(DARK['--ink'], '100%', 'dark keeps the raw colors');
+  assert.equal(DARK['--ink'], '100%', 'dark uses readableInk as is');
   const colors = new Set([...HTML.matchAll(/(?:color: |inlineBadge\(|ink\(|\? )'(#[0-9a-f]{6})'/g)].map(m => m[1]));
   for (const m of HTML.match(/const FALLBACK_COLORS = \[(.*?)\]/)[1].matchAll(/#[0-9a-f]{6}/g)) colors.add(m[0]);
   colors.delete('#e8ff47');   // NEW badge uses --accent for its text
   assert.ok(colors.size > 25);
   for (const h of colors) {
     // on its own 13% tint, as badges draw it
-    const c = contrast(mix(rgb(h), [0, 0, 0], k), mix(rgb(h), rgb(LIGHT['--bg']), 0x22 / 255));
-    assert.ok(c >= 4.5, `${h}: ${c.toFixed(2)}`);
+    const text = rgb(readableInk(h));
+    const c = contrast(mix(text, [0, 0, 0], k), mix(rgb(h), rgb(LIGHT['--bg']), 0x22 / 255));
+    assert.ok(c >= 4.5, `${h} on light: ${c.toFixed(2)}`);
+    for (const b of ['--bg', '--bg2']) {
+      const d = contrast(text, mix(rgb(h), rgb(DARK[b]), 0x22 / 255));
+      assert.ok(d >= 4.5, `${h} on dark ${b}: ${d.toFixed(2)}`);
+    }
   }
+});
+
+test('readableInk leaves readable colors and non-hex values alone', () => {
+  for (const c of ['#e07b3d', '#16a34a', 'var(--text2)', '']) assert.equal(readableInk(c), c);
+  assert.notEqual(readableInk('#525252'), '#525252');
 });
 
 test('every light variable exists in dark, and both bars match --bg', () => {
