@@ -71,7 +71,8 @@ function fixNameCase_(name, loud) {
     var spelled = r.filter(function(x) { return nameCaseLetters_(x.w).length > 1 && !/\p{N}/u.test(x.w); });
     var longest = spelled.reduce(function(n, x) { return Math.max(n, x.w.length); }, 0);
     var one = spelled.length === 1 ? spelled[0].w : '';
-    var shout = (spelled.length > 1 && longest >= 4) || (one && nameCaseReadable_(one)) ||
+    // Three short words (THE LOW FOG) are a phrase too; two (DJ EZ) may be initials.
+    var shout = (spelled.length > 1 && longest >= 4) || (spelled.length > 2 && spelled.every(function(x) { return nameCaseVowels_(x.w) > 0; })) || (one && nameCaseReadable_(one)) ||
                 (loud && whole && longest >= 4 && spelled.some(function(x) { return nameCaseVowels_(x.w) > 0; }));
     if (!shout) return;
     r.forEach(function(x) {
