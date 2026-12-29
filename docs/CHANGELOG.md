@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. How everything works: see the [user guide](USER_GUIDE.md). "Listings" entries improve the show information itself and reach everyone without an app update.
 
+## December 29, 2026
+
+- **Listings** A few artists lost their Spotify link when they were looked up again this week, such as Sid Sriram. The app now searches Spotify for them again.
+
 ## December 28, 2026
 
 - **19.115** The search box is wider on phones: the Mine and ♥ buttons beside it no longer show a count.
