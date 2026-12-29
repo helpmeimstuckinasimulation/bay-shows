@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. How everything works: see the [user guide](USER_GUIDE.md). "Listings" entries improve the show information itself and reach everyone without an app update.
 
+## December 29, 2026
+
+- **Listings** Some artists no longer show another artist's links and genre: DJs matched to a singer or band with a similar name, such as DJ Warning, and names like Spy matched to S.P.Y.
+
 ## December 28, 2026
 
 - **19.115** The search box is wider on phones: the Mine and ♥ buttons beside it no longer show a count.

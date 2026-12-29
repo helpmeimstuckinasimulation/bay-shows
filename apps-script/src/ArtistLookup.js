@@ -157,6 +157,7 @@ function mbPickCandidate_(query, candidates, minScore) {
 // only through an alias, or from outside the US, or with no country or area at
 // all on a one- or two-word name. Well-tagged touring acts and local acts pass.
 function mbWeakMatch_(c, query) {
+  if (c && mbInitialsDiffer_(c.name, query)) return true;
   if (!c || mbGeoScore_(c)) return false;
   if (mbShortAliasOnly_(c, query)) return true;
   var tagWeight = (c.tags || []).reduce(function(s, t) { return s + (t.count || 0); }, 0);
@@ -167,6 +168,20 @@ function mbWeakMatch_(c, query) {
   if (country && country !== 'US') return true;
   if (!country && !c.area && qk.split(' ').length <= 2) return true;
   return false;
+}
+
+// v2.101: dotted initials and a plain word are different names ("Spy" on a punk
+// bill matched the drum and bass act S.P.Y, techno's "S.I.M." matched SiM).
+function mbInitialsDiffer_(a, b) {
+  var dotted = function(s) { return /^([a-z]\.){2,}[a-z]?$/i.test(String(s || '').trim()); };
+  return !/\s/.test(String(b || '').trim()) && dotted(a) !== dotted(b);
+}
+
+// v2.101: a saved match the two rules above and in mbLookup ("DJ X" is not X)
+// would no longer make: gets one new lookup. Confirmed ones stay.
+function mbNameSuspect_(e, listed) {
+  if (!e || e.manual || e.pin || !e.mbName || e.conf === 'spotify' || e.conf === 'lastfm-mbid') return false;
+  return mbInitialsDiffer_(e.mbName, listed) || (e.conf === 'fuzzy' && /^dj\s/i.test(listed) && !/\bdj\b/i.test(e.mbName));
 }
 
 // v2.95: the same-name artist mbWeakMatch_ refused, when it is the only one in

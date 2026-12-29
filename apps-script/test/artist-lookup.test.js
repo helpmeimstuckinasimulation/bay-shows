@@ -724,3 +724,30 @@ test('v2.97: a miss reuses the match saved under another spelling, never a looka
   assert.equal(s.mbReuseMatches_(cache, ['the murphy’s law', 'lemon-twigs']), 1);
   assert.equal(s.mbIdFromEntry_(cache['lemon-twigs']), MBID(70));
 });
+
+test('v2.101: "DJ X" only suggests X; dotted initials are not a plain word; old ones are looked up again', () => {
+  const s = setup();
+  fakeFetch(s, (url) => {
+    const q = decodeURIComponent(url);
+    if (!q.includes('/artist/?')) return { code: 200, body: { relations: [] } };
+    const list = [
+      { id: MBID(80), name: 'The Warning', score: 100, country: 'US', tags: [{ name: 'hard rock', count: 9 }] },
+      { id: MBID(81), name: 'S.P.Y', score: 100, country: 'US', tags: [{ name: 'drum and bass', count: 9 }] },
+      { id: MBID(82), name: 'DJ Shadow', score: 100, country: 'US', tags: [{ name: 'trip hop', count: 9 }] },
+    ].filter((a) => (/DJ Warning/.test(q) ? false : /Warning/.test(q) ? a.id === MBID(80) : /Spy/.test(q) ? a.id === MBID(81) : /Shadow/.test(q) && a.id === MBID(82)));
+    return { code: 200, body: { artists: list } };
+  });
+  assert.deepEqual(plain(s.mbLookup('DJ Warning')), { tags: [], links: {}, maybe: MBID(80) });
+  assert.deepEqual(plain(s.mbLookup('Spy')), { tags: [], links: {}, maybe: MBID(81) });
+  assert.equal(s.mbLookup('Warning').mbid, MBID(80));
+  assert.equal(s.mbLookup('DJ Shadow').mbid, MBID(82));
+  assert.equal(s.mbInitialsDiffer_('J.D. Simo', 'JD Simo'), false);
+  assert.equal(s.mbInitialsDiffer_('Kiwi Jr.', 'Kiwi Jr'), false);
+  const e = (mbName, conf, x) => ({ mbName, conf, mbid: MBID(1), ...x });
+  assert.equal(s.mbNameSuspect_(e('Lightnin’ Hopkins', 'fuzzy'), 'DJ Hopkins'), true);
+  assert.equal(s.mbNameSuspect_(e('SiM', 'exact'), 'S.I.M.'), true);
+  assert.equal(s.mbNameSuspect_(e('Colette', 'spotify'), 'DJ Colette'), false);
+  assert.equal(s.mbNameSuspect_(e('Colette', 'fuzzy', { pin: MBID(1) }), 'DJ Colette'), false);
+  assert.equal(s.mbNameSuspect_(e('Brian Posehn', 'fuzzy'), 'host Brian Posehn'), false);
+  assert.equal(s.mbNameSuspect_(e('DJ Shadow', 'exact'), 'DJ Shadow'), false);
+});
