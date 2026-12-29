@@ -1,6 +1,11 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.100: a new MusicBrainz lookup that drops an artist's Spotify link
+ *   lets the Spotify name search run again right away. It used to keep the old
+ *   search date (spAt), so the artist went without for up to 30 days. Artists that
+ *   already lost one are searched once more (sp2, ArtistLookup.js).
+ *
  * CHANGES IN v2.99: a caps name of three or more short words (THE LOW FOG) also
  *   gets heading case (NameCase.js).
  *
@@ -623,7 +628,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.99';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.100';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -2712,7 +2717,7 @@ function backfillMusicBrainzRun_() {
     var prevEntry = mbCache[key], prevSp = prevEntry && prevEntry.spAt;
     if (mbStillConfirmed_(prevEntry, result)) { prevEntry.ts = today; done++; continue; }
     mbCache[key] = mbCacheEntryFromResult_(result, today);
-    if (prevSp) mbCache[key].spAt = prevSp;
+    if (prevSp && !(prevEntry.links && prevEntry.links.spotify)) mbCache[key].spAt = prevSp;
     mbKeepNameSearchLinks_(prevEntry, mbCache[key]);
     if (result && result.tags && result.tags.length) { resolved++; if (result._src === 'lastfm') lfmHits++; }
     done++;
