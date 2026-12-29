@@ -5,6 +5,7 @@ What changed in each version, newest first. How everything works: see the [user 
 ## December 29, 2026
 
 - **Listings** Some artists no longer show another artist's links and genre: DJs matched to a singer or band with a similar name, such as DJ Warning, and names like Spy matched to S.P.Y.
+- **Listings** A few artists lost their Spotify link when they were looked up again this week, such as Sid Sriram. The app now searches Spotify for them again.
 
 ## December 28, 2026
 

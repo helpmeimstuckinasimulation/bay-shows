@@ -123,10 +123,33 @@ test('backfill: new artists before old misses; a second miss keeps the Spotify l
   assert.equal(cache['old miss'].ts, '2026-12-27');
   assert.equal(cache['old miss'].links.spotify, SP);
   assert.equal(s.mbStaleMiss_(cache['old miss']), false, 'once only');
+  assert.equal(cache['old miss'].spAt, '2026-12-15');
   // A link that came with a MusicBrainz artist goes when the artist does.
   const next = { links: {} };
   s.mbKeepNameSearchLinks_({ links: { musicbrainz: MB, spotify: SP } }, next);
   assert.deepEqual(plain(next.links), {});
+});
+
+test('backfill: a Spotify link dropped with its MusicBrainz artist is searched for again (v2.100)', () => {
+  const s = loadScript({ now: '2026-12-29T18:00:00Z' });
+  const SP = 'https://open.spotify.com/artist/abc';
+  const cache = { drop: { tags: [{ name: 'pop', count: 8 }], links: { musicbrainz: MB, spotify: SP }, ts: '2026-09-01', v: 4, mr: 1, spAt: '2026-12-15' } };
+  s.loadMbCache = () => cache;
+  s.saveMbCache = () => {};
+  s.readJsonFile = n => (n === 'bay_shows_merged' ? JSON.stringify({ _meta: {}, events: [{ d: '2027-01-02', a: ['Drop'] }] }) : '');
+  s.mbLookup = () => null;
+  s.UrlFetchApp.fetch = () => { throw new Error('offline'); };
+  s.Utilities.sleep = () => {};
+  s.backfillMusicBrainz();
+  assert.deepEqual([cache.drop.links.spotify, cache.drop.spAt], [undefined, undefined], 'nothing holds the search off');
+  // Links lost before v2.100: one more search, and only one.
+  let n = 0;
+  s.spotifySearchArtist_ = () => { n++; return { status: 'none' }; };
+  const lost = { links: {}, mw: 'x', mr: 1, spAt: '2026-12-28' };
+  assert.equal(s.spotifyEnrichEntry_(lost, 'Sid Sriram', '2026-12-29'), true);
+  assert.equal(s.spotifyEnrichEntry_(lost, 'Sid Sriram', '2026-12-29'), false);
+  assert.equal(s.spotifyEnrichEntry_({ links: {}, mr: 1, spAt: '2026-12-28' }, 'Plain Miss', '2026-12-29'), false);
+  assert.equal(n, 1);
 });
 
 test('build: venue Size reaches every show there, once per venue in feed v2', () => {

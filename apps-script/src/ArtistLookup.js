@@ -517,11 +517,16 @@ function spotifySearchArtist_(name) {
 // Returns true if it made a request.
 function spotifyEnrichEntry_(entry, name, today) {
   if (!entry || entry.manual || (entry.links && entry.links.spotify)) return false;
-  if (entry.spAt && entry.spAt > offsetDate(-SPOTIFY_RECHECK_DAYS)) return false;
+  // v2.100: looked up again since v2.95 (mr) and has a MusicBrainz artist or
+  // suggestion: before v2.100 that lookup could drop the link but keep spAt.
+  // Searched once more (sp2).
+  var again = !!(entry.mr && !entry.sp2 && (entry.mw || mbIdFromEntry_(entry)));
+  if (!again && entry.spAt && entry.spAt > offsetDate(-SPOTIFY_RECHECK_DAYS)) return false;
   if (looksLikeEventTitle_(name)) return false;
   var r = spotifySearchArtist_(name);
   if (r.status === 'stopped' || r.status === 'later' || r.status === 'error') return r.status === 'error';
   entry.spAt = today;
+  if (again) entry.sp2 = 1;
   if (r.status === 'found' && !(entry.notSp && spotifyIdFromUrl_(r.url) === entry.notSp)) { entry.links = entry.links || {}; entry.links.spotify = r.url; }
   return true;
 }
@@ -1162,6 +1167,8 @@ function mbKeepNameSearchLinks_(old, next) {
     if (!u || (next.links && next.links[k])) return;
     next.links = next.links || {};
     next.links[k] = u;
+    // spAt also says the link came from the name search (mbReplacedSpotify_).
+    if (k === 'spotify' && old.spAt) next.spAt = old.spAt;
   });
   if (old.amAt && !next.amAt) next.amAt = old.amAt;
 }
