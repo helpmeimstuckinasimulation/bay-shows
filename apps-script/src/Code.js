@@ -1,6 +1,14 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.101 (wrong MusicBrainz matches found on 2026-12-29):
+ *   - "DJ X" no longer becomes X by itself: DJ Hopkins was Lightnin' Hopkins, DJ
+ *     Warning was The Warning. X is only suggested (`mw`), and counts when
+ *     its MusicBrainz page has the act's Spotify link.
+ *   - Dotted initials and a plain word are different names: Spy is not S.P.Y,
+ *     S.I.M. is not SiM (mbInitialsDiffer_).
+ *   - Saved matches of both kinds are looked up again (mbNameSuspect_).
+ *
  * CHANGES IN v2.100: a new MusicBrainz lookup that drops an artist's Spotify link
  *   lets the Spotify name search run again right away. It used to keep the old
  *   search date (spAt), so the artist went without for up to 30 days. Artists that
@@ -628,7 +636,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.100';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.101';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -2640,7 +2648,7 @@ function backfillMusicBrainzRun_() {
   const isTitle = {};
   Object.keys(allArtists).forEach(function(k) { if (looksLikeEventTitle_(allArtists[k])) isTitle[k] = true; });
   const todo = Object.keys(allArtists).filter(function(k) {
-    return !isTitle[k] && (mbNeedsLookup(mbCache[k], retryDate, refreshDate) || lastfmRecheck_(mbCache[k]) || mbStaleMiss_(mbCache[k]));
+    return !isTitle[k] && (mbNeedsLookup(mbCache[k], retryDate, refreshDate) || lastfmRecheck_(mbCache[k]) || mbStaleMiss_(mbCache[k]) || mbNameSuspect_(mbCache[k], allArtists[k]));
   });
   // v2.94: new artists first; old misses only use the time that is left.
   todo.sort(function(a, b) { return (mbStaleMiss_(mbCache[a]) ? 1 : 0) - (mbStaleMiss_(mbCache[b]) ? 1 : 0); });
@@ -2889,7 +2897,7 @@ function mbLookup(artist){
     var sr=mbSearchCandidates_(mbPhraseQuery_(queryName));if(!sr.ok&&sr.transient)return{transient:true};
     var pick=mbPickCandidate_(queryName,sr.candidates,MB_MIN_SCORE);
     if(!pick&&stripped!==queryName){var sr2=mbSearchCandidates_(mbPhraseQuery_(stripped));if(!sr2.ok&&sr2.transient)return{transient:true};pick=mbPickCandidate_(stripped,sr2.candidates,MB_MIN_SCORE);}
-    var a=pick&&pick.artist,conf=pick?pick.conf:null;
+    var a=pick&&pick.artist,conf=pick?pick.conf:null,djMaybe=null;
     if(a&&MB_FUZZY_BLOCKLIST[(a.name||'').toLowerCase().trim()]){Logger.log('MB blocked: "'+artist+'" -> "'+a.name+'"');a=null;}
     if(!a){
       // Fuzzy: strip "& friends", "(live)", "DJ " etc., then still require the same name.
@@ -2898,6 +2906,7 @@ function mbLookup(artist){
         var fr=mbSearchCandidates_(mbPhraseQuery_(preNorm.query));
         if(!fr.ok&&fr.transient)return{transient:true};
         var fp=mbPickCandidate_(preNorm.query,fr.candidates,MB_FUZZY_MIN_SCORE);
+        if(fp&&/^dj\s/i.test(queryName)&&!/^dj\s/i.test(preNorm.query)){djMaybe=fp.artist.id;fp=null;}   // v2.101
         if(fp&&!MB_FUZZY_BLOCKLIST[(fp.artist.name||'').toLowerCase().trim()]){a=fp.artist;conf='fuzzy';Logger.log('MB fuzzy: "'+artist+'" -> "'+a.name+'"');}
       }
     }
@@ -2907,7 +2916,7 @@ function mbLookup(artist){
     // genres were strangers' tags (Philadelphia Flyers -> Electronic). With an
     // mbid the entry becomes that MB artist (lastfmViaMb_); without one, nothing.
     if(!a){lfmResult=LASTFM_API_KEY?lastfmLookup(queryName):null;if(lfmResult&&lfmResult.mbid)return lastfmViaMb_(lfmResult);
-      var mb=mbMaybeCandidate_(queryName,sr.candidates,MB_MIN_SCORE);return mb?{tags:[],links:{},maybe:mb.id}:null;}
+      var mb=mbMaybeCandidate_(queryName,sr.candidates,MB_MIN_SCORE);return mb||djMaybe?{tags:[],links:{},maybe:mb?mb.id:djMaybe}:null;}
     var score=a.score||0;
     var tags=(a.tags||[]).sort(function(x,y){return(y.count||0)-(x.count||0);}).slice(0,MB_MAX_TAGS).map(function(t){return{name:t.name.toLowerCase(),count:t.count||0};});
     if(!tags.length&&(a.type==='Orchestra'||a.type==='Choir'))tags.push({name:'classical',count:1});
