@@ -69,6 +69,18 @@ test('a cleared ticket stays cleared; a later DJ/live choice wins; marks from be
   for (const d of [phone, laptop]) { assert.deepEqual(d.get(K.t), {}); assert.deepEqual(d.get(K.dj), { [A]: 'live' }); }
 });
 
+test('shows added on one device are known on the other; ones sent long ago are dropped', async () => {
+  const add = d => ({ event_id: `uc-add-${d}-0a1b2c3d`, submittedAt: 7 });
+  const ov = added => ({ [K.ov]: { adds: [], edits: [], cancels: [], added } });
+  const drive = {}, phone = device(drive, ov([add('2026-12-01'), add('2025-06-01')])), laptop = device(drive, ov([add('2026-12-20')]));
+  await phone.sync(); await laptop.sync(); await phone.sync();
+  for (const d of [phone, laptop]) assert.deepEqual(d.get(K.ov).added, [add('2026-12-01'), add('2026-12-20')]);
+  // A file written by an older app has no `added`: nothing is lost.
+  const f = JSON.parse(drive[FILE]); delete f.added; drive[FILE] = JSON.stringify(f);
+  await laptop.sync();
+  assert.equal(JSON.parse(drive[FILE]).added.length, 2);
+});
+
 test('conflicting marks with no times settle on the same answer everywhere', async () => {
   const drive = {}, phone = device(drive, { [K.dj]: { [A]: 'live' } }), laptop = device(drive, { [K.dj]: { [A]: 'dj' } });
   await phone.sync(); await laptop.sync(); await phone.sync();

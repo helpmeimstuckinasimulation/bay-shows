@@ -1,6 +1,10 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.102 (no email addresses in the public feed):
+ *   - Events no longer carry `_editedBy`, `_cancelledBy` or `submittedBy`. The
+ *     sender's address stays in the user changes sheet and the build log.
+ *
  * CHANGES IN v2.101 (wrong MusicBrainz matches found on 2026-12-29):
  *   - "DJ X" no longer becomes X by itself: DJ Hopkins was Lightnin' Hopkins, DJ
  *     Warning was The Warning. X is only suggested (`mw`), and counts when
@@ -636,7 +640,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.101';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.102';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1517,7 +1521,7 @@ var idxOf=function(col){return header.indexOf(col);};
 function sheetDate(val){return sheetCellDate_(val,ssTz);}
 function sheetTime(val){return sheetCellTime_(val,ssTz);}
   var adds=[],edits={},cancels={},rowMap={}, skippedPast=0;
-  for(var i=1;i<data.length;i++){var row=data[i];var approvedRaw=row[idxOf('approved')];var approved=(approvedRaw===true||String(approvedRaw||'').trim().toUpperCase()==='TRUE');if(!approved)continue;var type=String(row[idxOf('type')]||'add').trim().toLowerCase();var rebuiltRaw=row[idxOf('rebuilt')];var rebuilt=sheetDate(rebuiltRaw);var pending=!rebuilt;var submittedBy=String(row[idxOf('submittedBy')]||'').trim();var submittedAt=String(row[idxOf('submittedAt')]||'').trim();rowMap[i+1]=true;if(type==='add'){var date=sheetDate(row[idxOf('d')]);if(!date||date<today)continue;var artistRaw=String(row[idxOf('a')]||'').trim();var bands=artistRaw?artistRaw.split(/\s*[,\/+]\s*/).map(function(s){return s.trim();}).filter(Boolean):[];var stableId=String(row[idxOf('event_id')]||'').trim()||('uc-add-'+i);adds.push({date:date,venue:String(row[idxOf('v')]||'').trim(),bands:bands,t:sheetTime(row[idxOf('t')]),tStart:sheetTime(row[idxOf('tStart')]),tEnd:sheetTime(row[idxOf('tEnd')]),meta:(row[idxOf('p')]?'Price: '+row[idxOf('p')]+'. ':'')+(row[idxOf('age')]?row[idxOf('age')]+'. ':'')+(row[idxOf('n')]?row[idxOf('n')]:''),lk:String(row[idxOf('lk')]||'').trim(),lk_label:'',_source:'community',_submittedBy:submittedBy,_communityId:stableId,_communityGenre:String(row[idxOf('g')]||'').trim(),_communityType:userEventType_(row[idxOf('et')]),_pending:pending});
+  for(var i=1;i<data.length;i++){var row=data[i];var approvedRaw=row[idxOf('approved')];var approved=(approvedRaw===true||String(approvedRaw||'').trim().toUpperCase()==='TRUE');if(!approved)continue;var type=String(row[idxOf('type')]||'add').trim().toLowerCase();var rebuiltRaw=row[idxOf('rebuilt')];var rebuilt=sheetDate(rebuiltRaw);var pending=!rebuilt;var submittedBy=String(row[idxOf('submittedBy')]||'').trim();var submittedAt=String(row[idxOf('submittedAt')]||'').trim();rowMap[i+1]=true;if(type==='add'){var date=sheetDate(row[idxOf('d')]);if(!date||date<today)continue;var artistRaw=String(row[idxOf('a')]||'').trim();var bands=artistRaw?artistRaw.split(/\s*[,\/+]\s*/).map(function(s){return s.trim();}).filter(Boolean):[];var stableId=String(row[idxOf('event_id')]||'').trim()||('uc-add-'+i);adds.push({date:date,venue:String(row[idxOf('v')]||'').trim(),bands:bands,t:sheetTime(row[idxOf('t')]),tStart:sheetTime(row[idxOf('tStart')]),tEnd:sheetTime(row[idxOf('tEnd')]),meta:(row[idxOf('p')]?'Price: '+row[idxOf('p')]+'. ':'')+(row[idxOf('age')]?row[idxOf('age')]+'. ':'')+(row[idxOf('n')]?row[idxOf('n')]:''),lk:String(row[idxOf('lk')]||'').trim(),lk_label:'',_source:'community',_communityId:stableId,_communityGenre:String(row[idxOf('g')]||'').trim(),_communityType:userEventType_(row[idxOf('et')]),_pending:pending});
 } else if (type === 'edit') {
   var eid = String(row[idxOf('event_id')]||'').trim();
   if (!eid) continue;
@@ -1543,6 +1547,8 @@ function sheetTime(val){return sheetCellTime_(val,ssTz);}
 
 function testLoadUserChanges(){var today=formatLocalDate(new Date());var result=loadUserChanges(today);Logger.log('adds: '+result.adds.length);result.adds.forEach(function(ev){Logger.log('id='+ev._communityId+' | artist='+ev.bands.join(',')+' | venue='+ev.venue);});Logger.log('edits: '+Object.keys(result.edits).length);Logger.log('cancels: '+Object.keys(result.cancels).length);}
 
+// v2.102: who sent a change stays in the sheet and the log. Events go into the
+// public feed, so no email address may be put on them (feed-privacy.test.js).
 function applyUserChanges(appEvents, edits, cancels) {
   var editCount = 0, cancelCount = 0;
   var editMatched = {}, cancelMatched = {};
@@ -1551,7 +1557,6 @@ function applyUserChanges(appEvents, edits, cancels) {
     var id = ev.id;
     if (cancels[id]) {
       ev._cancelled    = true;
-      ev._cancelledBy  = cancels[id].submittedBy;
       ev._cancelPending = cancels[id].pending;
       cancelCount++;
       cancelMatched[id] = true;
@@ -1576,7 +1581,6 @@ function applyUserChanges(appEvents, edits, cancels) {
         if (ev.so) delete ev.ra; else delete ev.sot;
       }
       ev._edited    = true;
-      ev._editedBy  = edits[id].submittedBy;
       ev._editPending = edits[id].pending;
       editCount++;
       editMatched[id] = true;
@@ -2432,7 +2436,7 @@ var finalPrice = priceRef.value || price;
   // A ball game has no genre: an arena's default genre must not label it.
   if(et==='sports')finalG=rawG;
 
-  var out={id:id,d:date,v:venue,c:city,r: (lookupVenueMeta(venue, venueRegistry).region) || cityToRegion(city),p:finalPrice,t:time,t_show:t_show,te:timeEnd,age:age,et:et,so:ticketRawSoldOut_(ev),pit:false,a:artists.length?artists:[''],g:finalG,s:source,sg:finalSg,lk:flatLk,ln:ln,pr:pr,links:Object.keys(links).length?links:undefined,n:[],da:mentry.da||null,dm:mentry.dm||null,fs:mentry.fs||undefined,aka:ev._aka&&ev._aka.length?ev._aka.slice():undefined,rec:!!ev._recurring,dj:!!(ev._ebIsDJ),community:isCommunity||false,submittedBy:isCommunity?(ev._submittedBy||''):undefined,_pending:isCommunity?(ev._pending||false):undefined,maps_url: ev.maps_url || '',...withSourceVenueLoc_(lookupVenueMeta(venue,venueRegistry),ev._venueLoc)};
+  var out={id:id,d:date,v:venue,c:city,r: (lookupVenueMeta(venue, venueRegistry).region) || cityToRegion(city),p:finalPrice,t:time,t_show:t_show,te:timeEnd,age:age,et:et,so:ticketRawSoldOut_(ev),pit:false,a:artists.length?artists:[''],g:finalG,s:source,sg:finalSg,lk:flatLk,ln:ln,pr:pr,links:Object.keys(links).length?links:undefined,n:[],da:mentry.da||null,dm:mentry.dm||null,fs:mentry.fs||undefined,aka:ev._aka&&ev._aka.length?ev._aka.slice():undefined,rec:!!ev._recurring,dj:!!(ev._ebIsDJ),community:isCommunity||false,_pending:isCommunity?(ev._pending||false):undefined,maps_url: ev.maps_url || '',...withSourceVenueLoc_(lookupVenueMeta(venue,venueRegistry),ev._venueLoc)};
   // v2.81: vg = the venue's default genre; gv = this show's genre is only that.
   var vDef=venueDefaultGenre_(venue,venueRegistry||{},overrides||{});
   if(vDef)out.vg=currentGenreNames_([vDef])[0];

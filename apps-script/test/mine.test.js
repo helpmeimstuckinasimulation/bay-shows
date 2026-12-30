@@ -20,7 +20,7 @@ function loadClient() {
   return ctx.__c;
 }
 
-const ME = 'me@example.com';
+const MINE = new Set(['e', 'g']);   // ids this person added (overrides `added`)
 const TODAY = '2026-12-07';
 
 test('myChangeList skips past and undated shows, so the count matches the view', () => {
@@ -30,13 +30,13 @@ test('myChangeList skips past and undated shows, so the count matches the view',
     { id: 'b', d: '2026-12-05', _edited: true },                    // past edit
     { id: 'c', _localAdd: true },                                   // undated
     { id: 'd', d: TODAY, _cancelPending: true },                    // today: counts
-    { id: 'e', d: '2026-12-20', community: true, submittedBy: ME }, // mine
-    { id: 'f', d: '2026-12-20', community: true, submittedBy: 'x@y' },
-    { id: 'g', d: '2026-12-21' },
+    { id: 'e', d: '2026-12-20', community: true },                 // mine
+    { id: 'f', d: '2026-12-20', community: true },                 // someone else's
+    { id: 'g', d: '2026-12-21' },                                   // a source's show, never an add
     { id: 'd', d: TODAY, _edited: true },                           // same id twice
   ];
-  assert.deepEqual(plain(c.myChangeList(evs, ME, TODAY).map(e => e.id)), ['d', 'e']);
-  assert.deepEqual(plain(c.myChangeList(evs, null, TODAY).map(e => e.id)), ['d']);
+  assert.deepEqual(plain(c.myChangeList(evs, MINE, TODAY).map(e => e.id)), ['d', 'e']);
+  assert.deepEqual(plain(c.myChangeList(evs, new Set(), TODAY).map(e => e.id)), ['d']);
 });
 
 test('pruneOverrides drops past adds and edits/cancels for shows gone from the feed', () => {

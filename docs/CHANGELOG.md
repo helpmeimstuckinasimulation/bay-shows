@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 29, 2026
 
+- **19.116** Privacy: the listings the app downloads no longer include the email address of the person who added, edited or cancelled a show. The ✏ and "community" badges no longer name them either. **Mine** still lists the shows you add, on all your signed-in devices.
 - **Listings** Some artists no longer show another artist's links and genre: DJs matched to a singer or band with a similar name, such as DJ Warning, and names like Spy matched to S.P.Y.
 - **Listings** A few artists lost their Spotify link when they were looked up again this week, such as Sid Sriram. The app now searches Spotify for them again.
 

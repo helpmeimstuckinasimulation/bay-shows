@@ -168,7 +168,11 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.115
+// BAY SHOWS PWA  v19.116
+//
+// Changes vs v19.115 (Darin): no email addresses in the feed (Apps Script v2.102).
+//   The ✏ and "community" badges no longer say who sent a change, and Mine knows
+//   the shows you added by id, synced with your marks.
 //
 // Changes vs v19.114 (Darin): the Mine and ♥ buttons beside the search box no
 //   longer show counts, so the box is wider.
@@ -810,7 +814,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.115';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.116';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -853,7 +857,7 @@ const GOOG_TAGS_FILE  = 'bay_shows_tags.json';
 const GOOG_UNSTARRED_FILE = 'bay_shows_unstarred.json';   // v19.9: {tagId: {t, d}}, merged with stars per show
 const GOOG_SEEN_FILE  = 'bay_shows_seen.json';   // v19.7: last-visit marker, max-merged
 const GOOG_HIDDEN_FILE = 'bay_shows_hidden.json';   // v19.11: {h: {id: ts}, u: {id: {t, d}}} ✕-hidden shows
-const GOOG_MARKS_FILE = 'bay_shows_marks.json';     // {t, u, dj, edits, cancels}, see MARKS block
+const GOOG_MARKS_FILE = 'bay_shows_marks.json';     // {t, u, dj, edits, cancels, added}, see MARKS block
 const GOOG_CLICKS_FILE = 'bay_shows_listen_clicks.json'; // v19.53: taps on listen links (LISTEN block)
 const GOOG_FOLLOWS_FILE = 'bay_shows_follows.json'; // v19.11: follows + not following, merged per name
 const GDRIVE_FILEID_KEY = 'bay-gdrive-fileid-v1';
@@ -1170,6 +1174,7 @@ function syncHiddenWithDrive(token) {
 //   t {id: ms}, u {id: {t, d}}      ticket marks and cleared ones, merged like stars
 //   dj {id: {v: 'dj'|'live', t}}    newest wins; t 0 = made before marks synced
 //   edits [{event_id, fields, submittedAt}], cancels [{event_id, submittedAt}]
+//   added [{event_id, submittedAt}]  shows this person added, for the Mine tab
 // Two devices' edits of one show are joined field by field, newest field wins.
 // Records for shows older than STAR_UNSTAR_KEEP_DAYS (marks) or already past
 // (edits, cancellations) are dropped by the date in the show's id.
@@ -1208,13 +1213,16 @@ function mergeOwnChanges(a, b, today, join) {
   return Object.keys(by).sort().map(k => by[k]);
 }
 function mergeMarks(a, b, today) {
-  const x = markObj(a), y = markObj(b);
+  const x = markObj(a), y = markObj(b), oldest = markDaysAgo(today, STAR_UNSTAR_KEEP_DAYS);
+  const newest = (p, q) => (starTs(p.submittedAt) > starTs(q.submittedAt) ? p : q);
   const tk = mergeStarState(markObj(x.t), markObj(x.u), markObj(y.t), markObj(y.u), today, STAR_UNSTAR_KEEP_DAYS);
   return {
     t: tk.stars, u: tk.unstars,
-    dj: mergeDjMarks(x.dj, y.dj, markDaysAgo(today, STAR_UNSTAR_KEEP_DAYS)),
+    dj: mergeDjMarks(x.dj, y.dj, oldest),
     edits: mergeOwnChanges(x.edits, y.edits, today, joinEdits),
-    cancels: mergeOwnChanges(x.cancels, y.cancels, today, (p, q) => (starTs(p.submittedAt) > starTs(q.submittedAt) ? p : q)),
+    cancels: mergeOwnChanges(x.cancels, y.cancels, today, newest),
+    // An added show's id has the day it was sent, not the show's date.
+    added: mergeOwnChanges(x.added, y.added, today, newest).filter(r => !(markIdDate(r.event_id) < oldest)),
   };
 }
 const sortedJson = v => JSON.stringify(v, (k, o) => (o && typeof o === 'object' && !Array.isArray(o)
@@ -1223,13 +1231,13 @@ function readLocalMarks() {
   const ov = markObj(lsGet(OVERRIDES_KEY, null)), times = lsGet(DJ_TIMES_KEY, {});
   const dj = {};
   for (const [id, v] of Object.entries(lsGet(DJ_OVERRIDE_KEY, {}))) dj[id] = { v, t: starTs(times[id]) };
-  return { t: lsGet(TICKETS_KEY, {}), u: lsGet(UNTICKETED_KEY, {}), dj, edits: ov.edits, cancels: ov.cancels };
+  return { t: lsGet(TICKETS_KEY, {}), u: lsGet(UNTICKETED_KEY, {}), dj, edits: ov.edits, cancels: ov.cancels, added: ov.added };
 }
 function writeLocalMarks(m) {
   lsSet(TICKETS_KEY, m.t); lsSet(UNTICKETED_KEY, m.u);
   lsSet(DJ_OVERRIDE_KEY, Object.fromEntries(Object.entries(m.dj).map(([id, x]) => [id, x.v])));
   lsSet(DJ_TIMES_KEY, Object.fromEntries(Object.entries(m.dj).map(([id, x]) => [id, x.t])));
-  lsSet(OVERRIDES_KEY, { ...loadOverrides(), edits: m.edits, cancels: m.cancels });
+  lsSet(OVERRIDES_KEY, { ...loadOverrides(), edits: m.edits, cancels: m.cancels, added: m.added });
 }
 let _marksSyncChain = Promise.resolve();
 function syncMarksWithDrive(token) {
@@ -1238,7 +1246,7 @@ function syncMarksWithDrive(token) {
     // Local is read after the round trip, so a tap made during it is kept.
     const m = mergeMarks(readLocalMarks(), remote, todayStr());
     writeLocalMarks(m);
-    const empty = !Object.keys(m.t).length && !Object.keys(m.u).length && !Object.keys(m.dj).length && !m.edits.length && !m.cancels.length;
+    const empty = !Object.keys(m.t).length && !Object.keys(m.u).length && !Object.keys(m.dj).length && !m.edits.length && !m.cancels.length && !m.added.length;
     if (remote ? sortedJson(m) !== sortedJson(remote) : !empty) await driveWrite(token, GOOG_MARKS_FILE, m);
     return m;
   };
@@ -4116,14 +4124,16 @@ function weekendRange(now) {
 // v19.16: the count and the view share one predicate, so the badge can't count
 // shows the view won't list (past dates, ids that left the feed). Before this the
 // count took every override ever saved in localStorage; the view only upcoming.
-function isMyChange(e, email) {
-  return !!((email && e.community && e.submittedBy === email) ||
+// v19.116: shows this person added are known by id (`added`, synced in the marks
+// file), because the public feed no longer says who sent them.
+function isMyChange(e, added) {
+  return !!((e.community && added && added.has(e.id)) ||
             e._localAdd || e._edited || e._editPending || e._cancelPending);
 }
-function myChangeList(events, email, today) {
+function myChangeList(events, added, today) {
   const seen = new Set(), out = [];
   for (const e of events) {
-    if (!e || !e.id || !e.d || e.d < today || seen.has(e.id) || !isMyChange(e, email)) continue;
+    if (!e || !e.id || !e.d || e.d < today || seen.has(e.id) || !isMyChange(e, added)) continue;
     seen.add(e.id); out.push(e);
   }
   return out;
@@ -5184,11 +5194,11 @@ const EventCard = React.memo(function EventCard({ event, fm, pick, showHidden, t
         (event.community || event._manual || event.so === 'community' || event.so === 'manual') &&
           React.createElement("span", {
             style: inlineBadge('#4488cc'),
-            title: event.submittedBy ? `submitted by ${event.submittedBy}` : 'community submission'
+            title: 'community submission'
           }, event.community || event.so === 'community' ? "community" : "local"),
         event._edited && React.createElement("span", {
           style: inlineBadge('#47b8ff'),
-          title: event._editedBy ? `edited by ${event._editedBy}` : 'edited'
+          title: 'edited'
         }, "✏"),
         (event._editPending || event._cancelPending) && React.createElement("span", { style: inlineBadge('#f59e0b') }, "pending")
       ),
@@ -8849,8 +8859,8 @@ function App() {
   // v19.16: count and view share myChangeList (MINE block); past/orphaned
   // overrides are pruned from localStorage once a feed is loaded.
   const myChangeEvents = useMemo(
-    () => myChangeList(allEvents, driveUser && driveUser.email, todayStr()),
-    [allEvents, driveUser]);
+    () => myChangeList(allEvents, new Set((loadOverrides().added || []).map(a => a.event_id)), todayStr()),
+    [allEvents, overridesTick]);
   const myChangeCount = myChangeEvents.length;
 
   useEffect(() => {
@@ -9147,11 +9157,13 @@ function App() {
   const submitAdd = useCallback(payload => {
     const now = Date.now(), shared = !!(driveUser && COMMUNITY_ENDPOINT);
     const ev = shared
-      ? { ...payload, id: newAddId(todayStr()), so: 'community', s: 'community', community: true, submittedBy: driveUser.email }
+      ? { ...payload, id: newAddId(todayStr()), so: 'community', s: 'community', community: true }
       : { ...payload, id: `manual-${now}`, so: 'manual' };
     const ov = loadOverrides();
     ov.adds = [{ ...ev, da: now, dm: now, submittedAt: now }, ...ov.adds];
+    if (shared) ov.added = [...(ov.added || []), { event_id: ev.id, submittedAt: now }];
     saveOverrides(ov); setOverridesTick(t => t + 1);
+    if (shared) _debouncedMarksSync.current();
     if (shared) sendEdit(driveUser.email, { type: 'add', id: ev.id, event: editForSheet(payload) });
   }, [driveUser, sendEdit]);
 
