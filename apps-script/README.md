@@ -2,7 +2,7 @@
 
 Source for the Apps Script project that builds the event feed
 (The List via foopee with riotlist fallback, 19hz, Ticketmaster, SeatGeek,
-Eventbrite, Eventim, DICE, Yoshi's, Paramount, DNA Lounge; MusicBrainz/Last.fm
+Eventbrite, Eventim, DICE, Yoshi's, Paramount; MusicBrainz
 enrichment; taxonomy + venue registry Sheets) and serves the web app `index.html` calls.
 
 - Script: https://script.google.com/home/projects/15angQa4VabIpdrEPN9jQVHGAgKZn-3g3gkHOphS3zASYBlkJHKpHK02_/edit
@@ -17,7 +17,7 @@ API keys are read from **Script Properties** (Project Settings > Script properti
 | `EB_API_KEY` | Eventbrite |
 | `TM_API_KEY` | Ticketmaster Discovery |
 | `SG_API_KEY` | SeatGeek (`client_id`) |
-| `LASTFM_API_KEY` | Last.fm artist tags |
+| `LASTFM_API_KEY` | Last.fm artist tags (no longer answers: since 2026-12-01 Last.fm needs a paid Pro account) |
 | `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | Optional (v2.50): Spotify artist search for missing Spotify links (`ArtistLookup.js`) |
 | `SIMILAR_OFF` | Optional (v2.67): `1` stops the ListenBrainz similar-artist lookups in the 4-hourly backfill (`Similar.js`) |
 | `NAME_CASE_OFF` | Optional (v2.96): `1` shows act names exactly as the sources type them, caps included (`NameCase.js`) |

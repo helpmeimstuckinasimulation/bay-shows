@@ -23,7 +23,7 @@ Properties and Cloudflare Worker secrets.
 | Piece | Where | Deploys by |
 |---|---|---|
 | Front end: `index.html`, `sw.js`, `manifest.json`, `auth.html`, icons | repo root | GitHub Pages from `main` (no build step) |
-| Feed builder + community POST endpoint | [`apps-script/`](apps-script/README.md) (clasp) | `clasp push` + `clasp redeploy` (manual) |
+| Feed builder + community POST endpoint | [`apps-script/`](apps-script/README.md) (clasp) | GitHub Actions on merge to `main` (`clasp push` + `clasp redeploy`) |
 | OAuth / Drive token refresh, feed edge copy | `bay-shows-auth-worker.js`, `wrangler.toml` | Cloudflare Workers Builds on merge to `main` |
 
 ### Front end
@@ -84,11 +84,13 @@ build does the same as a fallback. The version sheet reads the live version from
 | 19hz | Bay Area listing, one-off and recurring events |
 | Ticketmaster, SeatGeek, Eventbrite | APIs, keyed per venue / organizer |
 | Eventim, DICE | per-venue scrapes / public APIs |
-| Yoshi's, Paramount Theatre, DNA Lounge | venue sites / iCal |
+| Yoshi's, Paramount Theatre | venue sites |
 | Community | signed-in users' add/edit/cancel POSTs (`doPost`), allowlisted by email |
 
-Genre inference uses source tags plus a MusicBrainz / Last.fm artist cache
+Genre inference uses source tags plus a MusicBrainz artist cache
 (filled by `backfillMusicBrainz` on its own 4-hour trigger, not during the build).
+The cache still holds older Last.fm tags; new Last.fm lookups stopped working on
+2026-12-01, when its API began to need a paid Pro account.
 
 Google Sheets in the project Drive folder:
 
@@ -196,8 +198,10 @@ When you change anything the service worker precaches (including the React
 URLs), bump `CACHE_VERSION` in `sw.js` so installed clients pick it up; the app
 shows an update prompt when the new worker is waiting.
 
-**Apps Script:** see [`apps-script/README.md`](apps-script/README.md). In short,
-from Google Cloud Shell:
+**Apps Script:** edit on a branch, open a PR, merge. A merge that touches
+`apps-script/src/` runs the tests, pushes the code and redeploys the live version
+(workflow *Deploy Apps Script*). Details: [`apps-script/README.md`](apps-script/README.md).
+If the workflow is down, the manual fallback from Google Cloud Shell is:
 
 ```bash
 cd bay-shows/apps-script
@@ -213,7 +217,8 @@ URL, which would orphan the one hardcoded in `index.html`.
 `npx wrangler secret put NAME` or the dashboard, never in `wrangler.toml`.
 
 **Smoke test** ([`smoke/smoke.mjs`](smoke/smoke.mjs), workflow *App smoke
-test*): after every Pages deploy, daily at ~7:20 AM PT, and on demand, it loads
+test*): after every Pages deploy, daily (scheduled for 15:20 UTC, but
+GitHub often starts it hours later), and on demand, it loads
 the live app in a phone-sized headless Chromium and checks that shows render,
 the feed came from the Worker's edge copy, the live `index.html`/`sw.js` carry
 the deployed commit's versions, the service worker's cache holds that release,
