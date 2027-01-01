@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. How everything works: see the [user guide](USER_GUIDE.md). "Listings" entries improve the show information itself and reach everyone without an app update.
 
+## December 31, 2026
+
+- **19.117** Swipe shows on a phone or tablet. Swipe left a little for Not following and Hide buttons, or all the way to hide the show at once. Swipe right to star a show or take its star off. Hiding a show, by swiping or from the ⋯ menu, now shows an Undo button for a few seconds. You can also swipe down to close menus, filters, and artist and venue pages.
+
 ## December 29, 2026
 
 - **19.116** Privacy: the listings the app downloads no longer include the email address of the person who added, edited or cancelled a show. The ✏ and "community" badges no longer name them either. **Mine** still lists the shows you add, on all your signed-in devices.

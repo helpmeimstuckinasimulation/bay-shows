@@ -168,7 +168,13 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.116
+// BAY SHOWS PWA  v19.117
+//
+// Changes vs v19.116 (Darin): swipes on a show card, as in iMessage (SWIPE block).
+//   Left: a short swipe shows Not following and Hide buttons, a long one hides at
+//   once. Right: star or unstar. Hiding a show, here or in the ⋯ menu, shows
+//   "Hidden … Undo" for a few seconds. Not following asks which artist or venue
+//   (MuteSheet). Swiping down closes sheets and artist/venue pages (useSheetDrag).
 //
 // Changes vs v19.115 (Darin): no email addresses in the feed (Apps Script v2.102).
 //   The ✏ and "community" badges no longer say who sent a change, and Mine knows
@@ -814,7 +820,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.116';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.117';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -4513,6 +4519,7 @@ const THEME_ROWS = [
 function ThemeButton() {
   const [choice, shown] = useTheme();
   const [sheet, setSheet] = useState(false);
+  const sheetDrag = useSheetDrag(() => setSheet(false));
   const item = { display: 'block', width: '100%', textAlign: 'left', padding: '14px 12px', fontSize: '14px', color: 'var(--text)', borderBottom: '1px solid var(--border2)' };
   return React.createElement(React.Fragment, null,
     React.createElement("button", {
@@ -4524,7 +4531,7 @@ function ThemeButton() {
         style: { position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.45)' },
         onClick: () => setSheet(false),
       },
-        React.createElement("div", { role: 'radiogroup', 'aria-label': 'Theme', style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
+        React.createElement("div", { ...sheetDrag, role: 'radiogroup', 'aria-label': 'Theme', style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
           React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)', padding: '8px 12px', letterSpacing: '0.04em' } }, "THEME (THIS DEVICE)"),
           THEME_ROWS.map(t => React.createElement("button", {
             key: t.id, role: 'radio', 'aria-checked': choice === t.id,
@@ -4558,6 +4565,7 @@ const versionStatus = (mine, live) => live === null ? 'Checking the live version
 
 // The version in the bottom bar. Its sheet has the live version, guide and change log.
 function VersionButton({ onUpdate, ready, meta }) {
+  const sheetDrag = useSheetDrag(() => setSheet(false));
   const [sheet, setSheet] = useState(false);
   const [live, setLive] = useState(null);
   useEffect(() => {
@@ -4584,7 +4592,7 @@ function VersionButton({ onUpdate, ready, meta }) {
         style: { position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.45)' },
         onClick: () => setSheet(false),
       },
-        React.createElement("div", { role: 'dialog', 'aria-label': 'About Bay Shows', style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
+        React.createElement("div", { ...sheetDrag, role: 'dialog', 'aria-label': 'About Bay Shows', style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
           React.createElement("div", { style: { padding: '8px 12px 12px', borderBottom: '1px solid var(--border2)' } },
             React.createElement("div", { style: { fontSize: '14px', fontWeight: 700, color: 'var(--text)' } }, `Bay Shows ${APP_RELEASE}`),
             React.createElement("div", { role: 'status', style: { fontSize: '11px', color: 'var(--text2)', marginTop: '4px' } }, versionStatus(APP_RELEASE, live)),
@@ -4611,7 +4619,7 @@ const S = {
   logo: { fontSize: '22px', lineHeight: 1, color: 'var(--accent)', flexShrink: 0 },
   title: { fontSize: '16px', fontWeight: 700, letterSpacing: '0.08em', color: 'var(--text)', flex: 1 },
   subtitle: { fontSize: '10px', color: 'var(--text3)', letterSpacing: '0.06em' },
-  scroll: { flex: 1, overflowY: 'auto', paddingBottom: 'calc(16px + var(--safe-bottom))' },
+  scroll: { flex: 1, overflowY: 'auto', overflowX: 'hidden', paddingBottom: 'calc(16px + var(--safe-bottom))' },
   dayGroup: { padding: '0' },
   dayHeader: { padding: '8px 16px 5px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.12em', color: 'var(--text3)', textTransform: 'uppercase', position: 'sticky', top: 0, background: 'var(--bg)', zIndex: 5, borderBottom: '1px solid var(--border2)' },
   timeDivider: { padding: '4px 16px', fontSize: '10px', color: 'var(--text3)', letterSpacing: '0.08em', borderBottom: '1px solid var(--border2)', background: 'var(--bg2)' },
@@ -4643,7 +4651,7 @@ const S = {
   statusBar: { paddingTop: '4px', paddingInline: 'max(16px, min(28px, var(--safe-bottom)))', justifyContent: 'center', fontSize: '10px', color: 'var(--text3)', borderTop: '1px solid var(--border2)', flexShrink: 0, display: 'flex', gap: '8px', alignItems: 'center', whiteSpace: 'nowrap', paddingBottom: 'max(4px, calc(var(--safe-bottom) - 16px))', background: 'var(--bg)' },
   barBtn: { fontSize: '10px', border: '1px solid var(--border2)', borderRadius: 'var(--radius)', padding: '1px 6px', color: 'var(--text3)', flexShrink: 0, whiteSpace: 'nowrap' },
   modal: { position: 'fixed', inset: 0, background: 'var(--scrim)', zIndex: 100, display: 'flex', alignItems: 'flex-end', justifyContent: 'center', backdropFilter: 'blur(4px)' },
-  modalInner: { background: 'var(--bg2)', borderRadius: '12px 12px 0 0', padding: '20px 16px', width: '100%', maxWidth: '600px', maxHeight: 'calc(var(--app-h) * 0.8)', overflowY: 'auto', paddingBottom: 'calc(20px + var(--safe-bottom))', border: '1px solid var(--border)', borderBottom: 'none' },
+  modalInner: { position: 'relative', background: 'var(--bg2)', borderRadius: '12px 12px 0 0', padding: '20px 16px', width: '100%', maxWidth: '600px', maxHeight: 'calc(var(--app-h) * 0.8)', overflowY: 'auto', paddingBottom: 'calc(20px + var(--safe-bottom))', border: '1px solid var(--border)', borderBottom: 'none' },
   modalTitle: { fontSize: '13px', fontWeight: 700, marginBottom: '0', letterSpacing: '0.06em' },
   inputGroup: { marginBottom: '12px' },
   label: { fontSize: '10px', color: 'var(--text3)', letterSpacing: '0.08em', display: 'block', marginBottom: '4px' },
@@ -4674,6 +4682,16 @@ const ANIM_STYLE = `
   @keyframes slideDown { from{opacity:0;transform:translateY(-6px)} to{opacity:1;transform:translateY(0)} }
   .card-hover:hover { background: var(--bg2) !important; }
   .card-dim > :not(.dim-keep) { opacity: 0.4; }
+  .swipe-act { position: absolute; top: 0; bottom: 0; width: var(--swipe, 0); transition: width var(--swipe-ms, 0ms) ease-out; display: flex; overflow: hidden; white-space: nowrap; font-size: 12px; font-weight: 700; line-height: 1.3; }
+  .swipe-act > * { flex: 1 1 0; min-width: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; text-align: center; letter-spacing: 0.02em; font-size: 12px; }
+  .swipe-mute { background: var(--border); color: var(--text); transition: flex-grow 0.12s ease-out; display: block !important; }
+  .swipe-hide { background: var(--red); color: var(--bg); }
+  .swipe-star { background: var(--border); color: var(--text); }
+  [data-swipe=armed] .swipe-mute { flex-grow: 0; }
+  [data-swipe=armed] .swipe-star { background: var(--accent); color: var(--bg); }
+  @media (pointer: coarse) {
+    [data-sheet]::before { content: ''; position: absolute; top: 6px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--border); }
+  }
   .filter-scroll::-webkit-scrollbar { display: none; }
   ::placeholder { color: var(--text3); }
   .sheet-rows > :last-child { border-bottom: none !important; }
@@ -4728,8 +4746,10 @@ const formCell = (label, control, flex) =>
 const formRow = (...cells) => React.createElement("div", { style: { display: 'flex', gap: '8px' } }, ...cells);
 
 function EventFormSheet({ title, onClose, children }) {
+  const typed = useRef(false);   // then only ×, or a tap outside, closes it: a swipe is too easy to do by accident
+  const sheetDrag = useSheetDrag(onClose, () => !typed.current);
   return React.createElement("div", { style: S.modal, onClick: onClose },
-    React.createElement("div", { style: { ...S.modalInner, padding: '12px 16px calc(12px + var(--safe-bottom))', maxHeight: 'calc(var(--app-h) * 0.9)', overflowY: 'auto' }, onClick: e => e.stopPropagation() },
+    React.createElement("div", { ...sheetDrag, style: { ...S.modalInner, padding: '12px 16px calc(12px + var(--safe-bottom))', maxHeight: 'calc(var(--app-h) * 0.9)', overflowY: 'auto' }, onChange: () => { typed.current = true; }, onClick: e => e.stopPropagation() },
       React.createElement("div", { style: { display: 'flex', alignItems: 'center', marginBottom: '4px' } },
         React.createElement("div", { style: { ...S.modalTitle, flex: 1 } }, title),
         React.createElement("button", { 'aria-label': 'Close without saving', style: { color: 'var(--text3)', fontSize: '20px', lineHeight: 1, padding: '8px 12px', margin: '-4px -12px -4px 0' }, onClick: onClose }, "×")
@@ -4926,6 +4946,7 @@ function CardMore({ event, opener, hasTicket, onToggleTicket, onHide, onEdit, is
   const [note, setNote] = useState('');
   if (opener) opener.current = () => { setNote(''); setSheet(true); try { navigator.vibrate && navigator.vibrate(10); } catch (_) {} };
   const close = () => { setSheet(false); setNote(''); };
+  const sheetDrag = useSheetDrag(close);
   // Capture + stop: on an artist or venue page, Escape closes this menu, not the page.
   useEffect(() => {
     if (!sheet) return undefined;
@@ -4948,7 +4969,7 @@ function CardMore({ event, opener, hasTicket, onToggleTicket, onHide, onEdit, is
         style: { position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.45)' },
         onClick: ev => { ev.stopPropagation(); close(); },
       },
-        React.createElement("div", { className: 'sheet-rows', role: 'dialog', 'aria-label': 'Show actions', style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
+        React.createElement("div", { ...sheetDrag, className: 'sheet-rows', role: 'dialog', 'aria-label': 'Show actions', style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
           React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)', padding: '8px 12px', letterSpacing: '0.04em' } }, calTitle(event)),
           event.maps_url && React.createElement("a", { href: event.maps_url, target: '_blank', rel: 'noopener', style: item, onClick: ev => { ev.stopPropagation(); close(); } }, "📍  Map"),
           React.createElement("a", {
@@ -4996,18 +5017,279 @@ function useCardHold(openerRef) {
     onClickCapture: ev => { if (held.current) { ev.stopPropagation(); ev.preventDefault(); held.current = false; } },
   };
 }
+
+// ── Swipes (v19.117) ─────────────────────────────────────────────
+// SWIPE_BEGIN (tested by apps-script/test/swipe.test.js)
+// Like a conversation in iMessage. Left: a short swipe leaves Not following and Hide
+// showing, a long one hides the show on release. Right: stars or unstars it.
+const SWIPE_LOCK_PX = 10;    // = the movement that ends a long press (useCardHold)
+const SWIPE_BTN_PX  = 84;    // width of each button a short left swipe leaves
+const SWIPE_OPEN_PX = SWIPE_BTN_PX * 2;
+const SWIPE_STAR_PX = 72;
+const SWIPE_EDGE_PX = 24;    // a right swipe from the screen's edge is the phone's own Back
+const SWIPE_FLICK   = 0.3;   // px per ms
+const swipeFullPx = width => Math.min(Math.max(width * 0.6, SWIPE_OPEN_PX + 50), 280);
+// 'left', 'right', 'open' (the buttons were showing), 'no' = leave it to scrolling,
+// null = too early to say. can = { left, right }, startX = where the finger came down.
+function swipeDir(dx, dy, open, can, startX) {
+  if (Math.hypot(dx, dy) <= SWIPE_LOCK_PX) return null;
+  if (Math.abs(dx) <= Math.abs(dy) * 1.2) return 'no';
+  if (open) return 'open';
+  if (dx < 0) return can.left ? 'left' : 'no';
+  return can.right && startX >= SWIPE_EDGE_PX ? 'right' : 'no';
+}
+// Where the card sits: negative = moved left.
+function swipeOffset(dx, dir, width) {
+  if (dir === 'right') return Math.max(0, Math.min(SWIPE_STAR_PX + 40, dx));
+  return Math.max(-width, Math.min(0, dx - (dir === 'open' ? SWIPE_OPEN_PX : 0)));
+}
+// Far enough that letting go acts at once.
+const swipeArmed = (x, dir, width) => (dir === 'right' ? x >= SWIPE_STAR_PX : -x >= swipeFullPx(width));
+// What letting go does. v = speed at release, negative = leftward.
+function swipeEnd(x, v, width, dir) {
+  if (dir === 'right') return swipeArmed(x, dir, width) && v > -SWIPE_FLICK ? 'star' : 'close';
+  if (v > SWIPE_FLICK) return 'close';
+  if (swipeArmed(x, dir, width)) return 'hide';
+  // Opening takes 50px, and so does putting open buttons away.
+  return v < -SWIPE_FLICK || -x >= (dir === 'open' ? SWIPE_OPEN_PX - 50 : 50) ? 'open' : 'close';
+}
+// Swiping a sheet down. Does letting go at y close it?
+const sheetCloses = (y, v) => y > 110 || (y > 30 && v > 0.5);
+// SWIPE_END
+const stillMotion = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+// React's own touch handlers can't stop a scroll (they are passive), so these are added by hand.
+function touchListeners(start, drag, end) {
+  const on = [['touchstart', start, { passive: true }], ['touchmove', drag, { passive: false }], ['touchend', end, { passive: false }], ['touchcancel', end, { passive: true }]];
+  return {
+    add: el => on.forEach(([type, fn, opt]) => el.addEventListener(type, fn, opt)),
+    remove: el => on.forEach(([type, fn]) => el.removeEventListener(type, fn)),
+  };
+}
+const dragStart = t => ({ x: t.clientX, y: t.clientY, at: Date.now(), off: 0, v: 0, last: null, lastAt: Date.now() });
+function dragSpeed(g, pos) {
+  const now = Date.now();
+  if (g.last === null) g.last = pos;
+  else if (now > g.lastAt) { g.v = (pos - g.last) / (now - g.lastAt); g.last = pos; }
+  g.lastAt = now;
+}
+const endSpeed = g => (Date.now() - g.lastAt > 80 ? 0 : g.v);   // a finger that stopped first isn't a flick
+
+// The card is moved directly, not through React, so a drag doesn't redraw it. Its
+// buttons sit just outside it, as wide as the gap it leaves (--swipe).
+// `live.current` = { left, right, stays, onHide, onStar }; stays = a hidden card remains on screen.
+function makeCardSwipe(live, setSide) {
+  let el = null, g = null, open = false, leaving = false, restTimer = null;
+  const move = (x, ms) => {
+    if (!el) return;
+    const t = ms && !stillMotion() ? ms : 0;
+    el.style.transition = t ? `transform ${t}ms ease-out` : 'none';
+    el.style.setProperty('--swipe-ms', t + 'ms');
+    el.style.setProperty('--swipe', Math.abs(x) + 'px');
+    el.style.transform = x ? `translateX(${x}px)` : '';
+  };
+  const arm = on => { if (el) { if (on) el.dataset.swipe = 'armed'; else delete el.dataset.swipe; } };
+  // A touch anywhere else puts the buttons away, and if it was a tap, does nothing more.
+  const swallow = ev => { ev.stopPropagation(); ev.preventDefault(); };
+  const outside = ev => {
+    if (!el || el.contains(ev.target)) return;
+    close();
+    document.addEventListener('click', swallow, { capture: true, once: true });
+    setTimeout(() => document.removeEventListener('click', swallow, true), 600);
+  };
+  const setOpen = on => {
+    open = on;
+    document.removeEventListener('touchstart', outside, true);
+    if (on) document.addEventListener('touchstart', outside, { passive: true, capture: true });
+  };
+  const close = () => {
+    setOpen(false); move(0, 180);
+    clearTimeout(restTimer); restTimer = setTimeout(() => { arm(false); setSide(null); }, 200);
+  };
+  const hide = () => {
+    if (leaving || !el) return;
+    const { stays, onHide } = live.current, node = el;
+    setOpen(false);
+    if (stays || stillMotion()) { move(0, 0); arm(false); setSide(null); onHide(); return; }
+    leaving = true;
+    arm(true); move(-node.offsetWidth, 160);
+    setTimeout(() => {   // then the gap closes
+      Object.assign(node.style, { height: node.offsetHeight + 'px', overflow: 'hidden' });
+      void node.offsetHeight;
+      Object.assign(node.style, { transition: 'height 140ms ease-out, padding 140ms ease-out', height: '0', paddingTop: '0', paddingBottom: '0' });
+    }, 170);
+    setTimeout(() => { leaving = false; onHide(); }, 320);
+  };
+  const start = ev => {
+    g = null;
+    const { left, right } = live.current;
+    if (leaving || !(left || right) || ev.touches.length !== 1) return;
+    g = { ...dragStart(ev.touches[0]), dir: null, armed: false };
+  };
+  const drag = ev => {
+    if (!g) return;
+    const t = ev.touches[0], dx = t.clientX - g.x;
+    if (!g.dir) {
+      const dir = swipeDir(dx, t.clientY - g.y, open, live.current, g.x);
+      if (!dir) return;
+      // Scrolling, a long press, a second finger, or a scroll the browser already began.
+      if (dir === 'no' || Date.now() - g.at >= CAL_HOLD_MS || ev.touches.length > 1 || !ev.cancelable) { if (open) close(); g = null; return; }
+      g.dir = dir;
+      clearTimeout(restTimer); arm(false); setSide(dir === 'right' ? 'right' : 'left');
+    }
+    if (ev.cancelable) ev.preventDefault();
+    const width = el.offsetWidth;
+    dragSpeed(g, t.clientX);
+    g.off = swipeOffset(dx, g.dir, width);
+    move(g.off, 0);
+    const armed = swipeArmed(g.off, g.dir, width);
+    if (armed !== g.armed) { g.armed = armed; arm(armed); try { navigator.vibrate && navigator.vibrate(10); } catch (_) {} }
+  };
+  const end = ev => {
+    const s = g; g = null;
+    if (!s || !s.dir) return;
+    if (ev.cancelable) ev.preventDefault();   // no tap on whatever is under the finger
+    const r = ev.type === 'touchcancel' ? 'close' : swipeEnd(s.off, endSpeed(s), el.offsetWidth, s.dir);
+    if (r === 'hide') hide();
+    else if (r === 'open') { setOpen(true); move(-SWIPE_OPEN_PX, 180); }
+    else { close(); if (r === 'star') live.current.onStar(); }
+  };
+  const touch = touchListeners(start, drag, end);
+  return {
+    ref: node => {
+      if (el) { touch.remove(el); clearTimeout(restTimer); g = null; setOpen(false); }
+      el = node;
+      if (el) touch.add(el);
+    },
+    hide, close,
+    // With the buttons showing, a tap elsewhere on the card only puts them away.
+    tap: ev => {
+      if (!open || ev.target.closest('.swipe-act')) return false;
+      swallow(ev); close(); return true;
+    },
+  };
+}
+function useCardSwipe({ tagged, onMute, ...opts }) {
+  const live = useRef(opts); live.current = opts;
+  const [side, setSide] = useState(null);
+  const [swipe] = useState(() => makeCardSwipe(live, setSide));
+  const box = { className: 'swipe-act dim-keep', onClick: ev => ev.stopPropagation() };
+  const buttons = side === 'right'
+    ? React.createElement("div", { ...box, 'aria-hidden': true, style: { right: '100%' } },
+        React.createElement("span", { className: 'swipe-star' }, tagged ? "☆ Unstar" : "★ Star"))
+    : side && React.createElement("div", { ...box, style: { left: '100%' } },
+        onMute && React.createElement("button", { className: 'swipe-mute', onClick: () => { swipe.close(); onMute(); } }, "Not", React.createElement("br"), "following"),
+        React.createElement("button", { className: 'swipe-hide', 'aria-label': 'Hide this show', onClick: () => swipe.hide() }, "✕ Hide"));
+  return [swipe, buttons];
+}
+// Swiping a sheet down closes it, when the part under the finger is scrolled to its top.
+// Spread the result onto the sheet's element. onClose returning false keeps it open.
+function makeSheetDrag(live) {
+  let el = null, g = null;
+  const move = (y, ms) => {
+    if (!el) return;
+    el.style.transition = ms && !stillMotion() ? `translate ${ms}ms ease-out` : 'none';
+    el.style.translate = y ? `0 ${y}px` : '';   // not transform: some sheets are centered with it
+  };
+  const atTop = node => {
+    for (let n = node; n && n !== el.parentNode; n = n.parentNode) if (n.scrollTop > 0) return false;
+    return true;
+  };
+  const start = ev => {
+    const t = ev.target;
+    g = ev.touches.length === 1 && !t.closest('input,select,textarea') && atTop(t) ? { ...dragStart(ev.touches[0]), on: false } : null;
+  };
+  const drag = ev => {
+    if (!g) return;
+    const t = ev.touches[0], dx = t.clientX - g.x, dy = t.clientY - g.y;
+    if (!g.on) {
+      // Decided early: once the browser starts its own scroll or bounce it can't be stopped.
+      if (Math.hypot(dx, dy) < 4) return;
+      if (dy < Math.abs(dx) * 1.5 || ev.touches.length > 1 || !ev.cancelable || ev.defaultPrevented) { g = null; return; }
+      g.on = true;
+    }
+    if (ev.cancelable) ev.preventDefault();
+    dragSpeed(g, t.clientY);
+    g.off = Math.max(0, dy);
+    move(g.off, 0);
+  };
+  const end = ev => {
+    const s = g; g = null;
+    if (!s || !s.on) return;
+    if (ev.cancelable && s.off > SWIPE_LOCK_PX) ev.preventDefault();
+    if (ev.type === 'touchcancel' || !sheetCloses(s.off, endSpeed(s)) || !live.current.canClose()) { move(0, 180); return; }
+    const node = el;
+    move(window.innerHeight, 180);
+    setTimeout(() => {
+      live.current.onClose();
+      setTimeout(() => { if (el === node) move(0, 0); }, 300);   // still open after all
+    }, stillMotion() ? 0 : 170);
+  };
+  const touch = touchListeners(start, drag, end);
+  return node => {
+    if (el) { touch.remove(el); g = null; }
+    el = node;
+    if (el) touch.add(el);
+  };
+}
+function useSheetDrag(onClose, canClose) {
+  const live = useRef(null); live.current = { onClose, canClose: canClose || (() => true) };
+  const [ref] = useState(() => makeSheetDrag(live));
+  return { ref, 'data-sheet': '' };
+}
+// "Not following" from a card: which of its artists, or the venue. Each row is a switch,
+// and switching back restores what it was (a follow stays a follow).
+function MuteSheet({ event, follows, mutedMode, onSetFollow, onClose }) {
+  const sheet = useSheetDrag(onClose);
+  const stateOf = (kind, name) => { const r = (follows || {})[followKey(kind, name)]; return r && validFollowRec(r) ? r.s : ''; };
+  const rows = [...[...new Set(artistArray(event.a))].map(name => ['a', name]), ...(event.v ? [['v', event.v]] : [])];
+  const [was] = useState(() => Object.fromEntries(rows.map(([k, n]) => [k + n, stateOf(k, n)])));
+  useEffect(() => {
+    const esc = ev => { if (ev.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', esc);
+    return () => document.removeEventListener('keydown', esc);
+  }, []);
+  return React.createElement("div", { style: { position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.45)' }, onClick: onClose },
+    React.createElement("div", { ...sheet, className: 'sheet-rows', role: 'dialog', 'aria-label': 'Not following', style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
+      React.createElement("div", { style: { fontSize: '11px', color: 'var(--text2)', padding: '8px 12px', lineHeight: 1.5 } },
+        `Tap who you don't want to see. Shows with only artists you pick here, or at a venue you pick, will be ${mutedMode === 'hide' ? 'hidden' : 'greyed out'}.`),
+      rows.map(([kind, name]) => {
+        const s = stateOf(kind, name), off = s === 'm', before = was[kind + name];
+        return React.createElement("button", {
+          key: kind + name, 'aria-pressed': off,
+          style: { display: 'flex', width: '100%', gap: '12px', alignItems: 'center', justifyContent: 'space-between', textAlign: 'left', padding: '14px 12px', fontSize: '14px', color: off ? 'var(--text3)' : 'var(--text)', borderBottom: '1px solid var(--border2)' },
+          onClick: () => onSetFollow(kind, name, off ? (before === 'm' ? '' : before) : 'm'),
+        },
+          React.createElement("span", { style: { minWidth: 0, overflowWrap: 'anywhere', textDecoration: off ? 'line-through' : 'none' } }, name, kind === 'v' && React.createElement("span", { style: { fontSize: '11px', color: 'var(--text3)' } }, '  venue')),
+          React.createElement("span", { style: { flexShrink: 0, fontSize: '11px', color: off ? 'var(--text2)' : 'var(--accent)' } }, off ? '⊘ Not following' : s === 'f' ? '♥ Following' : ''));
+      })
+    )
+  );
+}
+// "Hidden … Undo" over the bottom bar, after any hide.
+const HIDE_NOTE_MS = 6000;
+function HideNote({ note, onUndo, onDone }) {
+  useEffect(() => { const t = setTimeout(onDone, HIDE_NOTE_MS); return () => clearTimeout(t); }, [note]);
+  return React.createElement("div", {
+    role: 'status',
+    style: { position: 'fixed', left: '50%', transform: 'translateX(-50%)', bottom: 'calc(36px + var(--safe-bottom))', zIndex: 250, maxWidth: 'min(420px, calc(100vw - 32px))', display: 'flex', alignItems: 'center', background: 'var(--bg3)', border: '1px solid var(--border)', borderRadius: '8px', boxShadow: '0 4px 20px rgba(0,0,0,0.35)', fontSize: '12px', color: 'var(--text)' },
+  },
+    React.createElement("span", { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', paddingLeft: '14px' } }, `Hidden: ${note.name}`),
+    React.createElement("button", { style: { flexShrink: 0, minHeight: '44px', padding: '0 16px', fontSize: '12px', fontWeight: 700, color: 'var(--accent)' }, onClick: onUndo }, "Undo")
+  );
+}
 const COARSE_POINTER = !!(typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
 
 // A show opened from a shared link (?show=<id>), on top of whatever tab and
 // filters are active, so a hidden, muted or filtered-out show still appears.
 function SharedShowModal({ id, event, loading, cardProps, onClose }) {
+  const sheetDrag = useSheetDrag(onClose);
   useEffect(() => {
     const h = e => { if (e.key === 'Escape') onClose(); };
     document.addEventListener('keydown', h);
     return () => document.removeEventListener('keydown', h);
   }, []);
   return React.createElement("div", { style: S.modal, onClick: onClose },
-    React.createElement("div", { style: S.modalInner, onClick: e => e.stopPropagation() },
+    React.createElement("div", { ...sheetDrag, style: { ...S.modalInner, overflowX: 'hidden' }, onClick: e => e.stopPropagation() },
       React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' } },
         React.createElement("div", { style: S.modalTitle }, "SHARED SHOW"),
         React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose, 'aria-label': 'Close' }, "×")
@@ -5114,9 +5396,13 @@ function useStableFns(fns) {
   return stable;
 }
 // CARDMEMO_END
-const EventCard = React.memo(function EventCard({ event, fm, pick, showHidden, tagged, hasTicket, isHidden, newSince, canEdit, showEtBadge, onUnhide, onUnmute, onToggleTag, onToggleTicket, onHide, onToggleDJ, onArtistClick, onVenueClick, onEdit }) {
+const EventCard = React.memo(function EventCard({ event, fm, pick, showHidden, tagged, hasTicket, isHidden, newSince, canEdit, showEtBadge, onUnhide, onUnmute, onToggleTag, onToggleTicket, onHide, onMute, onToggleDJ, onArtistClick, onVenueClick, onEdit }) {
   const moreRef = useRef(null);
   const holdProps = useCardHold(moreRef);
+  const [swipe, swipeButtons] = useCardSwipe({
+    left: !!onHide && !isHidden, right: !!onToggleTag, stays: !!showHidden, tagged,
+    onHide: () => onHide(event.id), onStar: () => onToggleTag(event.id), onMute: onMute ? () => onMute(event) : null,
+  });
   const genre = GENRES[resolveGenre(event.g)] || GENRES.other;
   const newEvent = isNewSince(event, newSince);
   const isDJ = event._isDJ;
@@ -5161,10 +5447,13 @@ const EventCard = React.memo(function EventCard({ event, fm, pick, showHidden, t
   return React.createElement("div", {
     className: dimmed ? 'card-hover card-dim' : 'card-hover',
     ...holdProps,
-    style: { ...S.card, position: 'relative',
+    ref: swipe.ref,
+    onClickCapture: ev => { if (!swipe.tap(ev)) holdProps.onClickCapture(ev); },
+    style: { ...S.card, position: 'relative', touchAction: 'pan-y pinch-zoom',
              ...(COARSE_POINTER ? { WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' } : null),
              ...(newEvent && !dimmed ? { boxShadow: 'inset 3px 0 0 var(--accent)', background: 'linear-gradient(90deg, var(--new-tint), transparent 45%)' } : null) },
   },
+    swipeButtons,
     dimmed && React.createElement(DimNote, { event, fm, isHidden, onUnhide, onUnmute }),
     React.createElement("div", { style: { display: 'flex', alignItems: 'flex-start', gap: '8px' } },
       React.createElement("div", { style: { ...S.artistName, flex: 1, display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px', rowGap: '3px' } },
@@ -5368,6 +5657,7 @@ function PushAlerts({ driveUser, onSignIn }) {
 // v19.36: the owner's list of signed-in users (Worker POST /admin, ADMIN_EMAILS only).
 const USAGE_LABELS = { star: '★ star', follow: '♥ follow', share: 'share', cal: '📅 calendar', map: 'map', near: 'near me', push: 'push on' };
 function UsersModal({ onClose }) {
+  const sheetDrag = useSheetDrag(onClose);
   const [data, setData] = useState(null);
   const [err, setErr] = useState('');
   const [sort, setSort] = useState('l');
@@ -5411,7 +5701,7 @@ function UsersModal({ onClose }) {
       u.k ? ` · ${u.k}` : '', u.v ? ` · v${u.v}` : '',
       Object.keys(u.u || {}).length ? ' · ' + USAGE_FEATURES.filter(k => u.u[k]).map(k => `${USAGE_LABELS[k]} ${u.u[k]}`).join(', ') : ''));
   return React.createElement("div", { style: S.modal, onClick: onClose },
-    React.createElement("div", { style: S.modalInner, onClick: e => e.stopPropagation() },
+    React.createElement("div", { ...sheetDrag, style: S.modalInner, onClick: e => e.stopPropagation() },
       React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
         React.createElement("div", { style: S.modalTitle }, "👥 USERS"),
         React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose }, "×")),
@@ -5435,6 +5725,7 @@ function UsersModal({ onClose }) {
 const BROWSE_KEY = 'bay-browse-v1';
 const BROWSE_PAGE = 150;
 function BrowseModal({ events, follows, prefs, activePage, headerRegion, onSetFollow, onArtistClick, onVenueClick, onClose, covered, isOwner, artistLinks, linkFixes, onSetLinkFix }) {
+  const sheetDrag = useSheetDrag(onClose);
   const saved = lsGet(BROWSE_KEY, {}) || {};
   const [kind, setKind] = useState(saved.kind === 'v' ? 'v' : saved.kind === 'mb' && isOwner ? 'mb' : 'a');
   const mb = kind === 'mb';   // v19.106, owner only: acts missing from MusicBrainz (MBTRIAGE)
@@ -5519,7 +5810,7 @@ function BrowseModal({ events, follows, prefs, activePage, headerRegion, onSetFo
   };
 
   return React.createElement("div", { style: S.modal, onClick: onClose },
-    React.createElement("div", { style: { ...S.modalInner, height: 'calc(var(--app-h) * 0.92)', maxHeight: 'calc(var(--app-h) * 0.92)', display: 'flex', flexDirection: 'column', overflow: 'hidden', paddingBottom: 0 }, onClick: e => e.stopPropagation() },
+    React.createElement("div", { ...sheetDrag, style: { ...S.modalInner, height: 'calc(var(--app-h) * 0.92)', maxHeight: 'calc(var(--app-h) * 0.92)', display: 'flex', flexDirection: 'column', overflow: 'hidden', paddingBottom: 0 }, onClick: e => e.stopPropagation() },
       React.createElement("div", { style: { flexShrink: 0 } },
         React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
           React.createElement("div", { style: S.sectionToggle },
@@ -5592,6 +5883,7 @@ function PickChips({ picks, onChange }) {
 }
 
 function FollowsModal({ shownCount, onShowList, follows, prefs, savePrefs, events, fmOf, onSetFollow, onArtistClick, onVenueClick, onBrowse, onListen, onClose, driveUser, onSignIn }) {
+  const sheetDrag = useSheetDrag(onClose);
   const [adding, setAdding] = useState('');
   const [addKind, setAddKind] = useState('a');
   useEffect(() => {
@@ -5630,7 +5922,7 @@ function FollowsModal({ shownCount, onShowList, follows, prefs, savePrefs, event
   };
   const add = () => { const n = adding.trim(); if (!n) return; onSetFollow(addKind, n, 'f'); setAdding(''); };
   return React.createElement("div", { style: S.modal, onClick: onClose },
-    React.createElement("div", { style: S.modalInner, onClick: e => e.stopPropagation() },
+    React.createElement("div", { ...sheetDrag, style: S.modalInner, onClick: e => e.stopPropagation() },
       React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
         React.createElement("div", { style: S.modalTitle }, "♥ FOLLOWING"),
         React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '0 4px' }, onClick: onClose }, "×")
@@ -5771,6 +6063,7 @@ const listenRows = (events, today, scope, showDJ) => directoryRows((events || []
 });
 
 function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick, onClose, covered, driveUser, onSignIn, activePage, showDJ }) {
+  const sheetDrag = useSheetDrag(onClose);
   const [scope, setScope] = useState(() => listenScope(activePage));
   const email = (driveUser && driveUser.email) || '';
   const [src, setSrc] = useState(null);       // Worker status, null until it answers
@@ -5939,7 +6232,7 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
     : view === 'later' ? 'Nobody here: everyone you play a lot either has a show listed or is already sorted.'
     : `No new suggestions${scope === 'events' ? '' : ` on the ${scope === 'club' ? 'Club' : 'Shows'} tab`}. Artists you already follow, set to not following, or dismissed are left out.`;
   return React.createElement("div", { style: S.modal, onClick: onClose },
-    React.createElement("div", { style: { ...S.modalInner, height: 'calc(var(--app-h) * 0.92)', maxHeight: 'calc(var(--app-h) * 0.92)', display: 'flex', flexDirection: 'column', overflow: 'hidden', paddingBottom: 0 }, onClick: e => e.stopPropagation() },
+    React.createElement("div", { ...sheetDrag, style: { ...S.modalInner, height: 'calc(var(--app-h) * 0.92)', maxHeight: 'calc(var(--app-h) * 0.92)', display: 'flex', flexDirection: 'column', overflow: 'hidden', paddingBottom: 0 }, onClick: e => e.stopPropagation() },
       // Only the title and the tabs stay put; everything else scrolls with the list.
       React.createElement("div", { style: { flexShrink: 0, paddingBottom: '8px' } },
         React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '8px' } },
@@ -6101,6 +6394,7 @@ function ListenButton({ links, streamer, onListen, onSetStreamer, spotifyApp, on
   if (!avail.length) return null;
   const first = STREAMER_BY_KEY[avail[0]];
   const cancelHold = () => { if (hold.current) { clearTimeout(hold.current.t); hold.current = null; } };
+  const sheetDrag = useSheetDrag(() => { held.current = false; setSheet(false); });
   const openSheet = () => { held.current = true; cancelHold(); setSheet(true); if (onSheet) onSheet(); try { navigator.vibrate && navigator.vibrate(10); } catch (_) {} };
   const linkProps = key => key === 'spotify'
     ? spotifyLinkProps(links.spotify, spotifyApp, coarse)
@@ -6133,7 +6427,7 @@ function ListenButton({ links, streamer, onListen, onSetStreamer, spotifyApp, on
         style: { position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.45)' },
         onClick: ev => { ev.stopPropagation(); held.current = false; setSheet(false); },
       },
-        React.createElement("div", { style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
+        React.createElement("div", { ...sheetDrag, style: { ...S.moreFiltersPanel, padding: '8px 12px calc(12px + var(--safe-bottom))' }, onClick: ev => ev.stopPropagation() },
           React.createElement("div", { style: { fontSize: '11px', color: 'var(--text3)', padding: '8px 12px', letterSpacing: '0.04em' } }, "LISTEN ON"),
           avail.map(k => React.createElement("a", {
             key: k, ...linkProps(k), style: { ...item, color: ink(STREAMER_BY_KEY[k].color) },
@@ -6303,6 +6597,7 @@ function GenreFixEditor({ name, fix, auto, mbid, mbInfo, maybe, onSet }) {
 }
 
 function ArtistPanel({ startFix, artistName, events, artistLinks, isOwner, linkFixes, onSetLinkFix, onListen, streamer, onSetStreamer, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onEdit, fmOf, onArtistClick, onVenueClick, onBack, onClose }) {
+  const sheetDrag = useSheetDrag(onClose);
   const artistEvents = events.filter(e =>
     artistArray(e.a).some(a => a.toLowerCase() === artistName.toLowerCase())
   ).sort((a, b) => a.d < b.d ? -1 : 1);
@@ -6386,7 +6681,7 @@ function ArtistPanel({ startFix, artistName, events, artistLinks, isOwner, linkF
   }, []);
 
   return React.createElement("div", { style: S.modal, onClick: onBack || onClose },
-    React.createElement("div", { style: S.modalInner, onClick: e => e.stopPropagation() },
+    React.createElement("div", { ...sheetDrag, style: S.modalInner, onClick: e => e.stopPropagation() },
       React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' } },
         React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: 0 } },
           onBack && React.createElement("button", {
@@ -6577,6 +6872,7 @@ function CoBill({ others, fm, onArtistClick }) {
 
 // ── Venue Panel ───────────────────────────────────────────────────
 function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSetFollow, onToggleTag, onToggleTicket, onHide, onEdit, onArtistClick, onBack, onClose, tab, onSetTab, activePage, showDJ, hidden, fmOf, showHidden, mutedMode, onUnhide, onUnmute }) {
+  const sheetDrag = useSheetDrag(onClose);
   const venueEvents = events.filter(e => e.v === venueName).sort((a, b) => a.d < b.d ? -1 : 1);
   const sample = venueEvents[0] || {};
   const venueGenre = venueGenreBadge(venueEvents);
@@ -6603,7 +6899,7 @@ function VenuePanel({ venueName, events, tags, tickets, tagIndex, follows, onSet
   })();
 
   return React.createElement("div", { style: S.modal, onClick: onBack || onClose },
-    React.createElement("div", { style: S.modalInner, onClick: e => e.stopPropagation() },
+    React.createElement("div", { ...sheetDrag, style: S.modalInner, onClick: e => e.stopPropagation() },
       React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '4px' } },
         React.createElement("div", { style: { flex: 1, minWidth: 0 } },
           React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '2px' } },
@@ -6738,6 +7034,7 @@ function genreFilterPasses(genre, sg, genres, subgenres, subsByTop) {
 // SUBGENREFILTER_END
 
 function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
+  const sheetDrag = useSheetDrag(() => close());
   const [local, setLocal] = useState({
     ...prefs,
     timeBuckets:   prefs.timeBuckets   || [],
@@ -6887,7 +7184,7 @@ function MoreFiltersPanel({ prefs, savePrefs, headerRegion, onClose }) {
       style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 199, backdropFilter: 'blur(2px)' },
       onClick: close
     }),
-    React.createElement("div", { role: 'dialog', 'aria-label': 'Filters', style: S.moreFiltersPanel },
+    React.createElement("div", { ref: sheetDrag.ref, role: 'dialog', 'aria-label': 'Filters', style: S.moreFiltersPanel },
     React.createElement("div", { style: { width: '36px', height: '4px', borderRadius: '2px', background: 'var(--border)', margin: '0 auto 14px' } }),
 
     React.createElement(SectionHead, null, "ONLY SHOWS WITH"),
@@ -7398,6 +7695,7 @@ const MAP_CSS = `
 `;
 
 function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueClick }) {
+  const sheetDrag = useSheetDrag(() => setSel(null));
   const boxRef = useRef(null);
   const mapRef = useRef(null);
   const markersRef = useRef([]);
@@ -7611,8 +7909,8 @@ function MapView({ events, today, win, onWinChange, infoOf, renderCard, onVenueC
     ),
     !err && !ready && React.createElement("div", { style: { position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text3)', fontSize: '12px', letterSpacing: '0.08em', zIndex: 2, pointerEvents: 'none' } }, 'loading map…'),
     sheetEvents && React.createElement("div", {
-      className: 'map-sheet',
-      style: { position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '58%', overflowY: 'auto', zIndex: 5, background: 'var(--bg)', borderTop: '1px solid var(--border)', borderRadius: '12px 12px 0 0', boxShadow: '0 -4px 24px rgba(0,0,0,0.6)' }
+      ref: sheetDrag.ref, className: 'map-sheet',
+      style: { position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '58%', overflowY: 'auto', overflowX: 'hidden', zIndex: 5, background: 'var(--bg)', borderTop: '1px solid var(--border)', borderRadius: '12px 12px 0 0', boxShadow: '0 -4px 24px rgba(0,0,0,0.6)' }
     },
       React.createElement("div", { style: { position: 'sticky', top: 0, background: 'var(--bg)', zIndex: 6, padding: '10px 16px 8px', borderBottom: '1px solid var(--border2)', display: 'flex', alignItems: 'center', gap: '8px' } },
         React.createElement("div", { style: { flex: 1, minWidth: 0 } },
@@ -7910,6 +8208,7 @@ function CalSubscribe({ driveUser, calSub, calBusy, calError, onEnable, onRotate
 }
 
 function ShareModal({ events: savedEvents, onClose, calProps }) {
+  const sheetDrag = useSheetDrag(onClose);
   const [copyState, setCopyState] = useState('idle');
 
   useEffect(() => {
@@ -7959,6 +8258,7 @@ function ShareModal({ events: savedEvents, onClose, calProps }) {
 
   return React.createElement("div", { style: S.modal, onClick: onClose },
     React.createElement("div", {
+      ...sheetDrag,
       style: {
         ...S.modalInner,
         maxHeight: 'calc(var(--app-h) * 0.9)',
@@ -8111,6 +8411,8 @@ function App() {
   const holdScrollRef = useRef(null);
   const [tickets, setTickets] = useState(() => lsGet(TICKETS_KEY, {}));
   const [hidden, setHidden] = useState(() => lsGet(HIDDEN_KEY, {}));
+  const [muting, setMuting] = useState(null);       // the show whose Not following sheet is open
+  const [hideNote, setHideNote] = useState(null);   // {id, name} of the show just hidden
   const [djOverrides, setDjOverrides] = useState(() => lsGet(DJ_OVERRIDE_KEY, {}));
   const [overridesTick, setOverridesTick] = useState(0);
 
@@ -9056,6 +9358,8 @@ function App() {
     const next = { ...lsGet(HIDDEN_KEY, {}), [id]: Date.now() };
     const un = { ...lsGet(UNHIDDEN_KEY, {}) }; delete un[id];
     lsSet(HIDDEN_KEY, next); lsSet(UNHIDDEN_KEY, un); setHidden(next);
+    const ev = allEvents.find(e => e.id === id);
+    setHideNote({ id, name: (ev && (artistArray(ev.a).join(' · ') || ev.v)) || 'this show' });
     _debouncedHiddenSync.current();
   };
   const unhideEvent  = id => {
@@ -9063,6 +9367,7 @@ function App() {
     const ev = allEvents.find(e => e.id === id);
     const un = { ...lsGet(UNHIDDEN_KEY, {}), [id]: { t: Date.now(), d: (ev && ev.d) || todayStr() } };
     lsSet(HIDDEN_KEY, next); lsSet(UNHIDDEN_KEY, un); setHidden(next);
+    setHideNote(n => (n && n.id === id ? null : n));
     _debouncedHiddenSync.current();
   };
   const toggleDJ     = (id, val) => {
@@ -9074,7 +9379,7 @@ function App() {
   // Everything an EventCard needs (list, map and shared show). See CARDMEMO.
   const cardFns = useStableFns({
     onUnhide: unhideEvent, onUnmute: clearFollows,
-    onToggleTag: toggleTag, onToggleTicket: toggleTicket, onHide: hideEvent, onToggleDJ: toggleDJ,
+    onToggleTag: toggleTag, onToggleTicket: toggleTicket, onHide: hideEvent, onMute: setMuting, onToggleDJ: toggleDJ,
     onArtistClick: name => setArtistPanel({ name }), onVenueClick: name => setVenuePanel(name), onEdit: setEditingEvent,
   });
   const cardPropsOf = event => event && {
@@ -9486,6 +9791,9 @@ function App() {
     ),
 
     ), // end appInner
+
+    muting && React.createElement(MuteSheet, { event: muting, follows, mutedMode: effectivePrefs.mutedMode, onSetFollow: changeFollow, onClose: () => setMuting(null) }),
+    hideNote && React.createElement(HideNote, { note: hideNote, onUndo: () => unhideEvent(hideNote.id), onDone: () => setHideNote(null) }),
 
     // ── Modals ──
     // Browse sits under the artist/venue pages it opens (same z-index, earlier in the tree).
