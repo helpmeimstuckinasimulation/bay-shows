@@ -168,7 +168,13 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.118
+// BAY SHOWS PWA  v19.119
+//
+// Changes vs v19.118 (Darin): the artist page's Apple Music lookup falls back to
+//   the leader ("Jim Campilongo Trio" -> Jim Campilongo) when Apple has nothing under
+//   the full name (bandLeader, APPLEFIND block). Same rule as Apps Script v2.104.
+//   Fix: the app went blank when that lookup found an artist's first listening link
+//   (ListenButton called useSheetDrag after an early return).
 //
 // Changes vs v19.117 (Darin): Suggestions has a STARS/HIDES list (TASTE block):
 //   artists and venues to follow, from the shows you starred, and ones to set to
@@ -827,7 +833,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.118';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.119';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -1998,8 +2004,32 @@ function appleSave(store, key, u, now) {
 }
 let applePausedUntil = 0;
 const appleAsking = {};
-// -> url, '' (no single match), or null (couldn't ask; nothing is saved).
+// v19.119: "Jim Campilongo Trio" -> "Jim Campilongo", '' when there is no leader
+// to fall back on. = the build's bandLeader_ (ArtistLookup.js), its `sure` names only.
+const BAND_SIZE = '(?:solo|duo|trio|quartet|quintet|sextet|septet|octet|nonet|tentet|[3-9]tet)';
+const BAND_STYLE = '(?:(?:jazz|blues|organ|piano|guitar|string|vocal|acoustic|electric|latin|brass|big)\\s+)*';
+const BAND_LEADER_RES = [
+  new RegExp('^(.+?)\\s+(?:&|\\+|and)\\s+(?:(?:the|his|her|their)\\s+(?:[^&+,]+\\s+)?)?' + BAND_STYLE + '(?:' + BAND_SIZE + '|band)$', 'i'),
+  new RegExp('^(.+?)\\s+' + BAND_STYLE + BAND_SIZE + '$', 'i'),
+];
+function bandLeader(name) {
+  const s = String(name || '').replace(/\s*\([^)]*\)/g, '').trim();
+  const notAct = x => x.length > 45 || APPLE_NOT_ACT.some(re => re.test(x));
+  if (!s || /\btribute\b/i.test(s) || notAct(s)) return '';
+  const m = s.match(BAND_LEADER_RES[0]) || s.match(BAND_LEADER_RES[1]);
+  const lead = m ? m[1].replace(/^the\s+/i, '').replace(/(?:[\s,]+|\s+the)+$/i, '') : '';
+  return appleNameKey(linkFixKey(lead)).split(' ').length < 2 || notAct(lead) ? '' : lead;
+}
+// The listed name first; only when Apple has no single match for it, the leader's.
+// Each answer is saved under the name that was asked.
 function findAppleMusic(name) {
+  return findAppleExact(name).then(u => {
+    const lead = u === '' ? bandLeader(name) : '';
+    return lead ? findAppleExact(lead) : u;
+  });
+}
+// -> url, '' (no single match), or null (couldn't ask; nothing is saved).
+function findAppleExact(name) {
   const key = linkFixKey(name);
   const saved = appleSaved(lsGet(APPLE_FOUND_KEY, {}), key, Date.now());
   if (saved !== undefined) return Promise.resolve(saved);
@@ -6608,11 +6638,13 @@ function ListenButton({ links, streamer, onListen, onSetStreamer, spotifyApp, on
   const [sheet, setSheet] = useState(false);
   const hold = useRef(null);
   const held = useRef(false);
+  const sheetDrag = useSheetDrag(() => { held.current = false; setSheet(false); });
+  // No hooks below this line: the Apple Music lookup can add the first link while
+  // the page is open (from v19.117 to v19.118 that blanked the app).
   const avail = pickStreamers(links, streamer);
   if (!avail.length) return null;
   const first = STREAMER_BY_KEY[avail[0]];
   const cancelHold = () => { if (hold.current) { clearTimeout(hold.current.t); hold.current = null; } };
-  const sheetDrag = useSheetDrag(() => { held.current = false; setSheet(false); });
   const openSheet = () => { held.current = true; cancelHold(); setSheet(true); if (onSheet) onSheet(); try { navigator.vibrate && navigator.vibrate(10); } catch (_) {} };
   const linkProps = key => key === 'spotify'
     ? spotifyLinkProps(links.spotify, spotifyApp, coarse)

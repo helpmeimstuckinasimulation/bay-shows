@@ -18,7 +18,7 @@ function loadApp(answer) {
     fetch: async (url, opts) => { calls.push({ url, opts }); return answer(url); },
   };
   vm.createContext(ctx);
-  vm.runInContext(block('LINKFIX') + '\n' + block('APPLEFIND') + '\n;globalThis.a = { findAppleMusic, appleWorthAsking, applePick, appleNameKey, appleSave, linkFixKey, APPLE_NOT_ACT, APPLE_KEEP_MAX, spotifyWorthAsking, spotifySameName, findSpotifySame };', ctx);
+  vm.runInContext(block('LINKFIX') + '\n' + block('APPLEFIND') + '\n;globalThis.a = { findAppleMusic, appleWorthAsking, applePick, appleNameKey, appleSave, linkFixKey, APPLE_NOT_ACT, APPLE_KEEP_MAX, bandLeader, spotifyWorthAsking, spotifySameName, findSpotifySame };', ctx);
   return { ...ctx.a, ls, calls, clock };
 }
 const art = (artistName, artistId) => ({ wrapperType: 'artist', artistName, artistId });
@@ -80,6 +80,44 @@ test('no match is remembered for 30 days; a refusal is not, and pauses the searc
   assert.equal(B.calls.length, 1, 'paused'); assert.deepEqual(plain(B.ls), {});
   up = true; B.clock.now += 6 * 60000;
   assert.equal(await B.findAppleMusic('Sunblind'), 'https://music.apple.com/us/artist/7');
+});
+
+test('v19.119: a trio or quartet falls back to its leader, only when nothing is found', async () => {
+  const apple = { 'Jim Campilongo': [art('Jim Campilongo', 8)], 'Tara Clerkin Trio': [art('Tara Clerkin Trio', 9)], 'Tara Clerkin': [art('Tara Clerkin', 10)] };
+  const A = loadApp(url => ok(apple[decodeURIComponent(url.split('term=')[1])] || []));
+  const asked = () => A.calls.splice(0).map(c => decodeURIComponent(c.url.split('term=')[1]));
+  // A "nothing found" saved before this version doesn't stop it.
+  A.ls['bay-apple-links-v1'] = JSON.stringify({ 'jim campilongo trio': { t: A.clock.now - 864e5, u: '' } });
+  assert.equal(await A.findAppleMusic('Jim Campilongo Trio'), 'https://music.apple.com/us/artist/8');
+  assert.deepEqual(asked(), ['Jim Campilongo']);
+  assert.equal(await A.findAppleMusic('Jim Campilongo Trio'), 'https://music.apple.com/us/artist/8');
+  assert.deepEqual(asked(), [], 'both answers are remembered');
+  assert.equal(await A.findAppleMusic('Tara Clerkin Trio'), 'https://music.apple.com/us/artist/9');
+  assert.deepEqual(asked(), ['Tara Clerkin Trio'], 'the band itself is enough');
+  assert.equal(await A.findAppleMusic('Nobody Here Quartet'), '');
+  assert.deepEqual(asked(), ['Nobody Here Quartet', 'Nobody Here']);
+  assert.equal(await A.findAppleMusic('Gold Band'), '');
+  assert.deepEqual(asked(), ['Gold Band']);
+  const B = loadApp(() => ({ ok: false, status: 403 }));
+  assert.equal(await B.findAppleMusic('Jim Campilongo Trio'), null);
+  assert.equal(B.calls.length, 1, 'a refusal is not "nothing found"');
+});
+
+test('v19.119: same leader names as the build', () => {
+  const A = loadApp(() => ok([])), s = loadScript({ now: '2026-12-25T12:00:00Z' });
+  for (const n of ['Jim Campilongo Trio', 'Saúl Sierra Sextet', 'The Dave Holland Jazz Quintet (early show)', 'bill frisell solo', 'Joshua Redman 4tet', 'Richard Thompson & Band',
+    'Toody Cole and Her Band', 'Chuck Prophet & the Make Out Quartet', 'Sister Nancy & the Steady Rock Band', 'Mark Hummel Band', 'The Bobby Young Project', 'Alkaline Trio', 'The Doppler Trio',
+    'Gold Band', 'Congres the Band', 'Duo Quartet', 'The Band', 'Trio', 'Queen Tribute & Band', 'George with His Band', 'Jazz Mafia: Big Trio', 'Simon & Garfunkel', 'x y '.repeat(11) + 'trio', '', 'a b trio']) {
+    const b = s.bandLeader_(n);
+    assert.equal(A.bandLeader(n), b && b.sure ? b.name : '', n);
+  }
+});
+
+test('v19.119: the Listen button may appear while the page is open: every hook comes before its early return', () => {
+  const fn = html.match(/function ListenButton\([\s\S]*?\n}\n/)[0], early = fn.indexOf('if (!avail.length) return null;');
+  assert.ok(early > 0);
+  assert.ok(fn.slice(0, early).includes('useSheetDrag('));
+  assert.ok(!/\buse[A-Z]\w*\(/.test(fn.slice(early)));
 });
 
 test('the saved list stays small, and the page wires it in', () => {
