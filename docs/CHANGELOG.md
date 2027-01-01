@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. How everything works: see the [user guide](USER_GUIDE.md). "Listings" entries improve the show information itself and reach everyone without an app update.
 
+## January 1, 2027
+
+- **19.118** Suggestions, under ♥, has a new **STARS/HIDES** list. It suggests artists and venues to follow, based on the shows you star, and ones to set to Not following, based on the shows you hide. Nothing changes until you tap. Shows you starred or hid that are already over count only toward venues; from now on, the app remembers their artists too.
+
 ## December 31, 2026
 
 - **19.117** Swipe shows on a phone or tablet. Swipe left a little for Not following and Hide buttons, or all the way to hide the show at once. Swipe right to star a show or take its star off. Hiding a show, by swiping or from the ⋯ menu, now shows an Undo button for a few seconds. You can also swipe down to close menus, filters, and artist and venue pages.
