@@ -136,6 +136,8 @@ Property `BUILD_HOURS` (default `4,8,11,14,17,20`) and deletes any other
 - What runs once a day regardless: the follow digest (first build of the
   Pacific day, so 4:40 AM) and the Monday health email. Push alerts go out from
   every build outside quiet hours (22-8), so 8:40 AM is the first of the day.
+- Removing a function that has a trigger: add its name to `RETIRED_TRIGGER_FNS`.
+  Each build deletes those triggers; one left behind fails and emails every day.
 - The dedupe shadow sheet's Builds column counts days seen (one per day).
 
 ## Build health alerts (`src/Health.js`)

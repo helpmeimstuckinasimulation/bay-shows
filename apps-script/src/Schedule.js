@@ -176,6 +176,26 @@ function ensureBuildSchedule_() {
   }
 }
 
+// Functions that used to have a trigger and are gone from the code. A trigger left
+// behind would fail every day ("Script function not found") and email the owner.
+var RETIRED_TRIGGER_FNS = ['enrichmentReminder', '_enrichmentReminderDailyCheck'];   // v2.103
+
+// Never throws. Called at the end of each build. Returns how many it deleted.
+function removeRetiredTriggers_() {
+  var removed = 0;
+  try {
+    ScriptApp.getProjectTriggers().forEach(function(t) {
+      if (RETIRED_TRIGGER_FNS.indexOf(t.getHandlerFunction()) === -1) return;
+      ScriptApp.deleteTrigger(t);
+      removed++;
+    });
+    if (removed) Logger.log('removeRetiredTriggers: deleted ' + removed + ' trigger(s)');
+  } catch (e) {
+    Logger.log('removeRetiredTriggers: could not delete old triggers (build unaffected): ' + e);
+  }
+  return removed;
+}
+
 // ─── Manual helpers (run from the editor) ────────────────────────────────────
 
 // Applies BUILD_HOURS now instead of after the next build.
