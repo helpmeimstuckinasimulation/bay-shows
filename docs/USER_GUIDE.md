@@ -1,6 +1,6 @@
 # Bay Shows user guide
 
-Covers version 19.117. Newest changes: see the [change log](CHANGELOG.md).
+Covers version 19.118. Newest changes: see the [change log](CHANGELOG.md).
 
 Bay Shows lists live shows, club nights and other events around the Bay Area, gathered several times a day from venue sites, ticket sellers and local listings. It's free and has no ads. Open it at [helpmeimstuckinasimulation.github.io/bay-shows](https://helpmeimstuckinasimulation.github.io/bay-shows/).
 
@@ -45,11 +45,13 @@ Bay Shows lists live shows, club nights and other events around the Bay Area, ga
 
 ## Suggestions
 
-Open ♥, then "Suggestions from what you play and follow".
+Open ♥, then "Suggestions from your music, stars and hides".
 
 - **SIMILAR** lists artists with upcoming shows who are like the ones you follow or play. It works from follows alone, with no other account.
 - **YOU PLAY** lists artists you listen to who have shows coming up. Connect ListenBrainz for this. Spotify works too, but only for accounts the person who runs Bay Shows has added.
-- Tap ♡ to follow an artist, or ✕ to stop suggesting them. Nobody is followed until you tap.
+- **STARS/HIDES** works from the shows you star and hide, with no other account. It suggests following the main artist of a show you starred, an opener you starred at two shows, or a venue where you starred shows by two different artists. An artist or venue you also hid needs more stars.
+- STARS/HIDES also suggests who to set to **Not following**. That takes more, and never includes anyone you've starred: an artist whose own shows you hid twice (four times if others were on the bill), or a venue where you hid shows by four different artists. Several nights in a row by one artist count once.
+- Tap ♡ to follow, ⊘ to set to Not following, or ✕ to stop suggesting. Nothing changes until you tap, and a second tap on ♡ or ⊘ undoes it.
 
 ## Map
 

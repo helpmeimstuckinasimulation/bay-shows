@@ -241,5 +241,6 @@ console log are in the run's artifacts. PRs that change `index.html` without
 | `bay-listening-v1` | listening history for follow suggestions `{ email, lb, sp }` (this browser only) |
 | `bay-listen-clicks-v1` | taps on listen links per artist, so those listens don't count as the person's own (Drive `bay_shows_listen_clicks.json`) |
 | `bay-hidden-v1`, `bay-unhidden-v1` | hidden events and un-hides (Drive-synced) |
+| `bay-marked-names-v1` | date, venue and artists of starred and hidden shows, for the STARS/HIDES suggestions after a show leaves the feed (Drive `bay_shows_marked_names.json`, merge = union) |
 | `bay-tickets-v1`, `bay-unticketed-v1`, `bay-dj-override-v1`, `bay-dj-times-v1`, `bay-overrides-v1` | ticket marks, DJ/live marks, own edits and cancellations; shows you added stay local (Drive `bay_shows_marks.json`, merged per show, newest wins) |
 | `bay-gdrive-token-v1`, `bay-gdrive-user-v1`, `bay-gdrive-fileid-v1` | Drive sync session and file ids |

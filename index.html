@@ -168,7 +168,14 @@ window.addEventListener('storage', e => { if (e.key === THEME_KEY) applyTheme(re
 
   <script>
 // ─────────────────────────────────────────────────────────────────
-// BAY SHOWS PWA  v19.117
+// BAY SHOWS PWA  v19.118
+//
+// Changes vs v19.117 (Darin): Suggestions has a STARS/HIDES list (TASTE block):
+//   artists and venues to follow, from the shows you starred, and ones to set to
+//   Not following, from the shows you hid. Nothing changes until you tap. Stars and
+//   hides only held show ids, so the app now also keeps each marked show's date,
+//   venue and artists (bay-marked-names-v1, Drive bay_shows_marked_names.json, sync
+//   kind 'names'). For shows that passed before this, only the venue is known, from the id.
 //
 // Changes vs v19.116 (Darin): swipes on a show card, as in iMessage (SWIPE block).
 //   Left: a short swipe shows Not following and Hide buttons, a long one hides at
@@ -820,7 +827,7 @@ const {
 } = React;
 
 // ── Constants ────────────────────────────────────────────────────
-const APP_RELEASE  = '19.117';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
+const APP_RELEASE  = '19.118';  // = the header above and sw.js APP_VERSION (sw-version.test.js)
 const WEB_APP_URL  = 'https://script.google.com/macros/s/AKfycby12fsR_JCGR086Rr_AA_aJeikPnNtlnFCeJfZbMYDALjnd9u7YAKLMxTGuHaMH-IV7IQ/exec';
 const CACHE_KEY    = 'bay-events-cache-v2';   // v19.5: holds the compact v2 feed
 const LEGACY_CACHE_KEY = 'bay-events-cache-v1'; // pre-v19.5 full feed; removed on load
@@ -865,6 +872,7 @@ const GOOG_SEEN_FILE  = 'bay_shows_seen.json';   // v19.7: last-visit marker, ma
 const GOOG_HIDDEN_FILE = 'bay_shows_hidden.json';   // v19.11: {h: {id: ts}, u: {id: {t, d}}} ✕-hidden shows
 const GOOG_MARKS_FILE = 'bay_shows_marks.json';     // {t, u, dj, edits, cancels, added}, see MARKS block
 const GOOG_CLICKS_FILE = 'bay_shows_listen_clicks.json'; // v19.53: taps on listen links (LISTEN block)
+const GOOG_NAMES_FILE = 'bay_shows_marked_names.json'; // v19.118: {id: {d, v, a}} of starred / hidden shows (TASTE block)
 const GOOG_FOLLOWS_FILE = 'bay_shows_follows.json'; // v19.11: follows + not following, merged per name
 const GDRIVE_FILEID_KEY = 'bay-gdrive-fileid-v1';
 
@@ -1324,6 +1332,21 @@ function syncListenClicksWithDrive(token) {
   return p;
 }
 
+// v19.118: what the starred and hidden shows were (TASTE block), merge = union.
+let _namesSyncChain = Promise.resolve();
+function syncMarkedNamesWithDrive(token) {
+  const run = async () => {
+    const remote = await driveRead(token, GOOG_NAMES_FILE);
+    const m = mergeMarkedNames(lsGet(MARKED_NAMES_KEY, {}), remote, todayStr());
+    lsSet(MARKED_NAMES_KEY, m);
+    if (Object.keys(m).length && sortedJson(m) !== sortedJson(remote || {})) await driveWrite(token, GOOG_NAMES_FILE, m);
+    return m;
+  };
+  const p = withSyncTimeout(_namesSyncChain.then(run, run), syncRunTimeoutMs());
+  _namesSyncChain = p.catch(() => {});
+  return p;
+}
+
 // DRIVE_IO_END
 
 // SYNC_STATUS_BEGIN (tested by apps-script/test/syncstatus.test.js)
@@ -1333,7 +1356,7 @@ function syncListenClicksWithDrive(token) {
 // hidden) with its time; a sync that succeeds clears the kinds changed before it
 // started; a sync that can't run says why, and the header icon shows it.
 const SYNC_PENDING_KEY = 'bay-sync-pending-v1';   // {stars|follows|hidden: last local change ms}
-const SYNC_KINDS = ['stars', 'follows', 'hidden', 'links', 'clicks', 'marks', 'edits'];   // v19.42: links = hand-set artist links (owner); v19.53: clicks = taps on listen links; v19.64: edits = show adds/edits/cancellations waiting for the shared sheet
+const SYNC_KINDS = ['stars', 'follows', 'hidden', 'links', 'clicks', 'marks', 'edits', 'names'];   // v19.42: links = hand-set artist links (owner); v19.53: clicks = taps on listen links; v19.64: edits = show adds/edits/cancellations waiting for the shared sheet; v19.118: names = what starred / hidden shows were
 const SYNC_RETRY_MS = 5 * 60 * 1000;   // v19.40: also the pull interval while the app is open
 // A focus pull is due when the last one started at least gapMs ago.
 const syncPullDue = (lastPullMs, nowMs, gapMs) => !(nowMs - lastPullMs < gapMs);
@@ -2604,6 +2627,148 @@ function pickMatch(e, picks, fm, suggested) {
   return null;
 }
 // PICKS_END
+// TASTE_BEGIN: follow / not following suggestions from stars and hides (v19.118; tested by apps-script/test/taste.test.js)
+// Stars and hides are {show id: ms}, and a show leaves the feed once it's over, so
+// what each marked show was is kept beside them: {id: {d, v, a: [names]}}.
+const MARKED_NAMES_KEY = 'bay-marked-names-v1';
+const MARKED_NAMES_MAX = 1500, MARKED_NAMES_ACTS = 8;
+// The cutoffs. Following is easy to undo and hides nothing, so one starred show is
+// enough for its headliner (TASTE_FOLLOW_PTS: headliner 2 points, others 1).
+// Not following can make you miss shows, so it takes more, and never anyone
+// you've starred: for an artist two shows of their own or four shared bills
+// (TASTE_MUTE_PTS: 2 points alone on the bill, else 1), for a venue four acts.
+const TASTE_FOLLOW_PTS = 2, TASTE_MUTE_PTS = 4, TASTE_VENUE_STARS = 2, TASTE_VENUE_HIDES = 4;
+const TASTE_STARS_PER_HIDE = 3;   // "rarely hidden": at least this many stars for each hide
+const TASTE_BIG_BILL = 6;         // more acts than this (a festival) says little about any one of them
+const TASTE_RUN_DAYS = 7;         // the same act at the same venue within a week is one decision
+const TASTE_NO_VENUE_RE = /^tb[ad]\b|^multiple venues\b/i;
+
+function cleanMarkedName(r) {
+  if (!r || typeof r !== 'object' || !/^\d{4}-\d{2}-\d{2}$/.test(r.d || '')) return null;
+  const a = (Array.isArray(r.a) ? r.a : []).filter(x => typeof x === 'string' && x.trim()).slice(0, MARKED_NAMES_ACTS).map(x => x.slice(0, 120));
+  const v = typeof r.v === 'string' ? r.v.slice(0, 120) : '';
+  return v || a.length ? { d: r.d, v, a } : null;
+}
+// Union. Bills fill up as a show gets closer, so the record with more names wins;
+// any fixed order settles the rest, so that every device ends up with the same one.
+function mergeMarkedNames(x, y, today) {
+  const p = x || {}, q = y || {}, oldest = markDaysAgo(today, STAR_UNSTAR_KEEP_DAYS), all = [];
+  for (const id of new Set([...Object.keys(p), ...Object.keys(q)])) {
+    const a = cleanMarkedName(p[id]), b = cleanMarkedName(q[id]);
+    const w = !a ? b : !b ? a : a.a.length !== b.a.length ? (a.a.length > b.a.length ? a : b) : JSON.stringify(a) <= JSON.stringify(b) ? a : b;
+    if (w && w.d >= oldest) all.push([id, w]);
+  }
+  all.sort((a, b) => (a[1].d !== b[1].d ? (a[1].d > b[1].d ? -1 : 1) : a[0] < b[0] ? -1 : 1));
+  return Object.fromEntries(all.slice(0, MARKED_NAMES_MAX));
+}
+// Adds the marked shows in the feed. Returns the same object when nothing is new.
+function noteMarkedNames(names, events, isMarked, today) {
+  const add = {};
+  for (const e of events || []) if (e && e.id && isMarked(e)) add[e.id] = { d: e.d, v: e.v || '', a: artistArray(e.a) };
+  const next = mergeMarkedNames(names, add, today);
+  return sortedJson(next) === sortedJson(names || {}) ? names : next;
+}
+// Every starred or hidden show, as {d, v, a, star, hide}: from the feed, else from
+// the saved names, else (shows that passed before v19.118) the venue alone, read
+// from the id with the help of the ids and names in the feed.
+function tasteShows(o) {
+  const events = o.events || [], stars = o.stars || {}, hidden = o.hidden || {}, names = o.names || {}, aliases = o.aliases || {};
+  const out = [], live = new Set(), venueOf = new Map();
+  for (const from of Object.keys(aliases)) venueOf.set(stripAlnum(from), aliases[from]);
+  for (const e of events) {
+    if (!e || !e.id) continue;
+    live.add(e.id);
+    const id = parseTagId(e.id);
+    if (e.v) { venueOf.set(stripAlnum(e.v), e.v); if (id) venueOf.set(id.venueKey, e.v); }
+    const star = !!o.isStarred(e), hide = !!hidden[e.id];
+    if (star || hide) out.push({ d: e.d, v: e.v || '', a: artistArray(e.a), star, hide });
+  }
+  for (const id of new Set([...Object.keys(stars), ...Object.keys(hidden)])) {
+    if (live.has(id)) continue;
+    const mark = { star: !!stars[id], hide: !!hidden[id] }, r = cleanMarkedName(names[id]);
+    if (r) { out.push({ d: r.d, v: aliases[r.v] || r.v, a: r.a, ...mark }); continue; }
+    const p = parseTagId(id), v = p && p.date < o.today ? venueOf.get(p.venueKey) : '';
+    if (v) out.push({ d: p.date, v, a: [], ...mark });
+  }
+  return out;
+}
+const tasteDay = d => Math.round(Date.parse(d + 'T00:00:00Z') / 86400000);
+// Marks that were one decision count once: same group, and for artists within a
+// week. marks: [{d, g, pts}] -> {n: how many decisions, pts: their best points}.
+function tasteRuns(marks, anyDate) {
+  const last = new Map(), runs = [];
+  for (const m of marks.slice().sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : 0))) {
+    const day = tasteDay(m.d);
+    let r = last.get(m.g);
+    if (!r || !(anyDate || day - r.day < TASTE_RUN_DAYS)) { r = { pts: 0 }; runs.push(r); last.set(m.g, r); }
+    r.day = day; r.pts = Math.max(r.pts, m.pts);
+  }
+  return { n: runs.length, pts: runs.reduce((t, r) => t + r.pts, 0) };
+}
+// {follow, mute}: rows {kind: 'a' | 'v', key, name, stars, hides (shows), score},
+// plus n, next, city and r when something is listed. Anyone with a follow record
+// (following, not following, or dismissed) is left out.
+//   o: what tasteShows needs, plus follows and rows {a, v}: directoryRows for each kind
+function tasteSuggestions(o) {
+  const follows = o.follows || {}, idx = buildFollowIndex(follows), cache = new Map();
+  const isMuted = (name, venue) => { const r = followRecFor(name, venue ? idx.venues : idx.artists, cache, venue); return !!r && r.s === 'm'; };
+  const recs = new Map();
+  const rec = (kind, key, name, d) => {
+    const k = kind + ':' + key;
+    let r = recs.get(k);
+    if (!r) { r = { kind, key, name, d, loved: false, stars: [], hides: [] }; recs.set(k, r); }
+    if (d > r.d) { r.d = d; r.name = name; }
+    return r;
+  };
+  for (const s of tasteShows(o)) {
+    // Starred and hidden says nothing either way, except that it isn't dislike.
+    const star = s.star && !s.hide, hide = s.hide && !s.star;
+    const acts = [], seen = new Set();
+    for (const raw of s.a) {
+      const name = raw.trim(), key = followNameKey(name);
+      if (key && !seen.has(key) && !MBT_ROLE_RE.test(name)) { seen.add(key); acts.push({ name, key }); }
+    }
+    const venue = TASTE_NO_VENUE_RE.test(s.v) ? '' : followNameKey(s.v), big = acts.length > TASTE_BIG_BILL;
+    const head = big ? null : acts.find(a => !mbtIsTitle(a.name));
+    for (const a of acts) {
+      const r = rec('a', a.key, a.name, s.d);
+      if (s.star) r.loved = true;
+      if (star) r.stars.push({ d: s.d, g: venue, pts: a === head ? 2 : 1 });
+      // At a venue set to Not following, the venue explains the hide.
+      if (hide && !big && !isMuted(s.v, true)) r.hides.push({ d: s.d, g: venue, pts: acts.length === 1 ? 2 : 1 });
+    }
+    if (!venue) continue;
+    const r = rec('v', venue, s.v, s.d);
+    // Grouped by who played. Unknown: by weekday, since a weekly night is one thing.
+    const g = acts.length ? acts[0].key : '?' + tasteDay(s.d) % 7;
+    if (s.star) r.loved = true;
+    if (star) r.stars.push({ d: s.d, g, pts: 1 });
+    if (hide && !(acts.length && acts.every(a => isMuted(a.name, false)))) r.hides.push({ d: s.d, g, pts: 1 });
+  }
+  const decidedArtist = listenDecided(follows);
+  const decided = r => (r.kind === 'a' ? decidedArtist(r.name)
+    : validFollowRec(follows['v:' + r.key]) || !!(followRecFor(r.name, idx.venues, cache, true) || {}).s);
+  const listed = {};
+  for (const kind of ['a', 'v']) listed[kind] = new Map(((o.rows || {})[kind] || []).map(x => [x.key, x]));
+  const follow = [], mute = [];
+  for (const r of recs.values()) {
+    const artist = r.kind === 'a', st = tasteRuns(r.stars, !artist), hd = tasteRuns(r.hides, !artist);
+    const likes = (artist ? st.pts >= TASTE_FOLLOW_PTS && !mbtIsTitle(r.name) && !LISTEN_JUNK_RE.test(r.name) : st.n >= TASTE_VENUE_STARS) && st.n >= TASTE_STARS_PER_HIDE * hd.n;
+    const avoids = !r.loved && (artist ? hd.pts >= TASTE_MUTE_PTS : hd.n >= TASTE_VENUE_HIDES);
+    if ((!likes && !avoids) || decided(r)) continue;
+    const up = listed[r.kind].get(r.key);
+    (likes ? follow : mute).push({ kind: r.kind, key: r.key, name: up ? up.name : r.name, stars: r.stars.length, hides: r.hides.length, score: likes ? st.pts : hd.pts,
+      n: up ? up.n : 0, next: up ? up.next : '', city: up ? up.city : '', r: up ? up.r : '' });
+  }
+  const best = (x, y) => y.score - x.score || (x.next || '9').localeCompare(y.next || '9') || (x.key < y.key ? -1 : 1);
+  return { follow: follow.sort(best), mute: mute.sort(best) };
+}
+// "You starred 3 shows, hid 1" / "You hid 4 shows, starred none"
+function tasteWhy(a, mute) {
+  const shows = n => `${n} ${n === 1 ? 'show' : 'shows'}`, at = a.kind === 'v' ? ' here' : '';
+  return mute ? `You hid ${shows(a.hides)}${at}, starred none` : `You starred ${shows(a.stars)}${at}${a.hides ? `, hid ${a.hides}` : ''}`;
+}
+// TASTE_END
 let LISTEN_RESULT = null;
 if (typeof location !== 'undefined' && typeof history !== 'undefined') {
   LISTEN_RESULT = listenResultFromHash(location.hash);
@@ -3312,6 +3477,7 @@ function flushEditQueue(token, email) {
 // EDITQ_END
 
 // ── Tag ID normalisation & fuzzy tag lookup (v19.1) ────────────────────────
+// TAGID_BEGIN (used by apps-script/test/taste.test.js)
 function stripAlnum(s) {
   return s.toLowerCase().replace(/[^a-z0-9]/g, '');
 }
@@ -3326,6 +3492,7 @@ function parseTagId(tagId) {
   const venuePart = ddIdx >= 0 ? venueArtist.slice(0, ddIdx) : venueArtist;
   return { date: m[2], venueKey: stripAlnum(venuePart) };
 }
+// TAGID_END
 
 function eventVenueKey(event) {
   return stripAlnum(event.v || '');
@@ -5939,7 +6106,7 @@ function FollowsModal({ shownCount, onShowList, follows, prefs, savePrefs, event
       onListen && React.createElement("button", {
         style: { display: 'block', fontSize: '11px', color: 'var(--accent)', textDecoration: 'underline', marginTop: '6px', padding: '4px 0' },
         onClick: onListen
-      }, "Suggestions from what you play and follow →"),
+      }, "Suggestions from your music, stars and hides →"),
       onBrowse && React.createElement("button", {
         style: { display: 'block', fontSize: '11px', color: 'var(--accent)', textDecoration: 'underline', padding: '4px 0' },
         onClick: onBrowse
@@ -6062,7 +6229,8 @@ const listenRows = (events, today, scope, showDJ) => directoryRows((events || []
   today, isPast: hasEnded, pageOk: scope === 'events' ? null : e => eventOnPage(e, scope, showDJ, OTHER_ET_TYPES),
 });
 
-function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick, onClose, covered, driveUser, onSignIn, activePage, showDJ }) {
+const TASTE_FOLD = 8;   // rows shown in each STARS/HIDES group before "show all"
+function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick, onVenueClick, onClose, covered, driveUser, onSignIn, activePage, showDJ, tags, tagIndex, hidden, markedNames, venueAliases, mutedMode }) {
   const sheetDrag = useSheetDrag(onClose);
   const [scope, setScope] = useState(() => listenScope(activePage));
   const email = (driveUser && driveUser.email) || '';
@@ -6074,6 +6242,7 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
   const [sort, setSort] = useState('most');
   const [tab, setTab] = useState('soon');
   const [showHeld, setShowHeld] = useState(false);
+  const [unfolded, setUnfolded] = useState({});      // STARS/HIDES groups shown in full
   const [accounts, setAccounts] = useState(false);   // account lines unfolded
   const scroller = useRef(null);
   const toTop = () => { if (scroller.current) scroller.current.scrollTop = 0; };
@@ -6154,10 +6323,21 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
   const chosen = useMemo(() => listenFollows(base, follows), [base, follows]);
   const lists = useMemo(() => listenPageSuggestions(hist, rows, allRows, n => (artistLinks || {})[linkFixKey(n)], chosen, lsGet(CLICKS_KEY, {})), [hist, rows, allRows, artistLinks, chosen]);
   const alike = useMemo(() => similarSuggestions(similar, linkFixKey, hist, rows, n => (artistLinks || {})[linkFixKey(n)], chosen, lsGet(CLICKS_KEY, {})), [similar, hist, rows, artistLinks, chosen]);
+  // From stars and hides (TASTE block). Worked out from the follows as they were
+  // on opening, so a tapped row stays put; one set to Not following from its page
+  // leaves the follow list, as in the other lists.
+  const taste = useMemo(() => {
+    const opts = { today, isPast: hasEnded };
+    return tasteSuggestions({ events, stars: tags, isStarred: e => isTagged(e, tags, tagIndex), hidden, names: markedNames, aliases: venueAliases, follows: base, today,
+      rows: { a: directoryRows(events, 'a', opts), v: directoryRows(events, 'v', opts) } });
+  }, [events, tags, tagIndex, hidden, markedNames, venueAliases, base, today]);
+  const stateOf = a => { const r = (follows || {})[a.kind + ':' + a.key]; return validFollowRec(r) ? r.s : null; };
+  const tasteFollow = taste.follow.filter(a => stateOf(a) !== 'm');
+  const tasteCount = tasteFollow.length + taste.mute.length;
   const has = !!(hist.lb || hist.sp);
-  // Without a listening history only the similar list has anything to go on.
-  const view = has ? tab : 'similar';
-  const held = view === 'similar' ? [] : lists.held.filter(a => !!a.n === (view === 'soon'));
+  // YOU PLAY and NO SHOWS YET need a listening history.
+  const view = has || tab === 'taste' ? tab : 'similar';
+  const held = view === 'similar' || view === 'taste' ? [] : lists.held.filter(a => !!a.n === (view === 'soon'));
   const list = view === 'later' ? lists.later : view === 'similar' ? alike : lists.soon;
   const shown = sort === 'next' && view !== 'later' ? sortListenSoonest(list) : list;
   const seeded = has || Object.keys(base || {}).some(k => k[0] === 'a' && validFollowRec(base[k]) && base[k].s === 'f');
@@ -6223,6 +6403,36 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
       }, '✕'));
   };
 
+  const tasteRow = (a, mute) => {
+    const s = stateOf(a), skipped = s === '', want = mute ? 'm' : 'f', on = s === want, noun = a.kind === 'v' ? 'venue' : 'artist';
+    const where = a.n ? [`${a.n} ${a.n === 1 ? 'show' : 'shows'} coming up`, 'next ' + short(a.next), a.city || fmtRegion(a.r)].filter(Boolean).join(' · ') : 'nothing listed now';
+    const greyed = mutedMode === 'hide' ? 'hidden' : 'greyed out';
+    return React.createElement("div", { key: a.kind + ':' + a.key, className: 'taste-row', style: { display: 'flex', alignItems: 'center', gap: '8px', borderTop: '1px solid var(--border2)', padding: '7px 0' } },
+      React.createElement("div", { style: { flex: 1, minWidth: 0, cursor: a.n ? 'pointer' : 'default', opacity: skipped ? 0.45 : 1 }, title: a.n ? `Open the ${noun} page` : undefined,
+        onClick: a.n ? () => (a.kind === 'v' ? onVenueClick : onArtistClick)(a.name) : undefined },
+        React.createElement("div", { style: { fontSize: '12px', color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, a.name),
+        React.createElement("div", { style: { fontSize: '10px', color: 'var(--text2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, where),
+        React.createElement("div", { style: { fontSize: '10px', color: 'var(--text3)', lineHeight: 1.4 } }, tasteWhy(a, mute))),
+      React.createElement("button", {
+        style: iconBtn(on, mute ? 'var(--text3)' : 'var(--accent)'), 'aria-label': (mute ? 'Not following' : on ? 'Following' : 'Follow') + (on ? ' (tap to undo)' : ''),
+        title: on ? `${mute ? 'Not following' : 'Following'}. Tap to undo.` : mute ? `Not following: their shows are ${greyed} in the list` : 'Follow',
+        onClick: () => onSetFollow(a.kind, a.name, on ? '' : want)
+      }, mute ? '⊘' : on ? '♥' : '♡'),
+      React.createElement("button", {
+        style: { ...iconBtn(false), opacity: skipped ? 0.45 : 1 }, disabled: skipped, 'aria-label': 'Don’t suggest',
+        title: skipped ? 'Won’t be suggested again.' : `Don’t suggest this ${noun}`, onClick: () => onSetFollow(a.kind, a.name, '')
+      }, '✕'));
+  };
+  const tasteGroup = (id, title, list, mute) => list.length > 0 && React.createElement("div", { key: id, style: { marginBottom: '14px' } },
+    React.createElement("div", { style: { fontSize: '9px', color: 'var(--text3)', letterSpacing: '0.1em', margin: '4px 0 6px' } }, `${title} (${list.length})`),
+    (unfolded[id] ? list : list.slice(0, TASTE_FOLD)).map(a => tasteRow(a, mute)),
+    list.length > TASTE_FOLD && React.createElement("button", { style: { ...link, padding: '8px 0' }, onClick: () => setUnfolded(u => ({ ...u, [id]: !u[id] })) },
+      unfolded[id] ? 'show fewer' : `show all ${list.length}`));
+
+  const tabBtn = (id, label, n, last) => React.createElement("button", {
+    style: { ...S.sectionBtn(view === id), flex: '1 1 0', padding: '4px 2px', lineHeight: 1.35, ...(last ? { borderRight: 'none' } : null) }, 'aria-pressed': view === id, onClick: () => openTab(id)
+  }, label, React.createElement("span", { style: { display: 'block', fontWeight: 700 } }, n));
+
   const empty = view === 'similar'
     ? (simFailed ? 'Could not load the similar artists. Check your connection and try again.'
       : !similar ? 'Loading…'
@@ -6240,12 +6450,13 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
           React.createElement("div", { style: { ...note, flex: 1, minWidth: 0, textAlign: 'right', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, role: 'status' }, mustShow || accounts ? '' : busy),
           !mustShow && React.createElement("button", { style: { ...link, padding: '8px 0', flexShrink: 0 }, 'aria-expanded': accounts, onClick: () => { setAccounts(!accounts); toTop(); } }, accounts ? 'hide accounts' : 'accounts'),
           React.createElement("button", { style: { color: 'var(--text3)', fontSize: '18px', lineHeight: 1, padding: '6px 4px', flexShrink: 0 }, onClick: onClose, 'aria-label': 'Close' }, "×")),
-        React.createElement("div", { style: { ...S.sectionToggle, display: 'inline-flex' } },
-          has && React.createElement("button", { style: S.sectionBtn(view === 'soon'), onClick: () => openTab('soon') }, `YOU PLAY (${lists.soon.length})`),
-          React.createElement("button", { style: { ...S.sectionBtn(view === 'similar'), ...(has ? null : { borderRight: 'none' }) }, onClick: () => openTab('similar') }, `SIMILAR (${similar ? alike.length : '…'})`),
-          has && React.createElement("button", { style: { ...S.sectionBtn(view === 'later'), borderRight: 'none' }, onClick: () => openTab('later') }, `NO SHOWS YET (${lists.later.length})`))),
+        React.createElement("div", { style: S.sectionToggle },
+          has && tabBtn('soon', 'YOU PLAY', lists.soon.length),
+          tabBtn('similar', 'SIMILAR', similar ? alike.length : '…'),
+          tabBtn('taste', 'STARS/HIDES', tasteCount, !has),
+          has && tabBtn('later', 'NO SHOWS YET', lists.later.length, true))),
       React.createElement("div", { ref: scroller, style: { flex: 1, overflowY: 'auto', WebkitOverflowScrolling: 'touch', paddingBottom: 'calc(16px + var(--safe-bottom))' } },
-        (mustShow || accounts) && React.createElement("div", { style: { marginBottom: '8px' } },
+        (accounts || (mustShow && view !== 'taste')) && React.createElement("div", { style: { marginBottom: '8px' } },
           !email && React.createElement("div", { style: note },
             React.createElement("div", { style: { marginBottom: '8px' } }, 'To add your ListenBrainz or Spotify history, sign in with Google first, so the connection works on all your devices.'),
             React.createElement("button", { style: primary, onClick: onSignIn }, 'Sign in with Google')),
@@ -6257,7 +6468,7 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
           email && (busy || has) && React.createElement("div", { style: { ...note, display: 'flex', justifyContent: 'space-between', alignItems: 'center', minHeight: '24px' }, role: 'status' },
             busy || `Updated ${usageAgo(Math.min(...[hist.lb, hist.sp].filter(Boolean).map(x => x.at)), Date.now())}`,
             !busy && src && React.createElement("button", { style: link, onClick: () => load(src, true).catch(() => {}) }, 'refresh'))),
-        view !== 'later' && React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '12px', justifyContent: 'space-between', marginBottom: '6px' } },
+        view !== 'later' && view !== 'taste' && React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: '12px', justifyContent: 'space-between', marginBottom: '6px' } },
           React.createElement("div", { className: 'text-select', style: { position: 'relative' } },
             React.createElement("span", { style: link, 'aria-hidden': true }, `tab: ${scopeNames[scope]} ▾`),
             React.createElement("select", { style: { position: 'absolute', inset: '-4px 0', width: '100%', opacity: 0, fontSize: '16px', cursor: 'pointer' }, value: scope, onChange: e => setScope(e.target.value), 'aria-label': 'Which tab' },
@@ -6266,8 +6477,15 @@ function ListenModal({ events, artistLinks, follows, onSetFollow, onArtistClick,
             sort === 'most' ? 'sort: best match' : 'sort: soonest')),
         view === 'similar' && alike.length > 0 && React.createElement("div", { style: { ...note, marginBottom: '6px' } }, 'Artists ListenBrainz users play alongside yours.'),
         view === 'later' && React.createElement("div", { style: { ...note, marginBottom: '6px' } }, 'Follow them now and their shows are marked ♥ when one is listed.'),
-        shown.map(row),
-        (view === 'similar' || !busy) && !shown.length && React.createElement("div", { style: { ...note, padding: '12px 0' } }, empty,
+        view === 'taste' && React.createElement("div", { style: { ...note, marginBottom: '8px' } }, tasteCount
+          ? `Based on shows you starred and hid. Nothing changes until you tap: ♡ follows, ⊘ sets to Not following${mutedMode === 'hide' ? ' (their shows are hidden)' : ' (their shows are greyed out)'}, ✕ stops suggesting.`
+          : 'Nobody here yet. Star shows you like and hide ones you don’t, and this suggests artists and venues to follow or set to Not following.'),
+        view === 'taste' && [
+          tasteGroup('m', 'NOT FOLLOWING?', taste.mute, true),
+          tasteGroup('v', 'FOLLOW THESE VENUES?', tasteFollow.filter(a => a.kind === 'v'), false),
+          tasteGroup('a', 'FOLLOW THESE ARTISTS?', tasteFollow.filter(a => a.kind === 'a'), false)],
+        view !== 'taste' && shown.map(row),
+        view !== 'taste' && (view === 'similar' || !busy) && !shown.length && React.createElement("div", { style: { ...note, padding: '12px 0' } }, empty,
           view === 'similar' && simFailed && React.createElement("button", { style: { ...link, marginLeft: '8px' }, onClick: readSimilar }, 'try again')),
         has && held.length > 0 && React.createElement("div", { style: { ...note, borderTop: '1px solid var(--border2)', padding: '8px 0' } },
           `${held.length} left out: played mainly after you tapped a listen link here. `,
@@ -8638,6 +8856,19 @@ function App() {
     const d = debounce(() => { syncMarks().catch(() => {}); }, 600);
     _debouncedMarksSync.current = () => { notePending('marks'); d(); };
   }
+  // v19.118: what the starred and hidden shows were, for suggestions (TASTE block).
+  const [venueAliases, setVenueAliases] = useState({});
+  const [markedNames, setMarkedNames] = useState(() => lsGet(MARKED_NAMES_KEY, {}));
+  const syncNames = useCallback(tok => trackedSync('names', tok, async token => {
+    const r = await syncMarkedNamesWithDrive(token);
+    setMarkedNames(lsGet(MARKED_NAMES_KEY, {}));
+    return r;
+  }), [trackedSync]);
+  const _debouncedNamesSync = useRef(null);
+  if (!_debouncedNamesSync.current) {
+    const d = debounce(() => { syncNames().catch(() => {}); }, 600);
+    _debouncedNamesSync.current = () => { notePending('names'); d(); };
+  }
   // v19.64: show edits and cancellations on their way to the shared sheet (EDITQ block).
   const syncEdits = useCallback(tok => trackedSync('edits', tok, token =>
     flushEditQueue(token, (lsGet(GDRIVE_USER_KEY, null) || {}).email)), [trackedSync]);
@@ -8657,7 +8888,7 @@ function App() {
     _debouncedLinkSync.current();
   }, []);
   const shownArtistLinks = useMemo(() => applyLinkFixes(artistLinks, linkFixes), [artistLinks, linkFixes]);
-  const syncProblem = syncProblems.stars || syncProblems.follows || syncProblems.hidden || syncProblems.links || syncProblems.clicks || syncProblems.marks || syncProblems.edits || null;
+  const syncProblem = syncProblems.stars || syncProblems.follows || syncProblems.hidden || syncProblems.links || syncProblems.clicks || syncProblems.marks || syncProblems.edits || syncProblems.names || null;
   const clearFollows = useCallback(keys => {
     const next = clearFollowKeys(lsGet(FOLLOWS_KEY, {}), keys, Date.now());
     lsSet(FOLLOWS_KEY, next); setFollows(next);
@@ -8690,6 +8921,7 @@ function App() {
       try { await syncLinks(token); } catch {}
       try { await syncClicks(token); } catch {}
       try { await syncMarks(token); } catch {}
+      try { await syncNames(token); } catch {}
       syncEdits(token).catch(() => {});
       const n = Object.keys(r.stars).length;
       setDriveSyncMsg(r.firstBackup ? `Signed in · ${n} shows backed up`
@@ -8697,7 +8929,7 @@ function App() {
         : 'Synced with Drive');
     } catch (e) { setDriveSyncMsg('Sync error: ' + e.message); }
     finally { setDriveSyncing(false); setTimeout(() => setDriveSyncMsg(''), 6000); }
-  }, [prefs, syncStars, syncFollows, syncHidden, syncLinks, syncClicks, syncMarks, syncEdits]);
+  }, [prefs, syncStars, syncFollows, syncHidden, syncLinks, syncClicks, syncMarks, syncEdits, syncNames]);
 
   // v19.59: the owner flag (ADMIN_KEY) only comes from /refresh. Right after a
   // sign-in there is a fresh token, so /refresh wouldn't run for up to an hour
@@ -8727,6 +8959,7 @@ function App() {
       syncLinks(tok).catch(() => {});
       syncClicks(tok).catch(() => {});
       syncMarks(tok).catch(() => {});
+      syncNames(tok).catch(() => {});
       syncEdits(tok).catch(() => {});
       fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: `Bearer ${tok}` } })
         .then(r => r.json())
@@ -8833,13 +9066,14 @@ function App() {
         syncLinks().catch(() => {});
         syncClicks().catch(() => {});
         syncMarks().catch(() => {});
+        syncNames().catch(() => {});
         syncEdits().catch(() => {});
       }
       hiddenAt = null;
     };
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
-  }, [syncStars, syncFollows, syncHidden, syncLinks, syncClicks, syncMarks, syncEdits]);
+  }, [syncStars, syncFollows, syncHidden, syncLinks, syncClicks, syncMarks, syncEdits, syncNames]);
   // v19.38: changes that haven't reached Drive retry when the network comes
   // back and on any return to the app.
   // v19.40: while the app is open and visible it also pulls everything from
@@ -8847,7 +9081,7 @@ function App() {
   // last pull (a desktop window next to another one gets focus without ever
   // being hidden), so a window left open picks up the phone's changes.
   useEffect(() => {
-    const run = { stars: syncStars, follows: syncFollows, hidden: syncHidden, links: syncLinks, clicks: syncClicks, marks: syncMarks, edits: syncEdits };
+    const run = { stars: syncStars, follows: syncFollows, hidden: syncHidden, links: syncLinks, clicks: syncClicks, marks: syncMarks, edits: syncEdits, names: syncNames };
     let lastPull = Date.now();   // the mount sync just ran
     const syncKinds = kinds => { for (const k of kinds) run[k]().catch(() => {}); };
     const pullAll = () => { lastPull = Date.now(); syncKinds(SYNC_KINDS); };
@@ -8875,7 +9109,7 @@ function App() {
       document.removeEventListener('visibilitychange', onVis);
       clearInterval(iv);
     };
-  }, [syncStars, syncFollows, syncHidden, syncLinks, syncClicks, syncMarks, syncEdits]);
+  }, [syncStars, syncFollows, syncHidden, syncLinks, syncClicks, syncMarks, syncEdits, syncNames]);
   const savePrefs = p => {
     setPrefs(p); lsSet(PREFS_KEY, p); syncPrefsToDrive(p);
     if (p.regions && p.regions.length > 0) setHeaderRegion('all');
@@ -8896,6 +9130,7 @@ function App() {
     if (data.inlineLinks) setArtistLinks(data.inlineLinks);
     setCacheInfo({ fromCache, ts: data.ts, meta: data.meta, stale });
     // v19.22: carry follows made under a venue's old name over to its one name.
+    setVenueAliases(data.venueAliases || {});
     const fl = lsGet(FOLLOWS_KEY, {}), moved = migrateVenueFollows(fl, data.venueAliases);
     if (moved !== fl) { lsSet(FOLLOWS_KEY, moved); setFollows(moved); _debouncedFollowSync.current && _debouncedFollowSync.current(); }
   }, []);
@@ -9152,6 +9387,16 @@ function App() {
     lsSet(HIDDEN_KEY, r.state); lsSet(UNHIDDEN_KEY, r.removed); setHidden(r.state);
     syncHidden().catch(() => {});
   }, [events, hidden, allEvents, syncHidden]);
+
+  // v19.118: remember what each marked show is before it leaves the feed.
+  useEffect(() => {
+    if (!events.length) return;
+    const cur = lsGet(MARKED_NAMES_KEY, {});
+    const next = noteMarkedNames(cur, allEvents, e => !!hidden[e.id] || !!isTagged(e, tags, tagIndex), todayStr());
+    if (next === cur) return;
+    lsSet(MARKED_NAMES_KEY, next); setMarkedNames(next);
+    _debouncedNamesSync.current();
+  }, [events, allEvents, tags, tagIndex, hidden]);
 
   const venueList = useMemo(() =>
     [...new Set(allEvents.map(e => e.v).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
@@ -9808,7 +10053,9 @@ function App() {
     showListen && React.createElement(ListenModal, {
       events: allEvents, artistLinks: shownArtistLinks, follows, onSetFollow: changeFollow,
       covered: anyPanelOpen, driveUser, onSignIn: signInWithGoogle, activePage, showDJ: prefs.showDJ,
+      tags, tagIndex, hidden, markedNames, venueAliases, mutedMode: prefs.mutedMode,
       onArtistClick: name => { setPanelHistory([]); setVenuePanel(null); setArtistPanel({ name }); },
+      onVenueClick: name => { setPanelHistory([]); setArtistPanel(null); setVenuePanel(name); },
       onClose: () => setShowListen(false),
     }),
     artistPanel && React.createElement(ArtistPanel, {
