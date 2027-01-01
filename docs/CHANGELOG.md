@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. How everything works: see the [user guide](USER_GUIDE.md). "Listings" entries improve the show information itself and reach everyone without an app update.
 
+## December 31, 2026
+
+- **19.117** Swipe left on a show to hide it. A short swipe shows a Hide button; a long swipe hides the show right away. Hiding a show, by swiping or from the ⋯ menu, now shows an Undo button for a few seconds.
+
 ## December 29, 2026
 
 - **19.116** Privacy: the listings the app downloads no longer include the email address of the person who added, edited or cancelled a show. The ✏ and "community" badges no longer name them either. **Mine** still lists the shows you add, on all your signed-in devices.
