@@ -751,3 +751,89 @@ test('v2.101: "DJ X" only suggests X; dotted initials are not a plain word; old 
   assert.equal(s.mbNameSuspect_(e('Brian Posehn', 'fuzzy'), 'host Brian Posehn'), false);
   assert.equal(s.mbNameSuspect_(e('DJ Shadow', 'exact'), 'DJ Shadow'), false);
 });
+
+test('v2.104: the leader inside a band name', () => {
+  const s = setup();
+  const lead = (n) => { const b = s.bandLeader_(n); return b && (b.sure ? b.name : b.name + '?'); };
+  const cases = {
+    'Jim Campilongo Trio': 'Jim Campilongo', 'Saúl Sierra Sextet': 'Saúl Sierra', 'Gill Brothers Duo': 'Gill Brothers',
+    'The Dave Holland Jazz Quintet (early show)': 'Dave Holland', 'bill frisell solo': 'bill frisell', 'Joshua Redman 4tet': 'Joshua Redman',
+    'Richard Thompson & Band': 'Richard Thompson', 'Toody Cole and Her Band': 'Toody Cole', 'Jack Kays and His Band': 'Jack Kays',
+    'Chuck Prophet & the Make Out Quartet': 'Chuck Prophet', 'Sister Nancy & the Steady Rock Band': 'Sister Nancy',
+    'The Anthony Cullins Band': 'Anthony Cullins?', 'Charles Wheal Blues Band': 'Charles Wheal?', 'The Bobby Young Project': 'Bobby Young?',
+    'Will Brahm Group': 'Will Brahm?', 'Larry Vuckovich All-Stars': 'Larry Vuckovich?', 'The Kelly Park Big Band': 'Kelly Park?',
+    // One word, the word itself, a tribute, an event title, or not at the end.
+    'Alkaline Trio': null, 'The Doppler Trio': null, 'Gold Band': null, 'Congres the Band': null, 'Duo Quartet': null, 'The Band': null, 'Trio': null, 'U2 Experience': null,
+    'Crossroads - Eric Clapton Tribute Band': null, 'Jazz Mafia: Realistic Orchestra': null, 'George with His Band': null,
+    'Noa Levy Quartet Swings Cole Porter': null, 'Medeski, Martin & Wood': null, 'Simon & Garfunkel': null, 'Husband': null,
+  };
+  for (const [n, want] of Object.entries(cases)) assert.equal(lead(n), want, n);
+});
+
+test('v2.104: the leader is looked up only when the listed name finds nothing', () => {
+  const s = setup();
+  const jazz = [{ name: 'jazz', count: 5 }];
+  const all = [
+    { id: MBID(90), name: 'Jim Campilongo', score: 100, country: 'US' },
+    { id: MBID(91), name: 'Vijay Iyer Trio', score: 100, country: 'US' }, { id: MBID(92), name: 'Vijay Iyer', score: 100, country: 'US', tags: jazz },
+    { id: MBID(93), name: 'Hamilton de Holanda Trio', score: 100, country: 'BR' }, { id: MBID(94), name: 'Hamilton de Holanda', score: 100, country: 'BR', tags: jazz },
+    { id: MBID(95), name: 'Charles Altura', score: 100 },
+    { id: MBID(96), name: 'Bobby Young', score: 100, country: 'US', tags: jazz },
+  ];
+  const calls = fakeFetch(s, (url) => {
+    if (!url.includes('/artist/?')) return { code: 200, body: { relations: [] } };
+    const q = decodeURIComponent(url).match(/"([^"]+)"/)[1].toLowerCase();
+    return { code: 200, body: { artists: all.filter((a) => a.name.toLowerCase().includes(q)) } };
+  });
+  const jim = plain(s.mbLookup('Jim Campilongo Trio'));
+  assert.deepEqual([jim.mbid, jim.mbName, jim.conf], [MBID(90), 'Jim Campilongo', 'leader']);
+  assert.equal(calls.filter((u) => u.includes('/artist/?')).length, 2, 'listed name first');
+  assert.equal(s.mbLookup('Vijay Iyer Trio').mbid, MBID(91));
+  // The band itself is on MusicBrainz, unconfirmed: still that one.
+  assert.deepEqual(plain(s.mbLookup('Hamilton De Holanda Trio')), { tags: [], links: {}, maybe: MBID(93) });
+  // Weak on its own, or a looser kind of name: only a suggestion.
+  assert.deepEqual(plain(s.mbLookup('Charles Altura Quartet')), { tags: [], links: {}, maybe: MBID(95) });
+  assert.deepEqual(plain(s.mbLookup('The Bobby Young Project')), { tags: [], links: {}, maybe: MBID(96) });
+  assert.equal(s.mbLookup('Jacob Wendt Quintet'), null);
+  fakeFetch(s, (url) => (/Wendt Quintet/.test(decodeURIComponent(url)) ? { code: 200, body: { artists: [] } } : { code: 503 }));
+  assert.deepEqual(plain(s.mbLookup('Jacob Wendt Quintet')), { transient: true });
+});
+
+test('v2.104: saved misses with a leader get one new lookup, others do not', () => {
+  const s = setup();
+  const miss = (x) => ({ tags: [], links: {}, ts: '2026-12-31', v: 4, mr: 1, ...x });
+  assert.equal(s.mbStaleMiss_(miss(), 'jim campilongo trio'), true);
+  assert.equal(s.mbStaleMiss_(miss(), 'jaws'), false);
+  assert.equal(s.mbStaleMiss_(miss({ mw: MBID(1) }), 'hamilton de holanda trio'), false);
+  assert.equal(s.mbStaleMiss_(miss({ pin: 'none' }), 'jim campilongo trio'), false);
+  assert.equal(s.mbStaleMiss_(miss({ mr: undefined }), 'jaws'), true);
+  assert.equal(s.mbStaleMiss_(s.mbCacheEntryFromResult_(null, '2027-01-02'), 'jim campilongo trio'), false);
+});
+
+test('v2.104 Spotify: the leader only after the listed name, once, and by the same unique-name rule', () => {
+  const run = (entry, name, items) => {
+    const s = setup({ SPOTIFY_CLIENT_ID: 'i', SPOTIFY_CLIENT_SECRET: 's' });
+    const asked = [];
+    fakeFetch(s, (url) => {
+      if (url.includes('api/token')) return { code: 200, body: { access_token: 't', expires_in: 3600 } };
+      const q = decodeURIComponent(url.split('q=')[1]);
+      asked.push(q);
+      return { code: 200, body: { artists: { items: items.filter((a) => a.name.includes(q)) } } };
+    });
+    s.spotifyEnrichEntry_(entry, name, '2026-12-08');
+    const first = asked.length;
+    s.spotifyEnrichEntry_(entry, name, '2026-12-08');
+    assert.equal(asked.length, first, 'not asked again');
+    return [asked, (entry.links || {}).spotify];
+  };
+  const a = (id, name) => ({ id, name, external_urls: { spotify: SP(id) } });
+  assert.deepEqual(run({ links: {} }, 'Jacob Wendt Quintet', [a('jw', 'Jacob Wendt')]), [['Jacob Wendt Quintet', 'Jacob Wendt'], SP('jw')]);
+  assert.deepEqual(run({ links: {} }, 'Lemon City Trio', [a('lc', 'Lemon City'), a('lct', 'Lemon City Trio')]), [['Lemon City Trio'], SP('lct')]);
+  // Searched lately under the listed name: only the leader is asked now.
+  assert.deepEqual(run({ links: {}, spAt: '2026-12-01' }, 'Jacob Wendt Quintet', [a('jw', 'Jacob Wendt')]), [['Jacob Wendt'], SP('jw')]);
+  // Two artists by that name, a looser kind of band name, a band MusicBrainz knows, a "wrong artist" mark.
+  assert.deepEqual(run({ links: {} }, 'Jeffrey James Trio', [a('j1', 'Jeffrey James'), a('j2', 'Jeffrey James')]), [['Jeffrey James Trio', 'Jeffrey James'], undefined]);
+  assert.deepEqual(run({ links: {} }, 'The Bobby Young Project', [a('by', 'Bobby Young')]), [['The Bobby Young Project'], undefined]);
+  assert.deepEqual(run({ links: {}, mbid: MBID(1), conf: 'exact' }, 'Brad Leali Quartet', [a('bl', 'Brad Leali')]), [['Brad Leali Quartet'], undefined]);
+  assert.deepEqual(run({ links: {}, pin: 'none' }, 'Jacob Wendt Quintet', [a('jw', 'Jacob Wendt')]), [['Jacob Wendt Quintet'], undefined]);
+});

@@ -1,6 +1,14 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.104 (bands named after their leader):
+ *   - When "Jim Campilongo Trio" finds nothing, the lookup tries Jim Campilongo
+ *     (bandLeader_, ArtistLookup.js), on MusicBrainz and Spotify: names ending in
+ *     solo, duo, trio, quartet, ..., "X & Band" and "X & the ... Quartet". The leader
+ *     needs two words or more (not Alkaline Trio).
+ *   - "X Band", "X Group", "X Project" and the like only suggest X (`mw`).
+ *   - Saved misses with such a name get one new lookup (mbStaleMiss_).
+ *
  * CHANGES IN v2.103 (no enrichment reminder email):
  *   - The email on the 1st of the month about unmapped tags and unclassified
  *     venues is gone; the to-do sheets are reviewed weekly outside this script.
@@ -646,7 +654,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.103';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.104';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -2475,7 +2483,7 @@ function buildArtistLinksMap(mbCache,events,overrides,taxonomy){
     else if(entry.mw&&!mbIdFromEntry_(entry)&&!entry.pin&&!overrideHasLinks_(ov)&&!(ov&&ov.clearLinks))links.mw=entry.mw;
     var g=artistOwnGenre_(activeKeys[key],mbCache,overrides,taxonomy||SG2G);
     // v2.94: not looked up yet, or an old miss still to be retried.
-    if(!links.musicbrainz&&!links.mw&&!(ov&&ov.clearLinks)&&(!mbCache[key]||mbStaleMiss_(entry))&&!looksLikeEventTitle_(activeKeys[key]))links.np=1;
+    if(!links.musicbrainz&&!links.mw&&!(ov&&ov.clearLinks)&&(!mbCache[key]||mbStaleMiss_(entry,activeKeys[key]))&&!looksLikeEventTitle_(activeKeys[key]))links.np=1;
     if(!hasLinks&&!g&&!links.mw&&!links.np)return;
     if(hasLinks)withLinks++;
     if(g)links.g=g;
@@ -2653,9 +2661,10 @@ function backfillMusicBrainzRun_() {
   const isTitle = {};
   Object.keys(allArtists).forEach(function(k) { if (looksLikeEventTitle_(allArtists[k])) isTitle[k] = true; });
   const todo = Object.keys(allArtists).filter(function(k) {
-    return !isTitle[k] && (mbNeedsLookup(mbCache[k], retryDate, refreshDate) || lastfmRecheck_(mbCache[k]) || mbStaleMiss_(mbCache[k]) || mbNameSuspect_(mbCache[k], allArtists[k]));
+    return !isTitle[k] && (mbNeedsLookup(mbCache[k], retryDate, refreshDate) || lastfmRecheck_(mbCache[k]) || mbStaleMiss_(mbCache[k], allArtists[k]) || mbNameSuspect_(mbCache[k], allArtists[k]));
   });
-  // v2.94: new artists first; old misses only use the time that is left.
+  // v2.94: new artists first; old misses only use the time that is left. (v2.104:
+  // misses due only for their leader's name, a few dozen, go with the new ones.)
   todo.sort(function(a, b) { return (mbStaleMiss_(mbCache[a]) ? 1 : 0) - (mbStaleMiss_(mbCache[b]) ? 1 : 0); });
   const relink = Object.keys(allArtists).filter(function(k) {
     return !isTitle[k] && todo.indexOf(k) === -1 && mbNeedsRelink_(mbCache[k]);
@@ -2892,8 +2901,8 @@ function preNormalizeArtistForFuzzy(artist){if(!artist)return null;var s=artist.
 
 // v2.50: exact-name match (mbPickCandidate_), retries on MB 503, strict fuzzy
 // path, Last.fm only on a same-name hit. Returns null (no match), {skip:true}
-// (event title), {transient:true} (MB never answered; don't cache), or
-// {tags, links, score, mbid, mbName, conf, rp, _src}.
+// (event title), {transient:true} (MB never answered; don't cache),
+// {maybe: id} (unconfirmed), or {tags, links, score, mbid, mbName, conf, rp, _src}.
 function mbLookup(artist){
   try{
     if(looksLikeEventTitle_(artist))return{skip:true};
@@ -2921,7 +2930,11 @@ function mbLookup(artist){
     // genres were strangers' tags (Philadelphia Flyers -> Electronic). With an
     // mbid the entry becomes that MB artist (lastfmViaMb_); without one, nothing.
     if(!a){lfmResult=LASTFM_API_KEY?lastfmLookup(queryName):null;if(lfmResult&&lfmResult.mbid)return lastfmViaMb_(lfmResult);
-      var mb=mbMaybeCandidate_(queryName,sr.candidates,MB_MIN_SCORE);return mb||djMaybe?{tags:[],links:{},maybe:mb?mb.id:djMaybe}:null;}
+      var mb=mbMaybeCandidate_(queryName,sr.candidates,MB_MIN_SCORE);if(mb||djMaybe)return{tags:[],links:{},maybe:mb?mb.id:djMaybe};
+      // v2.104: still nothing, so the leader's own name ("X Trio" -> X).
+      var ld=mbLeaderLookup_(queryName);if(!ld)return null;if(ld.transient)return{transient:true};
+      if(!ld.artist)return{tags:[],links:{},maybe:ld.maybe};
+      a=ld.artist;conf='leader';}
     var score=a.score||0;
     var tags=(a.tags||[]).sort(function(x,y){return(y.count||0)-(x.count||0);}).slice(0,MB_MAX_TAGS).map(function(t){return{name:t.name.toLowerCase(),count:t.count||0};});
     if(!tags.length&&(a.type==='Orchestra'||a.type==='Choir'))tags.push({name:'classical',count:1});
