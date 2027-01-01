@@ -1,6 +1,12 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.103 (no enrichment reminder email):
+ *   - The email on the 1st of the month about unmapped tags and unclassified
+ *     venues is gone; the to-do sheets are reviewed weekly outside this script.
+ *   - Each build deletes the reminder's leftover trigger (RETIRED_TRIGGER_FNS,
+ *     Schedule.js).
+ *
  * CHANGES IN v2.102 (no email addresses in the public feed):
  *   - Events no longer carry `_editedBy`, `_cancelledBy` or `submittedBy`. The
  *     sender's address stays in the user changes sheet and the build log.
@@ -640,7 +646,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.102';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.103';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -651,7 +657,6 @@ const RECURRING_DOC_NAME = 'bay_shows_recurring';
 const RECURRING_WEEKS_AHEAD = 8;
 const VENUE_GAP_SHEET_NAME   = 'bay_shows_venues_todo';
 const TAXONOMY_GAP_SHEET_NAME = 'bay_shows_taxonomy_todo';
-const REMINDER_THRESHOLD     = 5;
 const OVERRIDES_SHEET_NAME   = 'bay_shows_overrides';
 const TAXONOMY_SHEET_NAME    = 'bay_shows_taxonomy';
 const TAXONOMY_JSON_DOC_NAME = 'bay_shows_taxonomy_json';
@@ -1445,11 +1450,6 @@ function extractVenueGaps(eventsIn,registryIn){Logger.log('extractVenueGaps: sta
 
 function extractTaxonomyGaps(eventsIn,taxonomyIn){Logger.log('extractTaxonomyGaps: starting');const fromBuild=Array.isArray(eventsIn);const events=fromBuild?eventsIn:readMergedEvents_();if(!events)return;const folder=DriveApp.getFolderById(FOLDER_ID);const taxonomy=(fromBuild&&taxonomyIn)||loadTaxonomy();const junkTags={};const taxIter=folder.getFilesByName(TAXONOMY_SHEET_NAME);if(taxIter.hasNext()){const ss=SpreadsheetApp.openById(taxIter.next().getId());const tagSheet=ss.getSheetByName('Tag Mapping')||ss.getSheets()[0];const tagRows=tagSheet.getDataRange().getValues();const numCols=tagRows[0]?tagRows[0].length:0;const subColIdx=(numCols>=3)?1:-1,topColIdx=(numCols>=3)?2:1;for(var i=1;i<tagRows.length;i++){var tag=String(tagRows[i][0]||'').trim().toLowerCase(),sub=subColIdx>=0?String(tagRows[i][subColIdx]||'').trim():'',top=String(tagRows[i][topColIdx]||'').trim();if(tag&&!sub&&!top)junkTags[tag]=true;}}var gapMap={};events.forEach(function(ev){(ev.sg||[]).forEach(function(rawTag){var tag=String(rawTag||'').trim().toLowerCase();if(!tag)return;if(taxonomy[tag]||junkTags[tag])return;var matched=false,keys=Object.keys(taxonomy);for(var k=0;k<keys.length;k++){if(tag.indexOf(keys[k])!==-1||keys[k].indexOf(tag)!==-1){matched=true;break;}}if(matched)return;if(!gapMap[tag])gapMap[tag]={count:0,firstEventDate:ev.d||'',firstVenue:ev.v||'',source:ev.s||''};gapMap[tag].count++;});});var gaps=Object.keys(gapMap).map(function(t){return{tag:t,count:gapMap[t].count,firstEventDate:gapMap[t].firstEventDate,firstVenue:gapMap[t].firstVenue,source:gapMap[t].source};});gaps.sort(function(a,b){return b.count-a.count;});Logger.log('Found '+gaps.length+' unmapped tags');var todoIter=folder.getFilesByName(TAXONOMY_GAP_SHEET_NAME);var ss;if(todoIter.hasNext()){ss=SpreadsheetApp.openById(todoIter.next().getId());}else{ss=SpreadsheetApp.create(TAXONOMY_GAP_SHEET_NAME);var file=DriveApp.getFileById(ss.getId());folder.addFile(file);try{DriveApp.getRootFolder().removeFile(file);}catch(e){}}var sheet=ss.getSheets()[0];sheet.clear();var taxRows=[['Tag','Occurrences','First Seen Date','First Seen Venue','Source','Suggested Subgenre','Suggested Top-Level','Notes']];if(gaps.length===0){taxRows.push(['(no unmapped tags)','','','','','','','']);sheet.getRange(1,1,2,8).setValues(taxRows);Logger.log('extractTaxonomyGaps: clean');return;}gaps.forEach(function(g){taxRows.push([g.tag,g.count,g.firstEventDate,g.firstVenue,g.source,'','','']);});sheet.getRange(1,1,taxRows.length,8).setValues(taxRows);styleHeader(sheet,8);sheet.setFrozenRows(1);[220,90,110,200,80,180,180,260].forEach(function(w,i){sheet.setColumnWidth(i+1,w);});Logger.log('extractTaxonomyGaps complete: '+gaps.length+' tags. Sheet: '+ss.getUrl());}
 
-function enrichmentReminder(){const folder=DriveApp.getFolderById(FOLDER_ID);var taxCount=0,venCount=0,taxUrl='',venUrl='';var taxIter=folder.getFilesByName(TAXONOMY_GAP_SHEET_NAME);if(taxIter.hasNext()){var taxFile=taxIter.next();taxUrl=taxFile.getUrl();var taxSheet=SpreadsheetApp.openById(taxFile.getId()).getSheets()[0];var taxData=taxSheet.getDataRange().getValues();if(taxData.length>1&&String(taxData[1][0]||'').indexOf('(no unmapped tags')===-1)taxCount=taxData.length-1;}var venIter=folder.getFilesByName(VENUE_GAP_SHEET_NAME);if(venIter.hasNext()){var venFile=venIter.next();venUrl=venFile.getUrl();var venSheet=SpreadsheetApp.openById(venFile.getId()).getSheets()[0];var venData=venSheet.getDataRange().getValues();if(venData.length>1&&String(venData[1][0]||'').indexOf('(no ')===0)venCount=0;else if(venData.length>1)venCount=venData.length-1;}if(taxCount<REMINDER_THRESHOLD&&venCount<REMINDER_THRESHOLD){Logger.log('enrichmentReminder: below threshold, no email');return;}var subject='Bay Shows: enrichment review needed ('+taxCount+' tags, '+venCount+' venues)';var body='Time for a Bay Shows enrichment review.\n\n'+taxCount+' unmapped scene tags'+(taxCount>=REMINDER_THRESHOLD?' (over threshold)':'')+'\n'+venCount+' unclassified venues'+(venCount>=REMINDER_THRESHOLD?' (over threshold)':'')+'\n\n'+(taxUrl?'Taxonomy todo: '+taxUrl+'\n':'')+(venUrl?'Venues todo: '+venUrl+'\n':'');var email=Session.getActiveUser().getEmail();if(!email){Logger.log('enrichmentReminder: no email available');return;}MailApp.sendEmail(email,subject,body);Logger.log('enrichmentReminder: email sent to '+email);}
-
-function setupReminderTrigger(){ScriptApp.getProjectTriggers().forEach(function(t){if(t.getHandlerFunction()==='enrichmentReminder'||t.getHandlerFunction()==='_enrichmentReminderDailyCheck')ScriptApp.deleteTrigger(t);});ScriptApp.newTrigger('_enrichmentReminderDailyCheck').timeBased().atHour(9).nearMinute(0).everyDays(1).inTimezone('America/Los_Angeles').create();Logger.log('setupReminderTrigger: installed');}
-function _enrichmentReminderDailyCheck(){if(new Date().getDate()!==1)return;enrichmentReminder();}
-
 function validRegions(){const regions=[''];REGION_MAP.forEach(function(entry){regions.push(entry[1]);});return regions;}
 
 const REGION_MAP = [
@@ -1626,6 +1626,7 @@ function buildBayShows(e) {
   try { buildBayShowsRun_(); }
   finally {
     if (isTriggeredRun_(e)) recordTriggerRuntime_('build', Date.now() - t0);
+    removeRetiredTriggers_();
     ensureBuildSchedule_();
   }
 }

@@ -106,12 +106,25 @@ test('ensureBuildSchedule_ replaces build clock triggers and leaves others', () 
   assert.equal(s.ensureBuildSchedule_(), 'error', 'never throws into the build');
 });
 
+test('removeRetiredTriggers_ deletes triggers of removed functions only (v2.103)', () => {
+  const s = loadScript();
+  const deleted = [];
+  const trig = (fn) => ({ getHandlerFunction: () => fn });
+  s.ScriptApp = { deleteTrigger: (t) => deleted.push(t.getHandlerFunction()),
+    getProjectTriggers: () => ['buildBayShows', '_enrichmentReminderDailyCheck', 'extractVenueGaps', 'enrichmentReminder', 'weeklySourceHealth'].map(trig) };
+  assert.equal(s.removeRetiredTriggers_(), 2);
+  assert.deepEqual(deleted, ['_enrichmentReminderDailyCheck', 'enrichmentReminder']);
+  for (const fn of s.RETIRED_TRIGGER_FNS) assert.equal(typeof s[fn], 'undefined', fn + ' is still in the code');
+  s.ScriptApp.getProjectTriggers = () => { throw new Error('boom'); };
+  assert.equal(s.removeRetiredTriggers_(), 0, 'never throws into the build');
+});
+
 test('buildBayShows wraps the run: budget check first, runtime + schedule after, even on abort', () => {
   const code = fs.readFileSync(path.join(__dirname, '..', 'src', 'Code.js'), 'utf8');
   const i = code.indexOf('function buildBayShows(e) {');
   const body = code.slice(i, code.indexOf('function buildBayShowsRun_()'));
   assert.ok(i > 0);
   assert.ok(body.indexOf('buildOverBudget_(e)') < body.indexOf('buildBayShowsRun_()'));
-  assert.match(body, /finally \{[\s\S]*recordTriggerRuntime_\('build'[\s\S]*ensureBuildSchedule_\(\)/);
+  assert.match(body, /finally \{[\s\S]*recordTriggerRuntime_\('build'[\s\S]*removeRetiredTriggers_\(\)[\s\S]*ensureBuildSchedule_\(\)/);
   assert.match(code, /function backfillMusicBrainz\(e\) \{[\s\S]{0,200}finally \{ if \(isTriggeredRun_\(e\)\) recordTriggerRuntime_\('backfill'/);
 });
