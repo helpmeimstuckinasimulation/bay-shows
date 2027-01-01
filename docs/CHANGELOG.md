@@ -4,7 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## December 31, 2026
 
-- **19.117** Swipe left on a show to hide it. A short swipe shows a Hide button; a long swipe hides the show right away. Hiding a show, by swiping or from the ⋯ menu, now shows an Undo button for a few seconds.
+- **19.117** Swipe shows on a phone or tablet. Swipe left a little for Not following and Hide buttons, or all the way to hide the show at once. Swipe right to star a show or take its star off. Hiding a show, by swiping or from the ⋯ menu, now shows an Undo button for a few seconds. You can also swipe down to close menus, filters, and artist and venue pages.
 
 ## December 29, 2026
 

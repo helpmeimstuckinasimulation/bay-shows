@@ -24,14 +24,16 @@ Bay Shows lists live shows, club nights and other events around the Bay Area, ga
 - **SOLD OUT** means the source lists the show as sold out, or someone marked it that way. **▲** or **▼** by a price means it changed in the last 7 days.
 - **♥** marks an artist or venue you follow.
 - A time with **~** is an estimated end time, based on the kind of show, the size of the venue and how many acts are listed. **time not listed** means no source gives a start time yet.
-- Tap an artist or venue name to open its page. Tap outside the page to go back to the one before it, or × to close them all.
+- Tap an artist or venue name to open its page. Tap outside the page to go back to the one before it, or × to close them all. On a phone you can also swipe right to go back, or swipe down from the top of the page to close them all. Swiping down closes menus and filters too.
 
 ## Do something with a show
 
 - **Get tickets.** "tickets" or "info" on a card opens the page for that show. If there's no link, tap the venue's name: the venue's website is at the top of its page.
 - **Star it.** Tap ☆. The ★ at the top shows only your starred shows.
 - **Open the ⋯ menu.** Tap ⋯, press and hold the card, or right-click it. From there you can open a map, add the show to your calendar, share it, mark that you have tickets, hide it, or mark it as a live show or a DJ night. If you're signed in, you can also edit it. Tap outside the menu to close it.
-- **Hide it.** On a phone or tablet, swipe left on a show in the list or on the map. A short swipe shows a Hide button to tap, and a long swipe hides the show right away. "Hide this show" in the ⋯ menu does the same. Tap Undo at the bottom within a few seconds to bring it back, or later turn on "Show hidden & muted" in Filters and tap "unhide".
+- **Swipe it.** On a phone or tablet, in the list or in the map's list of shows, swipe right to star a show or take its star off. Swipe left a little for two buttons, Not following and Hide, or all the way to hide the show at once.
+- **Hide it.** Swipe left, or use "Hide this show" in the ⋯ menu. Tap Undo at the bottom within a few seconds to bring it back, or later turn on "Show hidden & muted" in Filters and tap "unhide".
+- **Stop seeing an artist or venue.** Swipe left a little, tap Not following, then tap the name. Tap it again to undo.
 - **Share a list.** The ↑ button at the top copies or prints whatever the list is showing.
 
 ## Artists and venues
