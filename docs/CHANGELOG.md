@@ -4,6 +4,7 @@ What changed in each version, newest first. How everything works: see the [user 
 
 ## January 1, 2027
 
+- **19.119** When Apple Music has nothing under a band's full name, such as a trio or quartet, the artist page now looks for the leader's own page instead. Also fixed: the app could go blank on an artist page when an Apple Music link was found for an artist with no other listening link.
 - **19.118** Suggestions, under ♥, has a new **STARS/HIDES** list. It suggests artists and venues to follow, based on the shows you star, and ones to set to Not following, based on the shows you hide. Nothing changes until you tap. Shows you starred or hid that are already over count only toward venues; from now on, the app remembers their artists too.
 - **Listings** Artists listed with their band, such as Jim Campilongo Trio or Richard Thompson & Band, now get the links and genre found for the artist alone when nothing is found under the full name. These fill in over the next day or so.
 
