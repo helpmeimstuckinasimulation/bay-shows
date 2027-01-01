@@ -214,6 +214,44 @@ function mbPhraseQuery_(name) {
   return p.length > 1 ? '(' + p.join(' OR ') + ')' : p[0];
 }
 
+// v2.104: the leader's name inside a band name, for a backup search when the
+// listed name finds nothing ("Jim Campilongo Trio" -> Jim Campilongo). Returns
+// {name, sure} or null. sure: a size word (trio, quartet, ...), or "X & Band",
+// "X and His Band", "X & the ... Quartet"; X counts as the match by the same rules
+// as a listed name. Not sure: "X Band / Group / Project / Experience / Ensemble /
+// Orchestra / All-Stars". Those are as often a band of their own (in the
+// 2027-01-01 feed "Blue River Band" gave a British pop group, "The Bobby Young
+// Project" a rapper), so X is only suggested (`mw`). X needs two words or more:
+// "Alkaline Trio" is not Alkaline, "Gold Band" not Gold.
+var BAND_SIZE_ = '(?:solo|duo|trio|quartet|quintet|sextet|septet|octet|nonet|tentet|[3-9]tet)';
+var BAND_STYLE_ = '(?:(?:jazz|blues|organ|piano|guitar|string|vocal|acoustic|electric|latin|brass|big)\\s+)*';
+var BAND_AND_RE_ = new RegExp('^(.+?)\\s+(?:&|\\+|and)\\s+(?:(?:the|his|her|their)\\s+(?:[^&+,]+\\s+)?)?' + BAND_STYLE_ + '(?:' + BAND_SIZE_ + '|band)$', 'i');
+var BAND_SIZE_RE_ = new RegExp('^(.+?)\\s+' + BAND_STYLE_ + BAND_SIZE_ + '$', 'i');
+var BAND_LOOSE_RE_ = new RegExp('^(.+?)\\s+' + BAND_STYLE_ + '(?:band|group|project|experience|ensemble|orchestra|all[- ]?stars)$', 'i');
+function bandLeader_(artist) {
+  var s = String(artist || '').replace(/\s*\([^)]*\)/g, '').trim();
+  if (!s || /\btribute\b/i.test(s) || looksLikeEventTitle_(s)) return null;
+  var m = s.match(BAND_AND_RE_) || s.match(BAND_SIZE_RE_), sure = !!m;
+  if (!m) m = s.match(BAND_LOOSE_RE_);
+  if (!m) return null;
+  var name = m[1].replace(/^the\s+/i, '').replace(/(?:[\s,]+|\s+the)+$/i, '');   // "Congres the Band"
+  if (artistMatchKey_(name).split(' ').length < 2 || looksLikeEventTitle_(name)) return null;
+  return { name: name, sure: sure };
+}
+// The backup search itself -> {artist} (a match), {maybe: id} (a suggestion),
+// {transient: true}, or null.
+function mbLeaderLookup_(queryName) {
+  var b = bandLeader_(queryName);
+  if (!b) return null;
+  var r = mbSearchCandidates_(mbPhraseQuery_(b.name));
+  if (!r.ok) return r.transient ? { transient: true } : null;
+  var pick = mbPickCandidate_(b.name, r.candidates, MB_MIN_SCORE), a = pick && pick.artist;
+  if (a && MB_FUZZY_BLOCKLIST[(a.name || '').toLowerCase().trim()]) return null;
+  if (a && b.sure) { Logger.log('MB leader: "' + queryName + '" -> "' + a.name + '"'); return { artist: a }; }
+  if (!a) a = mbMaybeCandidate_(b.name, r.candidates, MB_MIN_SCORE);
+  return a ? { maybe: a.id } : null;
+}
+
 // v2.95: one search for several names, so a backlog of ~1,600 old misses takes
 // days, not months (one search each got through ~70 acts a day). Fills
 // mbSearchCache_, which mbSearchCandidates_ reads first. Each name gets only its
@@ -227,6 +265,8 @@ function mbQueriesFor_(artist) {
   if (!q) return [];
   var pre = preNormalizeArtistForFuzzy(q), out = [q, q.replace(/^the\s+/i, '')];
   if (pre) out.push(pre.query);
+  var leader = bandLeader_(q);
+  if (leader) out.push(leader.name);
   return out.filter(function(x, i) { return x && out.indexOf(x) === i; });
 }
 function mbBatchable_(artist) {
@@ -521,13 +561,31 @@ function spotifyEnrichEntry_(entry, name, today) {
   // suggestion: before v2.100 that lookup could drop the link but keep spAt.
   // Searched once more (sp2).
   var again = !!(entry.mr && !entry.sp2 && (entry.mw || mbIdFromEntry_(entry)));
-  if (!again && entry.spAt && entry.spAt > offsetDate(-SPOTIFY_RECHECK_DAYS)) return false;
+  var due = again || !entry.spAt || entry.spAt <= offsetDate(-SPOTIFY_RECHECK_DAYS);
+  // v2.104: nothing under the listed name -> the leader's ("X Trio" -> X), once
+  // per search of the listed name (spb). Same rule: the only artist so named. Not
+  // when MusicBrainz knows the band itself.
+  var b = entry.pin || (mbIdFromEntry_(entry) && entry.conf !== 'leader') ? null : bandLeader_(name), leader = b && b.sure ? b.name : '';
+  if (!due && !(leader && !entry.spb)) return false;
   if (looksLikeEventTitle_(name)) return false;
-  var r = spotifySearchArtist_(name);
-  if (r.status === 'stopped' || r.status === 'later' || r.status === 'error') return r.status === 'error';
-  entry.spAt = today;
-  if (again) entry.sp2 = 1;
-  if (r.status === 'found' && !(entry.notSp && spotifyIdFromUrl_(r.url) === entry.notSp)) { entry.links = entry.links || {}; entry.links.spotify = r.url; }
+  var take = function(r) {
+    if (r.status !== 'found' || (entry.notSp && spotifyIdFromUrl_(r.url) === entry.notSp)) return;
+    entry.links = entry.links || {}; entry.links.spotify = r.url;
+  };
+  var r;
+  if (due) {
+    r = spotifySearchArtist_(name);
+    if (r.status === 'stopped' || r.status === 'later' || r.status === 'error') return r.status === 'error';
+    entry.spAt = today;
+    if (again) entry.sp2 = 1;
+    delete entry.spb;
+    take(r);
+    if (!leader || r.status !== 'none') { if (leader) entry.spb = 1; return true; }
+  }
+  r = spotifySearchArtist_(leader);
+  if (r.status === 'stopped' || r.status === 'later' || r.status === 'error') return due || r.status === 'error';
+  entry.spb = 1;
+  take(r);
   return true;
 }
 
@@ -1107,10 +1165,12 @@ function lastfmRecheck_(e) {
 // v2.94: those from before v2.50, when a busy MusicBrainz (503) was saved as "no
 // match". v2.95: every miss without `mr`, because the older rules also dropped
 // right matches (see mbMaybeCandidate_) and Last.fm-only entries like Osees were
-// never tried again.
-var MB_MISS_RULES = 1;
-function mbStaleMiss_(e) {
-  return !!(e && !e.manual && !e.pin && !mbIdFromEntry_(e) && e.ts && !(e.mr >= MB_MISS_RULES));
+// never tried again. v2.104 (rules 2): only names with a leader to fall back on
+// (bandLeader_; `name` = the listed name or its cache key) and no suggestion yet.
+var MB_MISS_RULES = 2;
+function mbStaleMiss_(e, name) {
+  if (!e || e.manual || e.pin || mbIdFromEntry_(e) || !e.ts) return false;
+  return !(e.mr >= 1) || (e.mr < 2 && !e.mw && !!bandLeader_(name));
 }
 
 // v2.97: the cache is keyed by the listed spelling, so "Lemon Twigs" started from
