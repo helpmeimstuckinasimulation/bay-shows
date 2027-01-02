@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. How everything works: see the [user guide](USER_GUIDE.md). "Listings" entries improve the show information itself and reach everyone without an app update.
 
+## January 2, 2027
+
+- **Listings** Many more shows at Cafe du Nord, the Swedish American Hall, Moe's Alley, Kuumbwa Jazz, Guild Theatre, Sweetwater Music Hall and Rancho Nicasio, now read from each venue's own calendar. Shows there that were already listed get a link to tickets or to the venue's page.
+
 ## January 1, 2027
 
 - **19.119** When Apple Music has nothing under a band's full name, such as a trio or quartet, the artist page now looks for the leader's own page instead. Also fixed: the app could go blank on an artist page when an Apple Music link was found for an artist with no other listening link.

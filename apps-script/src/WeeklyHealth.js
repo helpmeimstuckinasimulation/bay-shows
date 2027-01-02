@@ -31,11 +31,13 @@ const WEEKLY_SLIDE_RATIO = 0.85;   // 4 weeks each lower than the last, and down
 const TREND_LABELS = {
   rl: 'The List (foopee)', hz: '19hz', yoshis: "Yoshi's", paramount: 'Paramount',
   tm: 'Ticketmaster', sg: 'SeatGeek', eb: 'Eventbrite', eventim: 'Eventim', dice: 'DICE',
+  kuumbwa: 'Kuumbwa Jazz', rancho: 'Rancho Nicasio', dunord: 'Cafe du Nord', moes: "Moe's Alley",
+  guild: 'Guild Theatre', sweetwater: 'Sweetwater',
   total: 'Feed total',
 };
 // Sources trended: Health.js's list minus edge (a 0/1 flag, reported separately).
 function trendSources_() {
-  return BUILD_HEALTH_SOURCES.filter(function(s) { return BUILD_HEALTH_OPTIONAL.indexOf(s) === -1; });
+  return BUILD_HEALTH_SOURCES.filter(function(s) { return s !== 'edge'; });
 }
 // Not sources, but cheap to watch: shows with no map coordinates, and pairs the
 // dedupe shadow rule flagged this build. Lower is better; shown, never flagged.

@@ -1,0 +1,154 @@
+{
+ "events": [
+  {
+   "id": 62605,
+   "title": "Nora Brown with Stephanie Coleman + Hannah Lee Thompson",
+   "url": "https://www.kuumbwajazz.org/calendar/nora-brown-with-stephanie-coleman-2/",
+   "website": "",
+   "start_date": "2027-01-11 19:00:00",
+   "end_date": "2027-01-11 19:00:00",
+   "all_day": false,
+   "cost": "",
+   "categories": [
+    {
+     "name": "Kuumbwa Jazz Presents"
+    }
+   ],
+   "venue": {
+    "venue": "Kuumbwa Jazz Center",
+    "address": "320 Cedar St.",
+    "city": "Santa Cruz",
+    "zip": "95060"
+   }
+  },
+  {
+   "id": 62172,
+   "title": "Kurt Rosenwinkel &#038; Gerald Clayton",
+   "url": "https://www.kuumbwajazz.org/calendar/gerald-clayton-kurt-rosenwinkel/",
+   "website": "",
+   "start_date": "2027-01-15 19:00:00",
+   "end_date": "2027-01-15 19:00:00",
+   "all_day": false,
+   "cost": "",
+   "categories": [
+    {
+     "name": "Kuumbwa Jazz Presents"
+    }
+   ],
+   "venue": {
+    "venue": "Kuumbwa Jazz Center",
+    "address": "320 Cedar St.",
+    "city": "Santa Cruz",
+    "zip": "95060"
+   }
+  },
+  {
+   "id": 62551,
+   "title": "Ladysmith Black Mambazo at the Rio Theatre",
+   "url": "https://www.kuumbwajazz.org/calendar/ladysmith-black-mambazo-at-the-rio-theatre-2/",
+   "website": "",
+   "start_date": "2027-02-10 19:30:00",
+   "end_date": "2027-02-10 19:30:00",
+   "all_day": false,
+   "cost": "",
+   "categories": [
+    {
+     "name": "Kuumbwa Jazz Presents"
+    }
+   ],
+   "venue": {
+    "venue": "Rio Theatre",
+    "address": "1205 Soquel Ave.",
+    "city": "Santa Cruz",
+    "zip": "95062"
+   }
+  },
+  {
+   "id": 62526,
+   "title": "Charlie Hunter &#038; Ella Feingold – 7:00 PM",
+   "url": "https://www.kuumbwajazz.org/calendar/charlie-hunter-ella-feingold-700-pm/",
+   "website": "",
+   "start_date": "2027-02-16 19:00:00",
+   "end_date": "2027-02-16 19:00:00",
+   "all_day": false,
+   "cost": "",
+   "categories": [
+    {
+     "name": "Kuumbwa Jazz Presents"
+    }
+   ],
+   "venue": {
+    "venue": "Kuumbwa Jazz Center",
+    "address": "320 Cedar St.",
+    "city": "Santa Cruz",
+    "zip": "95060"
+   }
+  },
+  {
+   "id": 62537,
+   "title": "Charlie Hunter &#038; Ella Feingold – 9:00 PM",
+   "url": "https://www.kuumbwajazz.org/calendar/charlie-hunter-ella-feingold-900-pm/",
+   "website": "",
+   "start_date": "2027-02-16 21:00:00",
+   "end_date": "2027-02-16 21:00:00",
+   "all_day": false,
+   "cost": "",
+   "categories": [
+    {
+     "name": "Kuumbwa Jazz Presents"
+    }
+   ],
+   "venue": {
+    "venue": "Kuumbwa Jazz Center",
+    "address": "320 Cedar St.",
+    "city": "Santa Cruz",
+    "zip": "95060"
+   }
+  },
+  {
+   "id": 62791,
+   "title": "Meshell Ndegeocello – 7:00 PM",
+   "url": "https://www.kuumbwajazz.org/calendar/meshell-ndegeocello-700-pm-2/",
+   "website": "",
+   "start_date": "2027-03-30 19:00:00",
+   "end_date": "2027-03-30 19:00:00",
+   "all_day": false,
+   "cost": "",
+   "categories": [
+    {
+     "name": "Kuumbwa Jazz Presents"
+    }
+   ],
+   "venue": {
+    "venue": "Kuumbwa Jazz Center",
+    "address": "320 Cedar St.",
+    "city": "Santa Cruz",
+    "zip": "95060"
+   }
+  },
+  {
+   "id": 61972,
+   "title": "Master Class: Michel Petrucciani&#8217;s ‘Kuumbwa’ – The Story Behind the Album",
+   "url": "https://www.kuumbwajazz.org/calendar/master-class-michel-petruccianis-kuumbwa-the-story-behind-the-album/",
+   "website": "",
+   "start_date": "2027-01-26 19:00:00",
+   "end_date": "2027-01-26 19:00:00",
+   "all_day": false,
+   "cost": "",
+   "categories": [
+    {
+     "name": "Education Event"
+    }
+   ],
+   "venue": {
+    "venue": "Kuumbwa Jazz Center",
+    "address": "320 Cedar St.",
+    "city": "Santa Cruz",
+    "zip": "95060"
+   }
+  }
+ ],
+ "next_rest_url": "https://www.kuumbwajazz.org/wp-json/tribe/events/v1/events/?per_page=50&start_date=2027-01-01+00%3A00%3A00&end_date=2029-01-02+23%3A59%3A59&status=publish&page=2",
+ "total": 83,
+ "total_pages": 2
+}
