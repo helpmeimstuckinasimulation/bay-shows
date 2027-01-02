@@ -1,4 +1,4 @@
-// ─── Venues read from their own sites (v2.105, v2.106) ────────────────────────
+// ─── Venues read from their own sites (v2.105 to v2.107) ──────────────────────
 // Rooms The List and 19hz cover only in part, and that no ticket seller we already
 // use lists. Each one has a page or a calendar API that answers an ordinary request:
 //
@@ -6,10 +6,11 @@
 //                      list each one carries. Not its JSON API: to Apps Script the
 //                      site drops ?per_page and ?page and gives the first 10 events.
 //   rancho             The Events Calendar's JSON at /wp-json/tribe/...
-//   ashkenaz           VenuePilot, the ticket seller whose calendar fills the page at
-//                      ashkenaz.com/full-calendar. The same request that calendar
-//                      makes, with the account number the page gives. Undocumented,
-//                      so it can change; VenuePilot's documented API needs a key.
+//   ashkenaz, ivyroom  VenuePilot, the ticket seller whose calendar fills the pages at
+//                      ashkenaz.com/full-calendar and ivyroom.com/shows. The same
+//                      request that calendar makes, with the account number the page
+//                      gives (accountIds in its source). Undocumented, so it can
+//                      change; VenuePilot's documented API needs a key.
 //   dunord             cafedunord.com/shows, one card per show, both rooms
 //   moes               moesalley.com, TicketWeb's WordPress plugin, 20 a page
 //   guild              guildtheatre.com/calendar (Opendate on Webflow)
@@ -57,13 +58,17 @@ var VENUE_SITES = [
   { key: 'ashkenaz', venue: 'Ashkenaz', city: 'Berkeley', host: 'ashkenaz.com',
     maps: 'https://maps.google.com/?q=1317+San+Pablo+Ave+Berkeley+CA+94702',
     url: 'https://www.venuepilot.co/graphql', post: function(today) { return venuePilotQuery_(1228, today); },
-    parse: parseVenuePilot_ },
+    page: 'https://www.ashkenaz.com/full-calendar', parse: parseVenuePilot_ },
+  { key: 'ivyroom', venue: 'Ivy Room', city: 'Albany', host: 'ivyroom.com',
+    maps: 'https://maps.google.com/?q=858+San+Pablo+Ave+Albany+CA+94706',
+    url: 'https://www.venuepilot.co/graphql', post: function(today) { return venuePilotQuery_(992, today); },
+    page: 'https://www.ivyroom.com/shows', parse: parseVenuePilot_ },
 ];
 
 // ── Titles → acts ────────────────────────────────────────────────────────────
 
 // Listings on a venue's calendar that are not shows.
-var VENUE_SITE_NOT_SHOW_RE_ = /\bmaster ?class\b|\bawards\b|\btasting\b|\bworkshops?\b|\blectures?\b|\blearning in\b/i;
+var VENUE_SITE_NOT_SHOW_RE_ = /\bmaster ?class\b|\bawards\b|\btasting\b|\bworkshops?\b|\blectures?\b|\blearning in\b|^private (?:party|event)\b|^taste\b.*\bmonday\b/i;
 
 // Names arrive escaped once or twice ("&amp;#8211;").
 function siteText_(s) { return stripHtml(decodeHtml(String(s || ''))).replace(/\s+/g, ' ').trim(); }
@@ -103,6 +108,9 @@ function siteSplitPair_(s) {
 function siteActs_(title, support) {
   var t = siteText_(title)
     .replace(/^(.{2,60}?)\bpresents?\b(?:\s*[:;–—-])?\s*(?:a double bill with\s+)?(?=\S{2})/i, '')
+    .replace(/^bang the bay!\s*(?:\+\s*)?(?=\S)/i, '')   // Ivy Room's series: the bill follows
+    .replace(/^.*\bbenefit(?: concert| show)?\s*[–—:-]\s+(?=\S)/i, '')
+    .replace(/\s+(?:with|feat\.?|featuring|ft\.?)\s+members of\b.*$/i, '')
     .replace(/\s*[-–—(]*\s*\bsold out\b!*\)?\s*$/i, '')
     .replace(/(\S)(?:,|\s*[–—-]\s+)\s*(?:featuring\s+)?(?:the\s+)?music of\b.*$/i, '$1')
     .replace(/,\s+([JS]r)\b/g, ' $1')
@@ -111,7 +119,10 @@ function siteActs_(title, support) {
     .replace(/\s*\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
   var out = [];
   [t, siteText_(support).replace(/^with\s+/i, '')].forEach(function(line) {
-    line.split(/\s+(?:w\/|with|feat\.?|featuring|ft\.?|\+)\s+|[,;]\s+/i).forEach(function(part) {
+    // On a bill already divided by "+", a plain "with" is part of a name ("Girls With Guns").
+    var by = (line.match(/\s\+\s/g) || []).length > 1 ? /\s+(?:w\/|feat\.?|featuring|ft\.?|\+|•)\s+|[,;]\s+/i
+                                                       : /\s+(?:w\/|with|feat\.?|featuring|ft\.?|\+|•)\s+|[,;]\s+/i;
+    line.split(by).forEach(function(part) {
       part = part.replace(/^(?:and|&)\s+/i, '');
       siteSplitPair_(siteActName_(part)).forEach(function(p) {
         var a = siteActName_(p);
@@ -219,20 +230,27 @@ function venuePilotQuery_(account, today) {
       '{ name date doorTime startTime minimumAge support status ticketsUrl } } }'
   });
 }
-// "support" is a tagline ("Grateful Dead Night"), except at a festival, where it is
-// the day's acts: "Horace Trahan | The Back Dimples | Brunch & Dance Lesson".
+// "support" is mostly a tagline ("Grateful Dead Night", "genre - punk, ska"). It is
+// more of the bill when it has a "+" ("PLUS SMALL, UNEASY + DIRTY TWENTIES") or names
+// one act ("with Katie Cash"), and at a festival, where it is the day's acts:
+// "Horace Trahan | The Back Dimples | Brunch & Dance Lesson".
+function venuePilotSupport_(title, support) {
+  var s = siteText_(support);
+  if (/\bfestival\b/i.test(title)) return s.split('|').filter(function(a) { return a.trim() && !/\b(?:lessons?|brunch|included)\b/i.test(a); }).join(', ');
+  if (/^genre\b/i.test(s)) return '';
+  return /\s\+\s/.test(s) ? s.replace(/^plus\s+/i, '') : /^with\s+[^,]+$/i.test(s) ? s : '';
+}
 function parseVenuePilot_(body, site) {
   var data = JSON.parse(body);
   if (!data.data || !data.data.paginatedEvents) throw new Error('no events in the answer: ' + String(body).substring(0, 200));
   return data.data.paginatedEvents.collection.map(function(e) {
     var title = siteText_(e.name);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(e.date || '') || !title || VENUE_SITE_NOT_SHOW_RE_.test(title) || /cancel|postpone/i.test(e.status || '')) return null;
-    var acts = /\bfestival\b/i.test(title) ? String(e.support || '').split('|').filter(function(a) { return a.trim() && !/\b(?:lessons?|brunch|included)\b/i.test(a); }).join(', ') : '';
     var doors = siteClock_(e.doorTime), show = siteClock_(e.startTime);
-    return siteEvent_(site, e.date, title, acts,
+    return siteEvent_(site, e.date, title, venuePilotSupport_(title, e.support),
       [doors && show && doors !== show ? doors + '/' + show : show || doors,
        e.minimumAge === 0 ? 'All ages' : e.minimumAge ? e.minimumAge + '+' : ''],
-      siteHref_(e.ticketsUrl) || 'https://www.ashkenaz.com/full-calendar', /\bsold out\b/i.test(e.status || ''));
+      siteHref_(e.ticketsUrl) || site.page, /\bsold out\b/i.test(e.status || ''));
   }).filter(Boolean);
 }
 

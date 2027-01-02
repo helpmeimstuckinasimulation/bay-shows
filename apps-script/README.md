@@ -246,17 +246,18 @@ can't be read, the run falls back to every day of its range (a week at most, els
 the first night only). Date math is on UTC fields, so it doesn't depend on the
 script time zone (`test/yoshis.test.js` runs in Pacific time). No new scopes.
 
-## Venues read from their own sites (`src/VenueSites.js`, v2.105, v2.106)
+## Venues read from their own sites (`src/VenueSites.js`, v2.105 to v2.107)
 
 Rooms The List and 19hz cover only in part: Kuumbwa Jazz (The Events Calendar's
 month pages; its JSON API gives Apps Script only 10 events), Rancho Nicasio (that
-API), Ashkenaz (the request its VenuePilot calendar makes), Cafe du Nord with the
+API), Ashkenaz and Ivy Room (the request their VenuePilot calendar makes), Cafe du Nord with the
 Swedish American Hall, Moe's Alley, Guild Theatre and Sweetwater (HTML). One `VENUE_SITES` row and one pure parser each.
 First pages are fetched together; later pages (Kuumbwa, Moe's) wait 10 s in between,
 as those sites' robots.txt asks. A venue that fails gives 0 shows and a health
 alert under its own key; the rest carry on. Two sets a night become one listing.
 
-To add a venue: a row in `VENUE_SITES`, its key in `BUILD_HEALTH_SOURCES`,
+Another venue with a VenuePilot calendar needs only its account number, the
+`accountIds` in its page source. To add a venue: a row in `VENUE_SITES`, its key in `BUILD_HEALTH_SOURCES`,
 `BUILD_HEALTH_OPTIONAL` (`Health.js`) and `TREND_LABELS` (`WeeklyHealth.js`), a
 fixture and a test. `testVenueSites()` in the editor logs what every site gives and
 writes nothing. The Freight is left out: its site answers scripts with a bot check.

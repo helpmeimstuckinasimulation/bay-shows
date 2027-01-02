@@ -31,6 +31,7 @@ var NON_MUSIC_TITLE_RES_ = [
 // (Three Dog Night, Straight Tequila Night, Party Force) stay live.
 var CLUB_NIGHT_RE_ = /\b(?:dance|disco|throwback|reggaeton|latin[ao]?|goth|darkwave|new wave|emo|italo|queer|club|y2k|\d0'?s|(?:19|20)\d0'?s|hip[- ]?hop|r&b|techno|house music|vinyl|dancehall|cumbia|salsa|bachata|k-?pop)\b[^;]*?\b(?:party|nightz?|classics|takeover)\b/i;
 var CLUB_WEEKLY_RE_ = /^\S+(?:\s\S+)?\s(?:mon|tues|wednes|thurs|fri|satur|sun)days\b/i;  // "PURA Saturdays"
+var CLUB_DISCO_RE_ = /^(?:winter|spring|summer|fall|autumn|holiday|silent|roller) disco\b/i;   // v2.107: Ivy Room
 var CLUB_TAKEOVER_RE_ = /\bsound\s?system\b[^;]*\btakeover\b|\btakeover\b[^;]*\bsound\s?system\b/i;
 var DJ_ACT_RE_ = /(?:^|[\s(])djs?(?:$|[\s).,:!*&])/i;
 
@@ -100,7 +101,7 @@ function screenEventType_(artists, venue, ev) {
   }
 
   for (var k = 0; k < acts.length; k++) {
-    if (CLUB_NIGHT_RE_.test(acts[k]) || CLUB_TAKEOVER_RE_.test(acts[k])) return 'dj';
+    if (CLUB_NIGHT_RE_.test(acts[k]) || CLUB_DISCO_RE_.test(acts[k]) || CLUB_TAKEOVER_RE_.test(acts[k])) return 'dj';
   }
   if (acts.length && CLUB_WEEKLY_RE_.test(acts[0])) return 'dj';
   // Every act is a DJ ("LETTUCE ROCK DJs", "DJ Huffy and D Unico"). A live
