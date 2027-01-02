@@ -19,13 +19,13 @@ const BUILD_HEALTH_RENOTIFY_MS = 20 * 60 * 60 * 1000;  // repeat an unchanged al
 // Sources that must be non-empty every build. 'total' is the final feed size.
 // Seasonal sources (sjz) and recurring expansions are deliberately left out.
 const BUILD_HEALTH_SOURCES = ['rl', 'hz', 'yoshis', 'paramount', 'tm', 'sg', 'eb', 'eventim', 'dice',
-  'kuumbwa', 'rancho', 'dunord', 'moes', 'guild', 'sweetwater', 'ashkenaz',   // VenueSites.js
+  'kuumbwa', 'rancho', 'dunord', 'moes', 'guild', 'sweetwater', 'ashkenaz', 'ivyroom',   // VenueSites.js
   'total', 'edge'];
 // Checked only when the caller reports them (undefined = not reported, so older
 // callers and tests don't see a spurious 'disabled'). edge (v2.32) is the Worker
 // feed push: 1 ok, 0 failed, null = FEED_PUSH_SECRET not set. The venues are not
 // reported when VENUE_SITES_OFF turns them off (v2.105).
-const BUILD_HEALTH_OPTIONAL = ['edge', 'kuumbwa', 'rancho', 'dunord', 'moes', 'guild', 'sweetwater', 'ashkenaz'];
+const BUILD_HEALTH_OPTIONAL = ['edge', 'kuumbwa', 'rancho', 'dunord', 'moes', 'guild', 'sweetwater', 'ashkenaz', 'ivyroom'];
 
 function median_(xs) {
   var s = xs.slice().sort(function(a, b) { return a - b; });

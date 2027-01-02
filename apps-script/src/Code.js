@@ -1,6 +1,12 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.107 (Ivy Room, VenueSites.js):
+ *   - Ivy Room, from the VenuePilot calendar on its site: ticket links and ticket
+ *     seller times for the shows The List has, and the shows it doesn't have.
+ *   - Titles: "•" divides acts, "with" doesn't on a bill divided by "+", and
+ *     "feat. members of ..." is not an act. "Winter Disco" is a club night.
+ *
  * CHANGES IN v2.106 (Ashkenaz; the rest of Kuumbwa, VenueSites.js):
  *   - Ashkenaz, from the VenuePilot calendar on its site.
  *   - Kuumbwa is read from its month pages. Its API gives Apps Script only the next
@@ -669,7 +675,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.106';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.107';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';

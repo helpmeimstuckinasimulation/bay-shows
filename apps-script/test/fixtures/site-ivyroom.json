@@ -1,0 +1,128 @@
+{
+ "data": {
+  "paginatedEvents": {
+   "collection": [
+    {
+     "name": "PRIVATE PARTY",
+     "date": "2027-01-02",
+     "doorTime": "19:00:00",
+     "startTime": "01:00:00",
+     "minimumAge": null,
+     "support": "Closed for a Private Event",
+     "status": "PRIVATE PARTY",
+     "ticketsUrl": null
+    },
+    {
+     "name": "Taste- the first Monday of the month at Ivy",
+     "date": "2027-01-04",
+     "doorTime": "16:00:00",
+     "startTime": "16:00:00",
+     "minimumAge": 21,
+     "support": "",
+     "status": "NO COVER CHARGE",
+     "ticketsUrl": null
+    },
+    {
+     "name": "LINE DANCING - EVERY THIRD MONDAY! ",
+     "date": "2027-01-18",
+     "doorTime": "16:00:00",
+     "startTime": "16:00:00",
+     "minimumAge": 21,
+     "support": "with Leo, Nora & Kay",
+     "status": "TICKETS AT THE DOOR",
+     "ticketsUrl": null
+    },
+    {
+     "name": "BANG THE BAY! YOUNG DEE + Z TRANE ELECTRIC BAND + SUPER COZE + ELEGANT TRASH",
+     "date": "2027-01-20",
+     "doorTime": "18:00:00",
+     "startTime": "18:30:00",
+     "minimumAge": 21,
+     "support": "CHARM WORLD + BASTARDS OF BABEL",
+     "status": "Tickets",
+     "ticketsUrl": "https://tickets.venuepilot.com/e/bang-the-bay-young-dee-z-trane-electric-band-super-coze-elegant-trash-charm-world-bastards-of-babel-2-12a99d"
+    },
+    {
+     "name": "Jumpstarteded Plowhards (Mike Watt) + Penelope Houston & The Jailbirds + Girls With Guns",
+     "date": "2027-01-22",
+     "doorTime": "19:00:00",
+     "startTime": "20:00:00",
+     "minimumAge": 21,
+     "support": "genre - punk, rock n roll",
+     "status": "Tickets",
+     "ticketsUrl": "https://tickets.venuepilot.com/e/jumpstarted-plowhards-feat-mike-watt-penelope-houston-the-jailbirds-the-angry-outlaws-2027-01-22-ivy--ae92b7"
+    },
+    {
+     "name": "PRE PRE FEST! w/ CHAOS FICTION + FAMILY OBLIGATION",
+     "date": "2027-01-23",
+     "doorTime": "19:00:00",
+     "startTime": "19:30:00",
+     "minimumAge": 21,
+     "support": "PLUS SMALL, UNEASY + DIRTY TWENTIES",
+     "status": "Tickets",
+     "ticketsUrl": "https://tickets.venuepilot.com/e/doll-fest-vol-iii-pre-pre-fest-2027-42057b"
+    },
+    {
+     "name": "Lavender Fields",
+     "date": "2027-01-26",
+     "doorTime": "19:00:00",
+     "startTime": "19:30:00",
+     "minimumAge": 21,
+     "support": "The Hellas",
+     "status": "Tickets",
+     "ticketsUrl": "https://tickets.venuepilot.com/e/lavender-fields-2027-01-26-ivy-room-albany-37a4b6"
+    },
+    {
+     "name": "ACLU Benefit Concert —  Doubleplus Alright + Desoto Reds + Bassments + RetroActivists",
+     "date": "2027-01-29",
+     "doorTime": "19:00:00",
+     "startTime": "19:30:00",
+     "minimumAge": 21,
+     "support": "genre - pop, rock, indie",
+     "status": "Tickets",
+     "ticketsUrl": "https://tickets.venuepilot.com/e/aclu-benefit-concert-retroactivists-bassments-desoto-reds-doubleplus-alright-2027-01-29-ivy-room-alba-ba0f7e"
+    },
+    {
+     "name": "Tracy Bonham",
+     "date": "2027-02-05",
+     "doorTime": "19:00:00",
+     "startTime": "20:00:00",
+     "minimumAge": 21,
+     "support": "with Katie Cash",
+     "status": "Tickets",
+     "ticketsUrl": "https://tickets.venuepilot.com/e/tracy-bonham-4c67a1"
+    },
+    {
+     "name": "WINTER DISCO",
+     "date": "2027-02-12",
+     "doorTime": "19:30:00",
+     "startTime": "19:30:00",
+     "minimumAge": 21,
+     "support": "genre - disco, house",
+     "status": "Tickets",
+     "ticketsUrl": "https://www.eventbrite.com/e/house-of-vibes-winter-disco-all-white-house-disco-party-tickets-2005486846143"
+    },
+    {
+     "name": "RAIN PARADE • The Bye Bye Blackbirds • MOORE BROTHERS",
+     "date": "2027-02-26",
+     "doorTime": "19:00:00",
+     "startTime": "19:30:00",
+     "minimumAge": 21,
+     "support": "genre - psych, indie rock, alternative rock, pop",
+     "status": "Tickets",
+     "ticketsUrl": "https://tickets.venuepilot.com/e/rain-parade-the-bye-bye-blackbirds-moore-brothers-2027-02-26-ivy-room-albany-d3f306"
+    },
+    {
+     "name": "DRAKÜLAS Feat. Members of River Boat Gamblers + Rise Against",
+     "date": "2027-04-10",
+     "doorTime": "19:00:00",
+     "startTime": "20:00:00",
+     "minimumAge": 21,
+     "support": "PLUS SPECIAL GUESTS",
+     "status": "Tickets",
+     "ticketsUrl": "https://tickets.venuepilot.com/e/drakulas--013be3"
+    }
+   ]
+  }
+ }
+}
