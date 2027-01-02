@@ -1,6 +1,15 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.105 (six venues read from their own sites, VenueSites.js):
+ *   - Cafe Du Nord / Swedish American Hall, Moe's Alley, Kuumbwa Jazz, Rancho
+ *     Nicasio, Guild Theatre and Sweetwater Music Hall. The List and 19hz carry
+ *     only some of their shows. Raw events join the other venue sources, so the
+ *     same dedupe applies. Off switch: Script Property VENUE_SITES_OFF.
+ *   - A link to one of those venues' own pages is links.venue, also when the show
+ *     itself came from The List. Etix and OvationTix count as ticket sellers.
+ *   - Health checks count each venue by itself.
+ *
  * CHANGES IN v2.104 (bands named after their leader):
  *   - When "Jim Campilongo Trio" finds nothing, the lookup tries Jim Campilongo
  *     (bandLeader_, ArtistLookup.js), on MusicBrainz and Spotify: names ending in
@@ -654,7 +663,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.104';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.105';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -1464,7 +1473,7 @@ const REGION_MAP = [
   [['san francisco','sf','soma','mission','castro','haight','richmond district','sunset','noe valley','fillmore','tenderloin','south of market'],'SF'],
   [['oakland','berkeley','alameda','emeryville','el cerrito','richmond','albany','kensington','piedmont','castro valley','san lorenzo','hayward','fremont','san leandro','union city','newark','livermore','pleasanton','dublin','concord','walnut creek','pleasant hill','antioch','pittsburg','brentwood','orinda','moraga','lafayette'],'East Bay'],
   [['san jose','palo alto','sunnyvale','campbell','santa clara','milpitas','cupertino','los altos','mountain view','menlo park','redwood city','stanford','san mateo','woodside','los gatos','morgan hill','gilroy','milpitas','saratoga','pacifica','half moon bay'],'Peninsula/South Bay'],
-  [['marin','novato','sebastopol','santa rosa','petaluma','san rafael','corte madera','mill valley','sausalito','bolinas','fairfax','san anselmo','tiburon','inverness','point reyes','vallejo','fairfield','benicia','cotati','monte rio','guerneville','forestville'],'North Bay'],
+  [['marin','novato','sebastopol','santa rosa','petaluma','san rafael','corte madera','mill valley','nicasio','sausalito','bolinas','fairfax','san anselmo','tiburon','inverness','point reyes','vallejo','fairfield','benicia','cotati','monte rio','guerneville','forestville'],'North Bay'],
   [['sacramento','west sacramento','davis','folsom','roseville','elk grove','rancho cordova'],'Sacramento'],
   [['santa cruz','capitola','felton','soquel','aptos'],'Santa Cruz'],
   [['fresno'],'Fresno'],
@@ -1655,6 +1664,7 @@ function buildBayShowsRun_() {
   const eventimEvents = fetchEventim();
   const diceEvents    = fetchDice();
   const sjzEvents = fetchSjzFest();
+  const venueSites    = fetchVenueSites_();   // v2.105, VenueSites.js. Never throws.
 
   // 1b. Log fetch results explicitly (v2.23)
   Logger.log('fetchUrl results: ' +
@@ -1702,7 +1712,7 @@ function buildBayShowsRun_() {
     ' adds:' + communityRaw.length +
     ' edits:' + Object.keys(userChanges.edits).length +
     ' cancels:' + Object.keys(userChanges.cancels).length +
-    ' sjz:' + sjzEvents.length);
+    ' sjz:' + sjzEvents.length + ' venue-sites:' + venueSites.events.length);
 
   // 3. Load metadata, caches, registries
   const meta           = loadMeta();
@@ -1741,7 +1751,8 @@ function buildBayShowsRun_() {
                              .concat(ebRaw)
                              .concat(eventimRaw)
                              .concat(diceRaw)
-                             .concat(sjzEvents);
+                             .concat(sjzEvents)
+                             .concat(venueSites.events);
   // v2.34: first-seen stamp for entries this build adds. None when the meta doc
   // came back empty (missing/corrupt): every event would look brand new.
   const metaWasEmpty = Object.keys(meta.events).length === 0;
@@ -1841,6 +1852,7 @@ function buildBayShowsRun_() {
       eventbrite_raw:   ebRaw.length,
       eventim_raw:      eventimRaw.length,
       dice_raw:         diceRaw.length,
+      venue_sites_raw:  venueSites.counts,
       user_adds:        communityRaw.length,
       user_edits:       Object.keys(userChanges.edits).length,
       user_cancels:     Object.keys(userChanges.cancels).length,
@@ -1866,6 +1878,7 @@ function buildBayShowsRun_() {
     eb: ebEvents ? ebRaw.length : null, eventim: eventimRaw.length, dice: diceRaw.length,
     total: future.length, edge: edgePush
   };
+  Object.keys(venueSites.counts).forEach(function(k) { healthCounts[k] = venueSites.counts[k]; });
   checkBuildHealth_(healthCounts);
 
   // 11c. Push alerts (v2.45, Push.js). Never throws. Before the digest (v2.48),
@@ -1959,7 +1972,7 @@ function buildVenuesMeta(venueRegistry){var meta={};Object.keys(venueRegistry).f
 
 // ─── mergeEvents ─────────────────────────────────────────────────────────────
 // Precedence: The List (rl) > 19hz > venue sources (Yoshi's, Paramount, TM, SG,
-// EB, Eventim, DICE, SJZ, in that order) > community adds.
+// EB, Eventim, DICE, SJZ, VenueSites.js, in that order) > community adds.
 // v2.36: besides the original exact keys (date|venueSlug for The List, date|venue|
 // first 15 chars of the first act for the rest), a listing is also dropped when
 // dedupeFind (Dedupe.js) says it is the same show as one already kept: same
@@ -2078,7 +2091,7 @@ function copyTimes_(keep,dup){
 // a ticket link, but their time is 19hz's own. SeatGeek is resale.
 function isTicketListing_(ev){
   if(ev.title!==undefined||ev._listOrigin||ev._source==='community')return false;
-  return ev._source==='yoshis'||(isTicketUrl(ev.lk)&&!/seatgeek|bandsintown/i.test(ev.lk));
+  return ev._source==='yoshis'||isVenueSiteUrl_(ev.lk)||(isTicketUrl(ev.lk)&&!/seatgeek|bandsintown/i.test(ev.lk));
 }
 function noteTicketTime_(keep,dup){
   if(!isTicketListing_(dup))return;
@@ -2165,12 +2178,12 @@ function updateMeta(meta,key,ev,today,fsStamp){const fp=JSON.stringify(ev).subst
 //   ticket  — first-party box office (TM, EB, Eventim, 19hz ticket heuristic,
 //              community)
 //   resale  — secondary/resale market (SeatGeek)
-//   venue   — venue's own event page (Yoshi's, Paramount direct scrapes)
+//   venue   — venue's own event page (Yoshi's, Paramount and VenueSites.js scrapes)
 //   promoter— promoter page or non-ticket 19hz link
 var TICKET_DOMAINS=[
   'ticketmaster','axs.com','eventbrite','seatgeek','dice.fm','tixr.com',
   'eventim','ticketweb','showclix','holdmyticket','universe.com',
-  'tickets.com','ticketfly','bandsintown',
+  'tickets.com','ticketfly','bandsintown','etix.com','ovationtix.com',
 ];
 function isTicketUrl(url){
   if(!url)return false;
@@ -2185,7 +2198,7 @@ function buildEventLinks(source,rawUrl){
   var url=rawUrl.trim();
   if(!url)return links;
  
-  if(source==='yoshis'||source==='paramount'){
+  if(source==='yoshis'||source==='paramount'||isVenueSiteUrl_(url)){
     links.venue=url;
   } else if(source==='sg'){
     links.resale=url;

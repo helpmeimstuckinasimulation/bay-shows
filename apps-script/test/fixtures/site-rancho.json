@@ -1,0 +1,126 @@
+{
+ "events": [
+  {
+   "id": 3674,
+   "title": "COMPLETE UNKNOWNS- A TRIBUTE TO BOB DYLAN",
+   "url": "https://ranchonicasio.com/event/complete-unknowns-a-tribute-to-bob-dylan-2/",
+   "website": "\thttps://ci.ovationtix.com/35892/performance/11882371",
+   "start_date": "2027-01-02 00:00:00",
+   "end_date": "2027-01-02 23:59:59",
+   "all_day": true,
+   "cost": "",
+   "categories": [],
+   "venue": {
+    "venue": "Rancho Nicasio",
+    "address": "1 Old Rancheria Rd",
+    "city": "Nicasio",
+    "zip": "94946"
+   }
+  },
+  {
+   "id": 3698,
+   "title": "JACKIE GREENE WEEKEND",
+   "url": "https://ranchonicasio.com/event/jackie-greene-weekend-3/",
+   "website": "\thttps://ci.ovationtix.com/35892/performance/11882386",
+   "start_date": "2027-01-15 00:00:00",
+   "end_date": "2027-01-15 23:59:59",
+   "all_day": true,
+   "cost": "",
+   "categories": [],
+   "venue": {
+    "venue": "Rancho Nicasio",
+    "address": "1 Old Rancheria Rd",
+    "city": "Nicasio",
+    "zip": "94946"
+   }
+  },
+  {
+   "id": 3882,
+   "title": "JERRY HANNAN &#038; HIS TALENTED FRIENDS",
+   "url": "https://ranchonicasio.com/event/jerry-hannan-his-talented-friends/",
+   "website": "https://ci.ovationtix.com/35892/performance/11896247",
+   "start_date": "2027-01-22 00:00:00",
+   "end_date": "2027-01-22 23:59:59",
+   "all_day": true,
+   "cost": "",
+   "categories": [],
+   "venue": {
+    "venue": "Rancho Nicasio",
+    "address": "1 Old Rancheria Rd",
+    "city": "Nicasio",
+    "zip": "94946"
+   }
+  },
+  {
+   "id": 3909,
+   "title": "STRANGE DAZE- Rancho Debut!",
+   "url": "https://ranchonicasio.com/event/strange-daze-rancho-debut/",
+   "website": "https://ci.ovationtix.com/35892/performance/11896250",
+   "start_date": "2027-01-23 00:00:00",
+   "end_date": "2027-01-23 23:59:59",
+   "all_day": true,
+   "cost": "",
+   "categories": [],
+   "venue": {
+    "venue": "Rancho Nicasio",
+    "address": "1 Old Rancheria Rd",
+    "city": "Nicasio",
+    "zip": "94946"
+   }
+  },
+  {
+   "id": 4043,
+   "title": "KEYSTONE REVISITED &#8211; featuring the Music of Jerry Garcia and Merl Saunders",
+   "url": "https://ranchonicasio.com/event/keystone-revisited-featuring-the-music-of-jerry-garcia-and-merl-saunders-2/",
+   "website": "\thttps://ci.ovationtix.com/35892/performance/11898280",
+   "start_date": "2027-02-19 00:00:00",
+   "end_date": "2027-02-19 23:59:59",
+   "all_day": true,
+   "cost": "",
+   "categories": [],
+   "venue": {
+    "venue": "Rancho Nicasio",
+    "address": "1 Old Rancheria Rd",
+    "city": "Nicasio",
+    "zip": "94946"
+   }
+  },
+  {
+   "id": 4031,
+   "title": "VALENTINE&#8217;S DAY DINNER SHOW with LE JAZZ HOT QUARTET 2027",
+   "url": "https://ranchonicasio.com/event/valentines-day-dinner-show-with-le-jazz-hot-quartet-2026-2/",
+   "website": "\thttps://ci.ovationtix.com/35892/performance/11898277",
+   "start_date": "2027-02-14 00:00:00",
+   "end_date": "2027-02-14 23:59:59",
+   "all_day": true,
+   "cost": "",
+   "categories": [],
+   "venue": {
+    "venue": "Rancho Nicasio",
+    "address": "1 Old Rancheria Rd",
+    "city": "Nicasio",
+    "zip": "94946"
+   }
+  },
+  {
+   "id": 4078,
+   "title": "PLINY THE YOUNGER- Valentine&#8217;s Day/Super Bowl/Pliny Tasting &#038; Brunch 2027",
+   "url": "https://ranchonicasio.com/event/pliny-the-younger-valentines-day-super-bowl-pliny-tasting-brunch-2027/",
+   "website": "https://ci.ovationtix.com/35892/production/1299492",
+   "start_date": "2027-02-14 00:00:00",
+   "end_date": "2027-02-14 23:59:59",
+   "all_day": true,
+   "cost": "",
+   "categories": [],
+   "venue": {
+    "venue": "Rancho Nicasio",
+    "address": "1 Old Rancheria Rd",
+    "city": "Nicasio",
+    "zip": "94946"
+   }
+  }
+ ],
+ "next_rest_url": null,
+ "total": 30,
+ "total_pages": 1
+}

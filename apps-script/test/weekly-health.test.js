@@ -6,7 +6,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { loadScript, plain } = require('./harness');
 
-const healthy = { rl: 880, hz: 410, yoshis: 60, paramount: 6, tm: 570, sg: 150, eb: 240, eventim: 210, dice: 85, total: 2400 };
+const healthy = { rl: 880, hz: 410, yoshis: 60, paramount: 6, tm: 570, sg: 150, eb: 240, eventim: 210, dice: 85,
+  kuumbwa: 70, rancho: 29, dunord: 51, moes: 40, guild: 38, sweetwater: 76, total: 2400 };
 const TODAY = '2026-12-28';   // a Monday
 
 // 28 days of history ending yesterday; f(daysAgo) -> counts override.

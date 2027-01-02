@@ -37,7 +37,7 @@ var DJ_ACT_RE_ = /(?:^|[\s(])djs?(?:$|[\s).,:!*&])/i;
 // words ending in -oke (smoke, broke, yoke...) are excluded.
 var OKE_RE_ = /^([a-z]+)-?oke\b/i;
 var OKE_STEMS_ = ['sm', 'br', 'sp', 'j', 'str', 'w', 'c', 'p', 'ch', 'y', 'bl', 'ev', 'inv',
-  'prov', 'rev', 'artich', 'keystr', 'b', 'm', 'st', 'h', 't', 'l', 'r', 'n', 'kar'];
+  'prov', 'rev', 'artich', 'keystr', 'bro', 'co', 'ro', 'b', 'm', 'st', 'h', 't', 'l', 'r', 'n', 'kar'];
 
 var eventScreenOffCache_ = null;   // read once per run (called for every event)
 function eventScreenOff_() {
