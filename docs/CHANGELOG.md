@@ -5,6 +5,7 @@ What changed in each version, newest first. How everything works: see the [user 
 ## January 2, 2027
 
 - **Listings** Many more shows at Cafe du Nord, the Swedish American Hall, Moe's Alley, Kuumbwa Jazz, Guild Theatre, Sweetwater Music Hall and Rancho Nicasio, now read from each venue's own calendar. Shows there that were already listed get a link to tickets or to the venue's page.
+- **Listings** Shows at Ashkenaz in Berkeley are now listed, and Kuumbwa Jazz now shows its whole calendar instead of only the next few weeks.
 
 ## January 1, 2027
 

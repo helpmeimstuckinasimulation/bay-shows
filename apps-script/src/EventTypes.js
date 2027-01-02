@@ -18,7 +18,8 @@ var NON_MUSIC_TITLE_RES_ = [
   // [type, regex]
   ['film',  /\b(?:16|35|70)\s?mm\b/i],
   ['film',  /^movie night\b\W*\w/i],   // v2.84, v2.87: Uptown Theater Napa ("MOVIE NIGHT KILL BILL 1")
-  ['dance', /\bline danc(?:e|ing)\b/i],   // v2.85: HopMonk
+  ['dance', /\b(?:line|folk) danc(?:e|ing)\b/i],   // v2.85: HopMonk; v2.106: Ashkenaz
+  ['comedy', /^mortified\W*$/i],   // storytelling show
   ['other', /^open mic\b/i],
   ['dance', /\bnutcracker\b|\bballet\b/i],
   ['other', /\bon ice\b|\bwrestling\b|\bdrag race\b|\bmagic of lights\b|\bcirque du soleil\b|\byoga\b|\bpodcast\b|\bin conversation\b/i],
@@ -28,7 +29,7 @@ var NON_MUSIC_TITLE_RES_ = [
 // "Queer Club Classics", "Emo Night Brooklyn", "The Ultimate 2000's Throwback
 // Party". A descriptor word is required so bands named "... Night" / "... Party"
 // (Three Dog Night, Straight Tequila Night, Party Force) stay live.
-var CLUB_NIGHT_RE_ = /\b(?:dance|disco|throwback|reggaeton|latin[ao]?|goth|darkwave|new wave|emo|italo|queer|club|y2k|\d0'?s|(?:19|20)\d0'?s|hip[- ]?hop|r&b|techno|house music|vinyl|dancehall|cumbia|salsa|bachata|k-?pop)\b[^;]*?\b(?:party|night|classics|takeover)\b/i;
+var CLUB_NIGHT_RE_ = /\b(?:dance|disco|throwback|reggaeton|latin[ao]?|goth|darkwave|new wave|emo|italo|queer|club|y2k|\d0'?s|(?:19|20)\d0'?s|hip[- ]?hop|r&b|techno|house music|vinyl|dancehall|cumbia|salsa|bachata|k-?pop)\b[^;]*?\b(?:party|nightz?|classics|takeover)\b/i;
 var CLUB_WEEKLY_RE_ = /^\S+(?:\s\S+)?\s(?:mon|tues|wednes|thurs|fri|satur|sun)days\b/i;  // "PURA Saturdays"
 var CLUB_TAKEOVER_RE_ = /\bsound\s?system\b[^;]*\btakeover\b|\btakeover\b[^;]*\bsound\s?system\b/i;
 var DJ_ACT_RE_ = /(?:^|[\s(])djs?(?:$|[\s).,:!*&])/i;

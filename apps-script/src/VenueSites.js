@@ -1,8 +1,15 @@
-// ─── Venues read from their own sites (v2.105) ────────────────────────────────
+// ─── Venues read from their own sites (v2.105, v2.106) ────────────────────────
 // Rooms The List and 19hz cover only in part, and that no ticket seller we already
 // use lists. Each one has a page or a calendar API that answers an ordinary request:
 //
-//   kuumbwa, rancho    The Events Calendar (WordPress): JSON at /wp-json/tribe/...
+//   kuumbwa            The Events Calendar (WordPress), month pages: the schema.org
+//                      list each one carries. Not its JSON API: to Apps Script the
+//                      site drops ?per_page and ?page and gives the first 10 events.
+//   rancho             The Events Calendar's JSON at /wp-json/tribe/...
+//   ashkenaz           VenuePilot, the ticket seller whose calendar fills the page at
+//                      ashkenaz.com/full-calendar. The same request that calendar
+//                      makes, with the account number the page gives. Undocumented,
+//                      so it can change; VenuePilot's documented API needs a key.
 //   dunord             cafedunord.com/shows, one card per show, both rooms
 //   moes               moesalley.com, TicketWeb's WordPress plugin, 20 a page
 //   guild              guildtheatre.com/calendar (Opendate on Webflow)
@@ -19,14 +26,14 @@
 // ("moes,guild") turns those off. An off venue is not reported to the health checks.
 
 var VENUE_SITES_UA = 'Mozilla/5.0 (compatible; ShowListings/1.0)';
-var VENUE_SITES_MAX_PAGES = 4;
+var VENUE_SITES_MAX_PAGES = 8;
 var VENUE_SITES_PAGE_WAIT_MS = 10000;   // Moe's and Kuumbwa ask for 10 s between requests
 
 var VENUE_SITES = [
   { key: 'kuumbwa', venue: 'Kuumbwa Jazz Center', city: 'Santa Cruz', host: 'kuumbwajazz.org',
     maps: 'https://maps.google.com/?q=320+Cedar+St+Santa+Cruz+CA+95060',
-    url: 'https://www.kuumbwajazz.org/wp-json/tribe/events/v1/events?per_page=50',
-    parse: parseTribeEvents_, next: tribeNextPage_ },
+    url: function(today) { return 'https://www.kuumbwajazz.org/calendar/month/' + today.substring(0, 7) + '/'; },
+    parse: parseTribeMonth_, next: tribeNextMonth_ },
   { key: 'rancho', venue: 'Rancho Nicasio', city: 'Nicasio', host: 'ranchonicasio.com',
     maps: 'https://maps.google.com/?q=1+Old+Rancheria+Rd+Nicasio+CA+94946',
     url: 'https://ranchonicasio.com/wp-json/tribe/events/v1/events?per_page=50',
@@ -47,6 +54,10 @@ var VENUE_SITES = [
     maps: 'https://maps.google.com/?q=19+Corte+Madera+Ave+Mill+Valley+CA+94941',
     url: 'https://sweetwatermusichall.org/events/',
     parse: parseSweetwater_ },
+  { key: 'ashkenaz', venue: 'Ashkenaz', city: 'Berkeley', host: 'ashkenaz.com',
+    maps: 'https://maps.google.com/?q=1317+San+Pablo+Ave+Berkeley+CA+94702',
+    url: 'https://www.venuepilot.co/graphql', post: function(today) { return venuePilotQuery_(1228, today); },
+    parse: parseVenuePilot_ },
 ];
 
 // ── Titles → acts ────────────────────────────────────────────────────────────
@@ -94,6 +105,9 @@ function siteActs_(title, support) {
     .replace(/^(.{2,60}?)\bpresents?\b(?:\s*[:;–—-])?\s*(?:a double bill with\s+)?(?=\S{2})/i, '')
     .replace(/\s*[-–—(]*\s*\bsold out\b!*\)?\s*$/i, '')
     .replace(/(\S)(?:,|\s*[–—-]\s+)\s*(?:featuring\s+)?(?:the\s+)?music of\b.*$/i, '$1')
+    .replace(/,\s+([JS]r)\b/g, ' $1')
+    .replace(/^(?:an evening|a night) with\s+/i, '')
+    .replace(/^(\S+):\s+(\S+ .+?\s+(?:with|feat\.?)\s)/i, '$1, $2')   // "Wildflowers: Kurt Elling with Christian Sands"
     .replace(/\s*\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
   var out = [];
   [t, siteText_(support).replace(/^with\s+/i, '')].forEach(function(line) {
@@ -152,24 +166,75 @@ function siteHref_(u) { var s = decodeHtml(String(u || '')).trim(); return /^htt
 // The Events Calendar's JSON. Rancho Nicasio gives no times (all-day entries).
 function parseTribeEvents_(body, site) {
   var data = JSON.parse(body);
-  return (data.events || []).map(function(e) {
-    var date = String(e.start_date || '').substring(0, 10), title = siteText_(e.title);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !title || VENUE_SITE_NOT_SHOW_RE_.test(title)) return null;
-    if ((e.categories || []).some(function(c) { return /^education/i.test(c.name || ''); })) return null;
-    var at = e.venue && !Array.isArray(e.venue) ? e.venue : {}, away = siteText_(at.venue);
-    if (away && dedupeVenueKey(away) === dedupeVenueKey(site.venue)) away = '';
-    if (away) title = title.replace(/\s+at\s+(?:the\s+)?(.+)$/i, function(m, v) { return dedupeVenueKey(v) === dedupeVenueKey(away) ? '' : m; });
-    var ev = siteEvent_(site, date, title, '',
-      [e.all_day ? '' : siteClock_(String(e.start_date).substring(11, 16)), siteText_(e.cost)],
-      siteHref_(e.website) || siteHref_(e.url), /\bsold out\b/i.test(title));
-    if (away) {   // Kuumbwa's shows at the Rio
-      ev.venue = away; ev._city = siteText_(at.city) || site.city;
-      ev.maps_url = 'https://maps.google.com/?q=' + encodeURIComponent([at.address, at.city, 'CA', at.zip].filter(Boolean).map(siteText_).join(' ') || away);
-    }
-    return ev;
-  }).filter(Boolean);
+  return (data.events || []).map(function(e) { return tribeEvent_(e, site); }).filter(Boolean);
+}
+function tribeEvent_(e, site) {
+  var date = String(e.start_date || '').substring(0, 10), title = siteText_(e.title);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !title || VENUE_SITE_NOT_SHOW_RE_.test(title)) return null;
+  if ((e.categories || []).some(function(c) { return /^education/i.test(c.name || ''); })) return null;
+  var at = e.venue && !Array.isArray(e.venue) ? e.venue : {}, away = siteText_(at.venue);
+  if (away && dedupeVenueKey(away) === dedupeVenueKey(site.venue)) away = '';
+  if (away) title = title.replace(/\s+at\s+(?:the\s+)?(.+)$/i, function(m, v) { return dedupeVenueKey(v) === dedupeVenueKey(away) ? '' : m; });
+  var ev = siteEvent_(site, date, title, '',
+    [e.all_day ? '' : siteClock_(String(e.start_date).substring(11, 16)), siteText_(e.cost)],
+    siteHref_(e.website) || siteHref_(e.url), /\bsold out\b/i.test(title));
+  if (away) {   // Kuumbwa's shows at the Rio
+    ev.venue = away; ev._city = siteText_(at.city) || site.city;
+    ev.maps_url = 'https://maps.google.com/?q=' + encodeURIComponent([at.address, at.city, 'CA', at.zip].filter(Boolean).map(siteText_).join(' ') || away);
+  }
+  return ev;
 }
 function tribeNextPage_(body) { return siteHref_(JSON.parse(body).next_rest_url); }
+
+// A month page of the same plugin. It also shows the last and first days of the
+// months around it; siteOneListingPerNight_ drops the repeats.
+function parseTribeMonth_(html, site) {
+  var out = [], re = /<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g, m;
+  while ((m = re.exec(html))) {
+    var list = null;
+    try { list = JSON.parse(m[1]); } catch (e) { continue; }   // another plugin's block
+    if (!Array.isArray(list)) continue;
+    list.forEach(function(e) {
+      if (e['@type'] !== 'Event' || /EventCancelled|EventPostponed/.test(e.eventStatus || '')) return;
+      var at = e.location || {}, ad = at.address || {};
+      // The clock digits are the venue's local time ("2027-01-11T19:00:00-08:00").
+      var ev = tribeEvent_({ title: e.name, start_date: String(e.startDate || '').replace('T', ' ').substring(0, 19), url: e.url,
+        venue: { venue: at.name, address: ad.streetAddress, city: ad.addressLocality, zip: ad.postalCode } }, site);
+      if (ev) out.push(ev);
+    });
+  }
+  return out;
+}
+// No link on the last month that has events. The link's own query string is left off.
+function tribeNextMonth_(html) {
+  return ((String(html).match(/<a\b[^>]*\brel="next"[^>]*>/) || [''])[0].match(/href="(https:\/\/[^"?]+\/month\/\d{4}-\d{2}\/)/) || [])[1] || '';
+}
+
+// VenuePilot: the question its website calendar asks for one account.
+function venuePilotQuery_(account, today) {
+  return JSON.stringify({
+    variables: { accountIds: [account], startDate: today, limit: 100, page: 1 },
+    query: 'query ($accountIds: [Int!]!, $startDate: String!, $limit: Int, $page: Int) { paginatedEvents(arguments: ' +
+      '{accountIds: $accountIds, startDate: $startDate, limit: $limit, page: $page}) { collection ' +
+      '{ name date doorTime startTime minimumAge support status ticketsUrl } } }'
+  });
+}
+// "support" is a tagline ("Grateful Dead Night"), except at a festival, where it is
+// the day's acts: "Horace Trahan | The Back Dimples | Brunch & Dance Lesson".
+function parseVenuePilot_(body, site) {
+  var data = JSON.parse(body);
+  if (!data.data || !data.data.paginatedEvents) throw new Error('no events in the answer: ' + String(body).substring(0, 200));
+  return data.data.paginatedEvents.collection.map(function(e) {
+    var title = siteText_(e.name);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(e.date || '') || !title || VENUE_SITE_NOT_SHOW_RE_.test(title) || /cancel|postpone/i.test(e.status || '')) return null;
+    var acts = /\bfestival\b/i.test(title) ? String(e.support || '').split('|').filter(function(a) { return a.trim() && !/\b(?:lessons?|brunch|included)\b/i.test(a); }).join(', ') : '';
+    var doors = siteClock_(e.doorTime), show = siteClock_(e.startTime);
+    return siteEvent_(site, e.date, title, acts,
+      [doors && show && doors !== show ? doors + '/' + show : show || doors,
+       e.minimumAge === 0 ? 'All ages' : e.minimumAge ? e.minimumAge + '+' : ''],
+      siteHref_(e.ticketsUrl) || 'https://www.ashkenaz.com/full-calendar', /\bsold out\b/i.test(e.status || ''));
+  }).filter(Boolean);
+}
 
 // <li class="bill-card" data-date data-room> per show. Upstairs is its own venue.
 function parseDuNord_(html, site) {
@@ -255,10 +320,12 @@ function venueSitesOn_() {
   return VENUE_SITES.filter(function(s) { return keys.indexOf(s.key) === -1; });
 }
 
-// [url] → [body or ''], in parallel. One bad address must not lose the others.
-function fetchSitePages_(urls) {
-  var reqs = urls.map(function(u) {
-    return { url: u, muteHttpExceptions: true, followRedirects: true, headers: { 'User-Agent': VENUE_SITES_UA } };
+// [{url, post}] → [body or ''], in parallel. One bad address must not lose the others.
+function fetchSitePages_(pages) {
+  var reqs = pages.map(function(p) {
+    var r = { url: p.url, muteHttpExceptions: true, followRedirects: true, headers: { 'User-Agent': VENUE_SITES_UA } };
+    if (p.post) { r.method = 'post'; r.contentType = 'application/json'; r.payload = p.post; }
+    return r;
   });
   var resps;
   try { resps = UrlFetchApp.fetchAll(reqs); }
@@ -269,7 +336,7 @@ function fetchSitePages_(urls) {
   return resps.map(function(r, i) {
     if (!r) return '';
     if (r.getResponseCode() === 200) return r.getContentText();
-    Logger.log('fetchVenueSites_ HTTP ' + r.getResponseCode() + ': ' + urls[i]);
+    Logger.log('fetchVenueSites_ HTTP ' + r.getResponseCode() + ': ' + pages[i].url);
     return '';
   });
 }
@@ -290,24 +357,28 @@ function siteOneListingPerNight_(events) {
 // { events, counts: { kuumbwa: 41, ... } }. Never throws. Later pages are fetched
 // in rounds, one page per venue each, with the wait the venues ask for in between.
 function fetchVenueSites_() {
-  var events = [], counts = {}, todo = venueSitesOn_().map(function(s) { counts[s.key] = 0; return { site: s, url: s.url }; });
+  var today = formatLocalDate(new Date()), events = [], counts = {};
+  var todo = venueSitesOn_().map(function(s) {
+    counts[s.key] = 0;
+    return { site: s, url: typeof s.url === 'function' ? s.url(today) : s.url, post: s.post ? s.post(today) : null };
+  });
   for (var round = 0; todo.length && round < VENUE_SITES_MAX_PAGES; round++) {
     if (round) Utilities.sleep(VENUE_SITES_PAGE_WAIT_MS);
-    var bodies = fetchSitePages_(todo.map(function(t) { return t.url; })), next = [];
+    var bodies = fetchSitePages_(todo), next = [];
     todo.forEach(function(t, i) {
       if (!bodies[i]) return;
       try {
-        var got = t.site.parse(bodies[i], t.site);
-        counts[t.site.key] += got.length;
-        events = events.concat(got);
-        var more = got.length && t.site.next ? t.site.next(bodies[i]) : '';
+        events = events.concat(t.site.parse(bodies[i], t.site));
+        var more = t.site.next ? t.site.next(bodies[i]) : '';
         if (more && more !== t.url && more.indexOf(t.site.host) !== -1) next.push({ site: t.site, url: more });
       } catch (e) { Logger.log('fetchVenueSites_: ' + t.site.key + ' parser failed: ' + e); }
     });
     todo = next;
   }
+  events = siteOneListingPerNight_(events);   // before counting: a page read twice must not look like more shows
+  events.forEach(function(e) { counts[e._source]++; });
   Logger.log('fetchVenueSites_: ' + JSON.stringify(counts));
-  return { events: siteOneListingPerNight_(events), counts: counts };
+  return { events: events, counts: counts };
 }
 
 // A link to the venue's own page for the show, not a ticket seller's.

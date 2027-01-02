@@ -32,7 +32,7 @@ const TREND_LABELS = {
   rl: 'The List (foopee)', hz: '19hz', yoshis: "Yoshi's", paramount: 'Paramount',
   tm: 'Ticketmaster', sg: 'SeatGeek', eb: 'Eventbrite', eventim: 'Eventim', dice: 'DICE',
   kuumbwa: 'Kuumbwa Jazz', rancho: 'Rancho Nicasio', dunord: 'Cafe du Nord', moes: "Moe's Alley",
-  guild: 'Guild Theatre', sweetwater: 'Sweetwater',
+  guild: 'Guild Theatre', sweetwater: 'Sweetwater', ashkenaz: 'Ashkenaz',
   total: 'Feed total',
 };
 // Sources trended: Health.js's list minus edge (a 0/1 flag, reported separately).

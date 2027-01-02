@@ -1,6 +1,12 @@
 /**
  * bay_shows_builder.gs  v2.56
  *
+ * CHANGES IN v2.106 (Ashkenaz; the rest of Kuumbwa, VenueSites.js):
+ *   - Ashkenaz, from the VenuePilot calendar on its site.
+ *   - Kuumbwa is read from its month pages. Its API gives Apps Script only the next
+ *     10 events, so v2.105 listed nothing there after January 25.
+ *   - The health counts are made after repeats are dropped.
+ *
  * CHANGES IN v2.105 (six venues read from their own sites, VenueSites.js):
  *   - Cafe Du Nord / Swedish American Hall, Moe's Alley, Kuumbwa Jazz, Rancho
  *     Nicasio, Guild Theatre and Sweetwater Music Hall. The List and 19hz carry
@@ -663,7 +669,7 @@
 // this file is mirrored to a public GitHub repo. A missing key disables that source.
 const SCRIPT_SECRETS_ = PropertiesService.getScriptProperties().getProperties();
 
-const BUILD_VERSION     = 'v2.105';   // bump with the CHANGES header above
+const BUILD_VERSION     = 'v2.106';   // bump with the CHANGES header above
 const FOLDER_ID         = '16YVv0YDlsrH5yG-j-dV1IPS7PKm_MGei';
 const OUTPUT_DOC_NAME   = 'bay_shows_merged';
 const OUTPUT_FILE_ID    = '';
@@ -2183,7 +2189,7 @@ function updateMeta(meta,key,ev,today,fsStamp){const fp=JSON.stringify(ev).subst
 var TICKET_DOMAINS=[
   'ticketmaster','axs.com','eventbrite','seatgeek','dice.fm','tixr.com',
   'eventim','ticketweb','showclix','holdmyticket','universe.com',
-  'tickets.com','ticketfly','bandsintown','etix.com','ovationtix.com',
+  'tickets.com','ticketfly','bandsintown','etix.com','ovationtix.com','venuepilot',
 ];
 function isTicketUrl(url){
   if(!url)return false;
