@@ -1,0 +1,78 @@
+{
+ "data": {
+  "paginatedEvents": {
+   "collection": [
+    {
+     "name": "Salsa Kickoff 2027 with Guajirón",
+     "date": "2027-01-02",
+     "doorTime": "19:00:00",
+     "startTime": "19:30:00",
+     "minimumAge": null,
+     "support": "Cuban Salsa Orchestra. Salsa Lesson with Kathy Reyes 7:30pm!",
+     "status": "Tickets",
+     "ticketsUrl": "https://tickets.venuepilot.com/e/guajiron-2027-01-02-ashkenaz-music-dance-community-center-berkeley-79b47b"
+    },
+    {
+     "name": "BACHATA Nightz",
+     "date": "2027-01-07",
+     "doorTime": "19:30:00",
+     "startTime": "20:00:00",
+     "minimumAge": 0,
+     "support": "",
+     "status": "Tickets",
+     "ticketsUrl": "https://tickets.venuepilot.com/e/bachata-nightz-2027-01-07-ashkenaz-music-dance-community-center-berkeley-f14989"
+    },
+    {
+     "name": "Mortified ",
+     "date": "2027-01-09",
+     "doorTime": "18:30:00",
+     "startTime": "19:30:00",
+     "minimumAge": 0,
+     "support": "Comedy/Storytelling Night - Mortified's 21 Year Anniversary ",
+     "status": "Tickets",
+     "ticketsUrl": "https://tickets.venuepilot.com/e/mortified-2027-01-09-ashkenaz-music-dance-community-center-berkeley-cd7a0c"
+    },
+    {
+     "name": "2nd Wednesday Balkan Folk Dancing",
+     "date": "2027-01-13",
+     "doorTime": "18:30:00",
+     "startTime": "19:00:00",
+     "minimumAge": null,
+     "support": "",
+     "status": "Tickets",
+     "ticketsUrl": "https://tickets.venuepilot.com/e/2nd-wednesday-balkan-folk-dancing-2027-01-13-ashkenaz-music-dance-community-center-berkeley-cf611c"
+    },
+    {
+     "name": "2nd Annual Bayou Boogie West Festival - Saturday",
+     "date": "2027-01-16",
+     "doorTime": "13:00:00",
+     "startTime": "14:00:00",
+     "minimumAge": null,
+     "support": " Horace Trahan | Steve Riley Family Band | Aux Cajunals | Tom Rigney | Dance Lesson included",
+     "status": "Tickets",
+     "ticketsUrl": "https://www.eventbrite.com/e/bayou-boogie-west-tickets-2004738791692?aff=oddtdtcreator"
+    },
+    {
+     "name": "Third Thursday Tango",
+     "date": "2027-01-21",
+     "doorTime": "19:00:00",
+     "startTime": "19:00:00",
+     "minimumAge": null,
+     "support": "All Levels Tango Class with Sascha Jacobsen Included! ",
+     "status": "Tickets",
+     "ticketsUrl": "https://tickets.venuepilot.com/e/third-thursday-tango-2027-01-21-ashkenaz-music-dance-community-center-berkeley-3acf05"
+    },
+    {
+     "name": "Tito Puente, Jr. & RICO Thursday",
+     "date": "2027-02-11",
+     "doorTime": "18:30:00",
+     "startTime": "19:00:00",
+     "minimumAge": null,
+     "support": "Save the Date | More info TBA! ",
+     "status": "Tickets",
+     "ticketsUrl": "https://tickets.venuepilot.com/e/tito-puente-jr-rico-thursday-2027-02-11-ashkenaz-music-dance-community-center-berkeley-63f092"
+    }
+   ]
+  }
+ }
+}

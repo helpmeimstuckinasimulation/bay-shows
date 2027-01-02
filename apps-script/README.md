@@ -2,7 +2,7 @@
 
 Source for the Apps Script project that builds the event feed
 (The List via foopee with riotlist fallback, 19hz, Ticketmaster, SeatGeek,
-Eventbrite, Eventim, DICE, Yoshi's, Paramount, six more venue sites; MusicBrainz
+Eventbrite, Eventim, DICE, Yoshi's, Paramount, seven more venue sites; MusicBrainz
 enrichment; taxonomy + venue registry Sheets) and serves the web app `index.html` calls.
 
 - Script: https://script.google.com/home/projects/15angQa4VabIpdrEPN9jQVHGAgKZn-3g3gkHOphS3zASYBlkJHKpHK02_/edit
@@ -20,7 +20,7 @@ API keys are read from **Script Properties** (Project Settings > Script properti
 | `LASTFM_API_KEY` | Last.fm artist tags (no longer answers: since 2026-12-01 Last.fm needs a paid Pro account) |
 | `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | Optional (v2.50): Spotify artist search for missing Spotify links (`ArtistLookup.js`) |
 | `SIMILAR_OFF` | Optional (v2.67): `1` stops the ListenBrainz similar-artist lookups in the 4-hourly backfill (`Similar.js`) |
-| `VENUE_SITES_OFF` | Optional (v2.105): `1` stops reading the six venues' own sites; a list of keys (`moes,guild`) stops those (`VenueSites.js`) |
+| `VENUE_SITES_OFF` | Optional (v2.105): `1` stops reading the seven venues' own sites; a list of keys (`moes,guild`) stops those (`VenueSites.js`) |
 | `NAME_CASE_OFF` | Optional (v2.96): `1` shows act names exactly as the sources type them, caps included (`NameCase.js`) |
 
 Spotify (v2.50): a Personal-tier Web API app (the owner needs Spotify Premium,
@@ -246,11 +246,12 @@ can't be read, the run falls back to every day of its range (a week at most, els
 the first night only). Date math is on UTC fields, so it doesn't depend on the
 script time zone (`test/yoshis.test.js` runs in Pacific time). No new scopes.
 
-## Venues read from their own sites (`src/VenueSites.js`, v2.105)
+## Venues read from their own sites (`src/VenueSites.js`, v2.105, v2.106)
 
-Rooms The List and 19hz cover only in part: Kuumbwa Jazz and Rancho Nicasio (The
-Events Calendar's JSON), Cafe du Nord with the Swedish American Hall, Moe's Alley,
-Guild Theatre and Sweetwater (HTML). One `VENUE_SITES` row and one pure parser each.
+Rooms The List and 19hz cover only in part: Kuumbwa Jazz (The Events Calendar's
+month pages; its JSON API gives Apps Script only 10 events), Rancho Nicasio (that
+API), Ashkenaz (the request its VenuePilot calendar makes), Cafe du Nord with the
+Swedish American Hall, Moe's Alley, Guild Theatre and Sweetwater (HTML). One `VENUE_SITES` row and one pure parser each.
 First pages are fetched together; later pages (Kuumbwa, Moe's) wait 10 s in between,
 as those sites' robots.txt asks. A venue that fails gives 0 shows and a health
 alert under its own key; the rest carry on. Two sets a night become one listing.

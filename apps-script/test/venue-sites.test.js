@@ -8,9 +8,10 @@ const path = require('path');
 const { loadScript, plain } = require('./harness');
 
 const NOW = '2027-01-02T20:00:00Z', TODAY = '2027-01-02';
-const FILES = { kuumbwa: 'site-kuumbwa.json', rancho: 'site-rancho.json', dunord: 'site-dunord.html', moes: 'site-moes.html', guild: 'site-guild.html', sweetwater: 'site-sweetwater.html' };
+const FILES = { kuumbwa: 'site-kuumbwa-2027-01.html', ashkenaz: 'site-ashkenaz.json', rancho: 'site-rancho.json', dunord: 'site-dunord.html', moes: 'site-moes.html', guild: 'site-guild.html', sweetwater: 'site-sweetwater.html' };
 const page = (key) => fs.readFileSync(path.join(__dirname, 'fixtures', FILES[key]), 'utf8');
 const load = (props) => loadScript({ now: NOW, scriptProperties: props || {} });
+const fixture = (name) => fs.readFileSync(path.join(__dirname, 'fixtures', name), 'utf8');
 const site = (g, key) => g.VENUE_SITES.find((s) => s.key === key);
 function parsed(key) { const g = load(); const s = site(g, key); return plain(s.parse(page(key), s)); }
 const row = (e) => [e.date, e.venue, e.bands.join(' + '), e.meta];
@@ -18,31 +19,74 @@ const row = (e) => [e.date, e.venue, e.bands.join(' + '), e.meta];
 // Runs the real fetch against fake sites: answer(url) gives a body, a status
 // number, or throws.
 function fetchWith(answer, props) {
-  const g = load(props), asked = [], waits = [];
+  const g = load(props), asked = [], waits = [], sent = [];
   const respond = (url) => {
     asked.push(url);
     const a = answer(url);
     return { getResponseCode: () => (typeof a === 'number' ? a : 200), getContentText: () => (typeof a === 'number' ? '' : a) };
   };
   g.Utilities.sleep = (ms) => waits.push(ms);
-  g.UrlFetchApp = { fetchAll: (reqs) => reqs.map((r) => respond(r.url)), fetch: (url) => respond(url) };
-  return { g, asked, waits, r: g.fetchVenueSites_() };
+  g.UrlFetchApp = { fetchAll: (reqs) => reqs.map((r) => { sent.push(plain(r)); return respond(r.url); }), fetch: (url) => respond(url) };
+  return { g, asked, waits, sent, r: g.fetchVenueSites_() };
 }
 const normal = (url) => {
-  if (/[?&]page=2\b|\/page\/2\//.test(url)) return 404;
+  if (/\/page\/2\//.test(url)) return 404;
+  const month = (url.match(/kuumbwajazz.*\/month\/(\d{4}-\d{2})\/$/) || [])[1];
+  if (month) return fs.existsSync(path.join(__dirname, 'fixtures', `site-kuumbwa-${month}.html`)) ? fixture(`site-kuumbwa-${month}.html`) : 404;
+  if (/venuepilot/.test(url)) return page('ashkenaz');
   const g = load();
   return page(g.VENUE_SITES.find((s) => url.includes(s.host)).key);
 };
 
-test('Kuumbwa: sets, master classes left out, a show at the Rio under the Rio', () => {
-  assert.deepEqual(parsed('kuumbwa').map(row), [
+test('Kuumbwa: month by month, awards and master classes left out, a show at the Rio under the Rio', () => {
+  const g = load(), s = site(g, 'kuumbwa'), month = (m) => fixture(`site-kuumbwa-${m}.html`);
+  assert.equal(s.url('2027-01-02'), 'https://www.kuumbwajazz.org/calendar/month/2027-01/');
+  assert.deepEqual(['2027-01', '2027-02'].flatMap((m) => plain(s.parse(month(m), s)).map(row)), [
     ['2027-01-11', 'Kuumbwa Jazz Center', 'Nora Brown + Stephanie Coleman + Hannah Lee Thompson', '7pm'],
     ['2027-01-15', 'Kuumbwa Jazz Center', 'Kurt Rosenwinkel + Gerald Clayton', '7pm'],
+    ['2027-02-01', 'Kuumbwa Jazz Center', 'The Cookers', '7pm'],
+    ['2027-01-31', 'Kuumbwa Jazz Center', 'The Beatles’ “Abbey Road” Live + Best of the Rolling Stones’ “Hot Rocks”', '7pm'],
+    ['2027-02-01', 'Kuumbwa Jazz Center', 'The Cookers', '7pm'],
     ['2027-02-10', 'Rio Theatre', 'Ladysmith Black Mambazo', '7:30pm'],
     ['2027-02-16', 'Kuumbwa Jazz Center', 'Charlie Hunter + Ella Feingold', '7pm'],
     ['2027-02-16', 'Kuumbwa Jazz Center', 'Charlie Hunter + Ella Feingold', '9pm'],
-    ['2027-03-30', 'Kuumbwa Jazz Center', 'Meshell Ndegeocello', '7pm'],
   ]);
+  assert.equal(s.next(month('2027-01')), 'https://www.kuumbwajazz.org/calendar/month/2027-02/');
+  assert.equal(s.next(month('2027-06')), '', 'the last month with shows');
+});
+
+test('Kuumbwa: cancelled and postponed shows are left out', () => {
+  const g = load(), s = site(g, 'kuumbwa');
+  const html = fixture('site-kuumbwa-2027-06.html');
+  assert.equal(s.parse(html, s).length, 1);
+  assert.equal(s.parse(html.replace('EventScheduled', 'EventCancelled'), s).length, 0);
+  assert.equal(s.parse(html.replace('EventScheduled', 'EventPostponed'), s).length, 0);
+});
+
+test("Ashkenaz: taglines are not acts, except a festival's line-up", () => {
+  const evs = parsed('ashkenaz');
+  assert.deepEqual(evs.map(row), [
+    ['2027-01-02', 'Ashkenaz', 'Salsa Kickoff + Guajirón', '7pm/7:30pm'],
+    ['2027-01-07', 'Ashkenaz', 'BACHATA Nightz', '7:30pm/8pm · All ages'],
+    ['2027-01-09', 'Ashkenaz', 'Mortified', '6:30pm/7:30pm · All ages'],
+    ['2027-01-13', 'Ashkenaz', '2nd Wednesday Balkan Folk Dancing', '6:30pm/7pm'],
+    ['2027-01-16', 'Ashkenaz', '2nd Annual Bayou Boogie West Festival + Horace Trahan + Steve Riley Family Band + Aux Cajunals + Tom Rigney', '1pm/2pm'],
+    ['2027-01-21', 'Ashkenaz', 'Third Thursday Tango', '7pm'],
+    ['2027-02-11', 'Ashkenaz', 'Tito Puente Jr. + RICO Thursday', '6:30pm/7pm'],
+  ]);
+  const g = load(), type = (i) => g.inferEventType(evs[i].bands.join('; '), evs[i].bands, 'Ashkenaz', evs[i]);
+  assert.deepEqual([0, 1, 2, 3, 4].map(type), ['live', 'dj', 'comedy', 'dance', 'live']);
+  assert.equal(g.buildEventLinks('ashkenaz', evs[0].lk).ticket, evs[0].lk);
+});
+
+test('Ashkenaz: one question for its own account from today on; an error answer is 0 shows, not a crash', () => {
+  const f = fetchWith(normal), ask = f.sent.find((r) => /venuepilot/.test(r.url));
+  assert.equal(ask.method, 'post');
+  assert.deepEqual(JSON.parse(ask.payload).variables, { accountIds: [1228], startDate: TODAY, limit: 100, page: 1 });
+  assert.ok(f.sent.filter((r) => r !== ask).every((r) => !r.payload && !r.method));
+  const bad = fetchWith((url) => (/venuepilot/.test(url) ? '{"errors":[{"message":"changed"}]}' : normal(url)));
+  assert.equal(bad.r.counts.ashkenaz, 0);
+  assert.equal(bad.r.counts.guild, 4);
 });
 
 test('Rancho Nicasio: all-day entries have no time, and a beer tasting is not a show', () => {
@@ -104,18 +148,20 @@ test('titles: one act or several', () => {
   assert.deepEqual(acts('Main Act', 'with Opener One, Opener Two and More!'), ['Main Act', 'Opener One', 'Opener Two']);
   assert.deepEqual(acts('Some Promoter Presents: Main Act – 20th Anniversary Tour'), ['Main Act']);
   assert.deepEqual(acts('Main Act - SOLD OUT!'), ['Main Act']);
+  assert.deepEqual(acts('An Evening with Shabaka'), ['Shabaka']);
+  assert.deepEqual(acts('Wildflowers: Kurt Elling with Christian Sands'), ['Wildflowers', 'Kurt Elling', 'Christian Sands']);
 });
 
 test('later pages wait as the venues ask, and go no further than the last page', () => {
   const f = fetchWith(normal);
-  assert.equal(f.asked.length, 8, 'six first pages, then page 2 of two venues');
-  assert.deepEqual(f.waits, [10000]);
-  assert.deepEqual(plain(f.r.counts), { kuumbwa: 6, rancho: 6, dunord: 4, moes: 5, guild: 4, sweetwater: 5 });
+  assert.equal(f.asked.length, 10, "seven first pages, then Moe's page 2, and Kuumbwa to the first month that fails");
+  assert.deepEqual(f.waits, [10000, 10000]);
+  assert.deepEqual(plain(f.r.counts), { kuumbwa: 6, rancho: 6, dunord: 4, moes: 5, guild: 4, sweetwater: 5, ashkenaz: 7 }, 'repeats and second sets are not counted');
 });
 
-test('pages that always offer another one stop after four', () => {
+test('pages that always offer another one stop after eight', () => {
   const f = fetchWith((url) => (url.includes('moesalley') ? page('moes').replace('/page/2/', '/page/' + (+(url.match(/page\/(\d)/) || [0, 1])[1] + 1) + '/') : 404));
-  assert.equal(f.asked.filter((u) => u.includes('moesalley')).length, 4);
+  assert.equal(f.asked.filter((u) => u.includes('moesalley')).length, 8);
 });
 
 test('one venue down, blocked or redesigned leaves the others alone, and health checks name it', () => {
@@ -146,7 +192,7 @@ test('fetchAll failing as a whole falls back to one request at a time', () => {
 test('off switch: all, or some; an off venue is not a health problem', () => {
   assert.equal(fetchWith(normal, { VENUE_SITES_OFF: '1' }).asked.length, 0);
   const f = fetchWith(normal, { VENUE_SITES_OFF: 'moes, guild' });
-  assert.deepEqual(Object.keys(f.r.counts), ['kuumbwa', 'rancho', 'dunord', 'sweetwater']);
+  assert.deepEqual(Object.keys(f.r.counts), ['kuumbwa', 'rancho', 'dunord', 'sweetwater', 'ashkenaz']);
   const base = { rl: 1, hz: 1, yoshis: 1, paramount: 1, tm: 1, sg: 1, eb: 1, eventim: 1, dice: 1, total: 1, edge: 1 };
   assert.deepEqual(plain(f.g.evaluateBuildHealth_(Object.assign(base, plain(f.r.counts)), [])), []);
 });

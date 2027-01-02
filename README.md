@@ -85,7 +85,7 @@ build does the same as a fallback. The version sheet reads the live version from
 | Ticketmaster, SeatGeek, Eventbrite | APIs, keyed per venue / organizer |
 | Eventim, DICE | per-venue scrapes / public APIs |
 | Yoshi's, Paramount Theatre | venue sites |
-| Cafe du Nord / Swedish American Hall, Moe's Alley, Kuumbwa Jazz, Rancho Nicasio, Guild Theatre, Sweetwater | venue sites (`VenueSites.js`) |
+| Cafe du Nord / Swedish American Hall, Moe's Alley, Kuumbwa Jazz, Rancho Nicasio, Guild Theatre, Sweetwater, Ashkenaz | venue sites (`VenueSites.js`) |
 | Community | signed-in users' add/edit/cancel POSTs (`doPost`), allowlisted by email |
 
 Genre inference uses source tags plus a MusicBrainz artist cache
